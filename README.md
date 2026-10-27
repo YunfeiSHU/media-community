@@ -232,7 +232,7 @@ gateway ─┬─ auth-service       (8002) 登录 / 刷新 / 登出 / 验证码
 
 - 下游服务只信任网关注入的 `X-User-Id` / `X-User-Role`，不解析 JWT。
 - 游客可读、登录后读自己的接口使用 `optional-auth`：有令牌则校验并注入，无令牌放行。
-- 页面与接口同源，不依赖 CORS；媒体地址一律使用相对路径。
+- 默认同源部署（Nginx 反代 `/api`、`/media`、`/live`）；需要前后端不同源时，由网关 CORS 白名单 `GATEWAY_CORS_ALLOWED_ORIGINS` 放行。
 - 统一响应 `{ code, message, data }`；时间使用 RFC3339 `+08:00`；分页、空值、枚举约定见
   [契约约定.md](media-platform-backend/docs/契约约定.md)。
 

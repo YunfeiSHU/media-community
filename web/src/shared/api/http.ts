@@ -5,17 +5,9 @@ import { installMockAdapter } from './mock';
 
 const baseURL = import.meta.env.VITE_API_BASE ?? '/api/v1';
 
-// 部署前提：前后端同源（Vite 代理 / Nginx 反代）。网关没开 CORS，跨源预检（OPTIONS）会被 401 拦下，
-// 表现是页面空白 + 控制台 CORS 报错。这里提前告警，避免把它误判成接口挂了（开发问题记录 I-002）。
-if (baseURL.startsWith('http')) {
-  const apiOrigin = new URL(baseURL).origin;
-  if (apiOrigin !== window.location.origin) {
-    console.warn(
-      `[api] 前后端不同源（${apiOrigin} ≠ ${window.location.origin}）：网关未开 CORS，OPTIONS 预检会被 401 拦下。` +
-        '请保持同源反向代理部署，或先给网关配置 globalcors（见《开发问题记录》I-002）。',
-    );
-  }
-}
+// 默认同源部署（Vite 代理 / Nginx 反代）。需要跨源时把 VITE_API_BASE 写成绝对地址，
+// 并把该源加进网关的 GATEWAY_CORS_ALLOWED_ORIGINS：网关的 CorsWebFilter 会在预检阶段
+// 直接应答 OPTIONS，不会落到 JWT 过滤器（见开发问题记录 I-002）。
 
 export const client = axios.create({
   baseURL,

@@ -30,8 +30,10 @@ src/
 
 ## 与后端契约的约定
 
-- 所有接口走 `/api/v1`，同源相对路径，不写死域名（生产由 Nginx 反代）。
-  部署前提是**同源**：网关未开 CORS，跨源预检会 401（见《开发问题记录》I-002）。
+- 所有接口走 `/api/v1`，默认同源相对路径，不写死域名（生产由 Nginx 反代）。
+  需要跨源时把前端源加入网关 `GATEWAY_CORS_ALLOWED_ORIGINS`，并用 `VITE_API_BASE` / `VITE_WS_BASE` 指向网关：
+  预检由 `CorsWebFilter` 在 WebFilter 层直接应答，不会落到 JWT（见《开发问题记录》I-002）。
+  媒体（MinIO / SRS）与 API 不同源时还需各自允许该源，否则 HLS / FLV 会被 CORS 拦下；同源反代可完全绕开。
 - 响应信封 `{code,message,data}`，`code !== 0` 抛 `ApiError`。
 - 时间后端已统一为 RFC3339 带 `+08:00`；`parseServerDate` 仍兼容两种旧格式（防旧缓存/测试桩）。金额统一按「分」。
 - 分页在 `entities/*/adapters.ts` 归一为 `{items,total,page,pageSize}`。

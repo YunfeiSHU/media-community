@@ -84,8 +84,10 @@ export class DanmakuSocket {
     const token = getAccessToken();
     if (token) params.set('access_token', token);
 
-    const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const url = `${scheme}://${window.location.host}/ws/danmaku?${params.toString()}`;
+    // 默认同源（/ws 由 Vite / Nginx 反代）；跨源部署用 VITE_WS_BASE 指向网关，如 wss://api.example.com/ws
+    const defaultBase = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
+    const base = (import.meta.env.VITE_WS_BASE || defaultBase).replace(/\/+$/, '');
+    const url = `${base}/danmaku?${params.toString()}`;
 
     this.onStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
     const socket = new WebSocket(url);

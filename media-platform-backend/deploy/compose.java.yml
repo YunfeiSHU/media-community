@@ -65,6 +65,8 @@ services:
       DANMAKU_SERVICE_URI: ${DANMAKU_SERVICE_URI:-http://danmaku-service:9003}
       # 必须与 auth-service 用同一把；默认值只适合本地演示，生产在 .env.production 覆盖
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-please-change-in-production-0123456789}
+      # 跨源前端白名单；同源部署不用配，默认值只放行本机 Vite
+      GATEWAY_CORS_ALLOWED_ORIGINS: ${GATEWAY_CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
       # 网关只绑回环：公网入口是宿主机 Nginx 的 443，Nginx 再反代到 127.0.0.1:8000
       - "127.0.0.1:8000:8000"

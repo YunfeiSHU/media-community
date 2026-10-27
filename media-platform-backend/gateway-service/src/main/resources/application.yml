@@ -90,12 +90,21 @@ spring:
         # 移除下游服务不需要的敏感头
         - RemoveRequestHeader=Cookie
         - RemoveRequestHeader=Set-Cookie
+        # Go 三服务自己也会回 CORS 头（middleware.CORS），加上网关这份会出现重复值，
+        # 浏览器会直接拒绝（ACAO 只允许一个值）。保留网关的，保证策略只有一处来源。
+        - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials Access-Control-Allow-Methods Access-Control-Allow-Headers Access-Control-Expose-Headers Access-Control-Max-Age, RETAIN_FIRST
       httpclient:
         connect-timeout: 3000
         response-timeout: 10s
 
 # 网关自身的 JWT 配置
 gateway:
+  # 跨源白名单：只有这里列出的浏览器源才允许跨域调用网关。
+  # - 同源部署（Nginx 静态站 + /api 反代）不需要跨域，本配置不生效；
+  # - 开发时把 VITE_API_BASE 指到 http://localhost:8000，默认的 5173 已放行；
+  # - 生产跨源时用 GATEWAY_CORS_ALLOWED_ORIGINS 覆盖成实际站点源（逗号分隔，支持通配）。
+  cors:
+    allowed-origins: ${GATEWAY_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   auth:
     # 强制认证：即使命中 permit-all 也要求有效 JWT（Ant 通配无法排除时的兜底）
     force-auth:

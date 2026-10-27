@@ -1,7 +1,7 @@
 # 公网部署：Nginx / TLS / 端口暴露
 
 目标拓扑：**只有 443（HTTPS）与 1936（RTMP）对公网开放**，其余全部绑在 `127.0.0.1`。
-浏览器只访问 `https://your.site`，页面与接口同源，因此不需要给网关配 CORS。
+浏览器只访问 `https://your.site`，页面与接口同源，因此**不需要**配置网关 CORS；若改用独立前端域名，见网关的 `GATEWAY_CORS_ALLOWED_ORIGINS`（`gateway-service/技术文档.md` §4.4）。
 
 ```
 浏览器 ──443──> 宿主机 Nginx ──┬── /            → 前端 dist（或 web 容器 :8080）
