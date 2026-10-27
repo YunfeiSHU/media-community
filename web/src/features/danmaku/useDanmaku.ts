@@ -2,8 +2,35 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchRoomHistory, fetchVideoHistory, type DanmakuItem } from '@/entities/danmaku/api';
 import { useAuthStore } from '@/features/auth/store';
 import { DanmakuSocket, type DanmakuFrame, type SocketStatus } from '@/shared/ws/DanmakuSocket';
+import { DanmakuBuffer, type DanmakuBufferOptions } from './danmakuBuffer';
 
-const MAX_ITEMS = 200;
+/** 点播最多保留的历史条数（要覆盖整个播放进度，不能按存活时间丢） */
+const VOD_MAX_ITEMS = 500;
+/** 批量提交间隔：入站再快也只有 ~10 次 render/秒 */
+const FLUSH_MS = 100;
+/** 直播弹幕在屏幕上的存活时间，与 DanmakuLayer 的 CSS 动画时长对齐 */
+const LIVE_LIFETIME_MS = 10_000;
+
+/**
+ * 直播弹幕的密度预算：约 6 条/秒（移动端 3 条/秒），最多 60 / 30 条同屏。
+ *
+ * 超出的消息直接在入口丢弃，而不是“先塞进数组再挤掉旧的”——后者会把正在滚动的
+ * 弹幕从屏幕中间删掉（看起来像闪一下就没了），也会让 DOM 节点数随流量无限增长。
+ */
+function liveBufferOptions(): DanmakuBufferOptions {
+  const compact =
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches;
+  return compact
+    ? { throttle: true, minGapMs: 340, lifetimeMs: LIVE_LIFETIME_MS, maxItems: 30 }
+    : { throttle: true, minGapMs: 170, lifetimeMs: LIVE_LIFETIME_MS, maxItems: 60 };
+}
+
+const VOD_BUFFER_OPTIONS: DanmakuBufferOptions = {
+  throttle: false,
+  minGapMs: 0,
+  lifetimeMs: Number.POSITIVE_INFINITY,
+  maxItems: VOD_MAX_ITEMS,
+};
 
 export interface DanmakuError {
   code: number;
@@ -56,6 +83,7 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
   const [systemMessage, setSystemMessage] = useState<string | null>(null);
 
   const socketRef = useRef<DanmakuSocket | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
   const roomId = target.roomId ?? '';
   const videoId = target.videoId ?? '';
   const targetKey = roomId || videoId;
@@ -67,13 +95,30 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
     setItems([]);
     setError(null);
 
+    // 入站先写缓冲，100ms 合并提交一次；直播还带密度闸门，点播只批量不丢
+    const buffer = new DanmakuBuffer(roomId ? liveBufferOptions() : VOD_BUFFER_OPTIONS);
+
+    const flush = () => {
+      flushTimerRef.current = null;
+      setItems(buffer.drain(performance.now()));
+    };
+
+    const scheduleFlush = () => {
+      if (flushTimerRef.current !== null) return;
+      flushTimerRef.current = window.setTimeout(flush, FLUSH_MS);
+    };
+
     // 历史先到，避免进房/进播放页后空白几秒
     const historyPromise = roomId
       ? fetchRoomHistory(roomId, 50)
       : fetchVideoHistory(videoId, 200);
     void historyPromise
       .then((history) => {
-        if (!disposed) setItems(history.slice(-MAX_ITEMS));
+        if (disposed) return;
+        // 历史在前、实时在后；WS 若先到几条也不会被历史覆盖掉
+        const now = performance.now();
+        const pending = buffer.drain(now);
+        setItems(buffer.reset([...history, ...pending], now));
       })
       .catch(() => {
         // 历史失败不影响实时弹幕
@@ -90,7 +135,10 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
         if (frame.type === 'danmaku') {
           const item = frameToItem(frame);
           if (!item) return;
-          setItems((prev) => [...prev, item].slice(-MAX_ITEMS));
+          // 自己发的弹幕必须看到：绕过密度闸门；别人的超密消息直接丢
+          const mine = user?.uid ? item.uid === user.uid : false;
+          if (!buffer.accept(item, performance.now(), mine)) return;
+          scheduleFlush();
           return;
         }
         if (frame.type === 'system') {
@@ -120,6 +168,10 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
       disposed = true;
       socket.close();
       socketRef.current = null;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
     };
   }, [roomId, videoId, targetKey, enabled, user?.uid, user?.nickname]);
 

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 
 import type { DanmakuItem } from '@/entities/danmaku/api';
+import { hashDanmaku, laneOf } from '@/features/danmaku/lane';
 
 interface Props {
   items: DanmakuItem[];
@@ -9,23 +10,69 @@ interface Props {
 }
 
 const MOBILE_QUERY = '(max-width: 768px)';
-const DESKTOP_LIMIT = 15;
-/** 移动端屏幕小、GPU 弱，同屏 8 条足够，别让弹幕把播放器拖卡 */
-const MOBILE_LIMIT = 8;
+/** 直播约 6 条/秒、存活 10s → 60 条；留足余量，避免把正在滚的弹幕切掉 */
+const DESKTOP_LIMIT = 60;
+/** 移动端约 3 条/秒、存活 10s → 30 条 */
+const MOBILE_LIMIT = 30;
 
 function defaultLimit(): number {
   if (typeof window === 'undefined') return DESKTOP_LIMIT;
   return window.matchMedia(MOBILE_QUERY).matches ? MOBILE_LIMIT : DESKTOP_LIMIT;
 }
 
+interface SpanProps {
+  item: DanmakuItem;
+  paused: boolean;
+}
+
+/**
+ * 单条弹幕。memo 之后，父级因 status / 错误提示重渲染时，已经在屏幕上的节点不会重新 reconcile。
+ *
+ * 轨道、动画时长、延迟都由「内容键哈希」决定，而不是数组下标：
+ * 列表裁剪时下标会整体前移，用下标会导致整屏弹幕上下跳轨、动画时长突然改变。
+ */
+const DanmakuSpan = memo(function DanmakuSpan({ item, paused }: SpanProps) {
+  const animationPlayState = paused ? 'paused' : 'running';
+
+  if (item.position === 'TOP' || item.position === 'BOTTOM') {
+    return (
+      <span
+        className={`danmaku-fixed ${item.position === 'TOP' ? 'top-4' : 'bottom-16'}`}
+        style={{ color: item.color, animationPlayState }}
+      >
+        {item.content}
+      </span>
+    );
+  }
+
+  const seed = hashDanmaku(item);
+  return (
+    <span
+      className="danmaku-scroll"
+      style={{
+        top: `${10 + laneOf(item) * 9}%`,
+        color: item.color,
+        // 每条时长/延迟略有差异，避免整屏同步移动看起来像闪烁；
+        // 8–10s 与 useDanmaku 的 10s 存活时间对齐，避免动画没跑完就被淘汰
+        animationDuration: `${8 + (seed % 3)}s`,
+        animationDelay: `${(seed % 5) * 0.15}s`,
+        animationPlayState,
+      }}
+    >
+      {item.content}
+    </span>
+  );
+});
+
 /**
  * 弹幕层（轻量 DOM 版）。
  *
- * 用 CSS 动画而不是逐帧 rAF 计算：同屏条数控制在个位数到十几条，
- * 浏览器合成器就能跑满帧；等真的需要几百条同屏时再换 Canvas。
+ * 入站节流与批量提交在 `useDanmaku` 里完成（约 10 次 render/秒），这里只负责渲染
+ * 当前存活的弹幕：桌面最多 60 条、移动端 30 条，CSS 动画交给合成器。
+ * 等真的需要几百上千条同屏时再换 Canvas。
  *
  * 两条性能边界：
- *  - 视口 ≤768px 时自动降到 8 条（`MOBILE_LIMIT`）；
+ *  - 视口 ≤768px 时自动降到 30 条（`MOBILE_LIMIT`）；
  *  - 页面切到后台时暂停动画（`visibilitychange`），不再白白合成。
  */
 export function DanmakuLayer({ items, maxVisible }: Props) {
@@ -53,7 +100,6 @@ export function DanmakuLayer({ items, maxVisible }: Props) {
   }, []);
 
   const visible = items.slice(-limit);
-  const animationPlayState = pageHidden ? 'paused' : 'running';
 
   return (
     <div
@@ -62,37 +108,13 @@ export function DanmakuLayer({ items, maxVisible }: Props) {
       style={{ contain: 'layout paint' }}
       aria-hidden
     >
-      {visible.map((item, index) => {
-        const key = item.clientMsgId || String(item.danmakuId) || `${index}`;
-        if (item.position === 'TOP' || item.position === 'BOTTOM') {
-          return (
-            <span
-              key={key}
-              className={`danmaku-fixed ${item.position === 'TOP' ? 'top-4' : 'bottom-16'}`}
-              style={{ color: item.color, animationPlayState }}
-            >
-              {item.content}
-            </span>
-          );
-        }
-        return (
-          <span
-            key={key}
-            className="danmaku-scroll"
-            style={{
-              top: `${10 + (index % 8) * 9}%`,
-              color: item.color,
-              // 每条时长略有差异，避免整屏同步移动看起来像闪烁
-              animationDuration: `${9 + (index % 4)}s`,
-              animationDelay: `${(index % 5) * 0.15}s`,
-              animationPlayState,
-              willChange: 'transform',
-            }}
-          >
-            {item.content}
-          </span>
-        );
-      })}
+      {visible.map((item, index) => (
+        <DanmakuSpan
+          key={item.clientMsgId || (item.danmakuId ? `id:${item.danmakuId}` : `idx:${index}`)}
+          item={item}
+          paused={pageHidden}
+        />
+      ))}
     </div>
   );
 }
