@@ -75,8 +75,10 @@ public class RequestIdLoggingFilter implements GlobalFilter, Ordered {
 
     @Override
     public int getOrder() {
-        // 在全局限流之后执行
-        return Ordered.HIGHEST_PRECEDENCE + 1;
+        // 必须是最外层：先注入 X-Request-Id，再进限流/鉴权。
+        // 这样被 429 或 401 拦下的请求也会走到 doFinally，留下访问日志（以前与 IP 限流同 order，
+        // 排序不稳定，429 请求可能完全没有日志）。
+        return Ordered.HIGHEST_PRECEDENCE;
     }
 
     private String resolveRequestId(ServerHttpRequest request) {

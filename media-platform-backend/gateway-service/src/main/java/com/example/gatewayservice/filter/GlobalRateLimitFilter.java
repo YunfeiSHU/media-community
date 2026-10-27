@@ -91,7 +91,7 @@ public class GlobalRateLimitFilter implements GlobalFilter, Ordered {
 
     @Override
     public int getOrder() {
-        // 在所有其他过滤器之前执行
-        return Ordered.HIGHEST_PRECEDENCE;
+        // 访问日志之后、IP 限流与鉴权之前执行
+        return Ordered.HIGHEST_PRECEDENCE + 1;
     }
 }

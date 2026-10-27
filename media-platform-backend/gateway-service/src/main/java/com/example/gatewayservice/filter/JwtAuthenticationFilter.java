@@ -166,8 +166,8 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
     @Override
     public int getOrder() {
-        // 在 IP 限流之后执行
-        return Ordered.HIGHEST_PRECEDENCE + 2;
+        // 在访问日志、全局限流、IP 限流之后执行
+        return Ordered.HIGHEST_PRECEDENCE + 3;
     }
 
     /**

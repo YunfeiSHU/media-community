@@ -1,7 +1,14 @@
 package com.example.gatewayservice.filter;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +24,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.http.HttpHeaders;
@@ -423,12 +432,17 @@ class GatewayFilterTests {
     }
 
     @Test
-    void globalRateLimitFilter_shouldHaveHighestPrecedence() {
+    void requestIdLoggingFilter_shouldRunFirstSoRejectedRequestsAreLogged() {
+        assertThat(requestIdLoggingFilter.getOrder()).isEqualTo(Integer.MIN_VALUE);
+    }
+
+    @Test
+    void globalRateLimitFilter_shouldRunAfterAccessLog() {
         ReactiveStringRedisTemplate redisTemplate = mock(ReactiveStringRedisTemplate.class);
         GatewayRateLimitProperties properties = new GatewayRateLimitProperties();
         GlobalRateLimitFilter filter = new GlobalRateLimitFilter(redisTemplate, properties);
 
-        assertThat(filter.getOrder()).isEqualTo(Integer.MIN_VALUE);
+        assertThat(filter.getOrder()).isEqualTo(Integer.MIN_VALUE + 1);
     }
 
     @Test
@@ -437,7 +451,48 @@ class GatewayFilterTests {
         GatewayRateLimitProperties properties = new GatewayRateLimitProperties();
         IpRateLimitFilter filter = new IpRateLimitFilter(redisTemplate, properties);
 
-        assertThat(filter.getOrder()).isEqualTo(Integer.MIN_VALUE + 1);
+        assertThat(filter.getOrder()).isEqualTo(Integer.MIN_VALUE + 2);
+    }
+
+    @Test
+    void accessLog_shouldRecordRateLimitedRequest() {
+        ReactiveStringRedisTemplate redisTemplate = mock(ReactiveStringRedisTemplate.class);
+        GatewayRateLimitProperties properties = new GatewayRateLimitProperties();
+        GlobalRateLimitFilter global = new GlobalRateLimitFilter(redisTemplate, properties);
+        IpRateLimitFilter ip = new IpRateLimitFilter(redisTemplate, properties);
+        // 令牌耗尽：两个限流器都会直接拒绝
+        stubRateLimitScript(redisTemplate, Flux.just(0L));
+
+        // 按真实 order 串起来：访问日志 → 全局限流 → IP 限流。顺序错了，429 请求就没有日志。
+        List<GlobalFilter> filters = new ArrayList<>(List.of(requestIdLoggingFilter, global, ip));
+        filters.sort(Comparator.comparingInt(filter -> ((Ordered) filter).getOrder()));
+        assertThat(filters).extracting(filter -> ((Ordered) filter).getOrder())
+                .containsExactly(Integer.MIN_VALUE, Integer.MIN_VALUE + 1, Integer.MIN_VALUE + 2);
+
+        GatewayFilterChain chain = exchange -> Mono.empty();
+        for (int i = filters.size() - 1; i >= 0; i--) {
+            GlobalFilter filter = filters.get(i);
+            GatewayFilterChain next = chain;
+            chain = exchange -> filter.filter(exchange, next);
+        }
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/v1/users/me").build());
+
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestIdLoggingFilter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            StepVerifier.create(chain.filter(exchange)).verifyComplete();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(appender.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .contains("access path=/api/v1/users/me")
+                .contains("status=429"));
     }
 
     @Test

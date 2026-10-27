@@ -120,6 +120,6 @@ public class IpRateLimitFilter implements GlobalFilter, Ordered {
     @Override
     public int getOrder() {
         // 在全局限流之后，认证之前执行
-        return Ordered.HIGHEST_PRECEDENCE + 1;
+        return Ordered.HIGHEST_PRECEDENCE + 2;
     }
 }
