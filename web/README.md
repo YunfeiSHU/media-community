@@ -9,6 +9,7 @@ pnpm install
 pnpm dev        # http://localhost:5173
 pnpm build      # 生产构建（产物在 dist/）
 pnpm e2e        # Playwright（首次需 pnpm exec playwright install chromium）
+                # 自起 mock 模式的 dev server；5173 被占用时用 E2E_PORT=5174 pnpm e2e
 ```
 
 没有后端时默认走内置 mock（`.env.development` 里 `VITE_USE_MOCK=1`）。
@@ -30,8 +31,9 @@ src/
 ## 与后端契约的约定
 
 - 所有接口走 `/api/v1`，同源相对路径，不写死域名（生产由 Nginx 反代）。
+  部署前提是**同源**：网关未开 CORS，跨源预检会 401（见《开发问题记录》I-002）。
 - 响应信封 `{code,message,data}`，`code !== 0` 抛 `ApiError`。
-- 时间用 `parseServerDate` 兼容三种后端格式；金额统一按「分」。
+- 时间后端已统一为 RFC3339 带 `+08:00`；`parseServerDate` 仍兼容两种旧格式（防旧缓存/测试桩）。金额统一按「分」。
 - 分页在 `entities/*/adapters.ts` 归一为 `{items,total,page,pageSize}`。
 
 ## 已知限制
@@ -39,4 +41,5 @@ src/
 - Windows 受限终端里若 `pnpm build` 报 `spawn EPERM` 或删除临时文件被拒，
   把 `TEMP/TMP` 指向工作区内目录即可（见《开发问题记录》E-003）；普通本机与 CI 不需要。
 - 低延迟直播用 FLV（动态加载 `flv.js`），默认仍是 HLS。
+- 内置 mock 只覆盖页面演示（列表 / 详情 / 登录 / 互动），不含真实的 init→分片→complete 上传链路。
 - 评论、投币按产品决策**不做**，前端不设入口。

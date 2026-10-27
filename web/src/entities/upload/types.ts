@@ -49,4 +49,10 @@ export interface PersistedUpload {
   uploadId: string;
   fileName: string;
   fileSize: number;
+  /**
+   * 文件的 `lastModified`（毫秒）。续传时和 size 一起校验，防止用户选了
+   * 「同名、同大小、内容不同」的文件，把旧分片和新文件混在一起。
+   * 旧版本写入的记录可能没有这个字段，读的时候按可选处理。
+   */
+  fileModifiedAt?: number;
 }

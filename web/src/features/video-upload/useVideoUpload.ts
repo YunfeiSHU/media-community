@@ -260,6 +260,7 @@ export function useVideoUpload() {
           uploadId: '',
           fileName: file.name,
           fileSize: file.size,
+          fileModifiedAt: file.lastModified,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(record));
         setPersisted(record);
@@ -276,31 +277,43 @@ export function useVideoUpload() {
     [runFromInit],
   );
 
-  /** 刷新/断网后恢复：重新选同一个文件，用服务端 ListParts 作为唯一权威继续传 */
+  /**
+   * 刷新/断网后恢复：重新选同一个文件，用服务端 ListParts 作为唯一权威继续传。
+   *
+   * 返回值只用于「选错文件」这类**可以就地纠正**的校验错误，由页面在续传卡片里提示；
+   * 网络/服务端错误仍走 `failed` 状态（页面展示重试入口）。
+   */
   const resume = useCallback(
-    async (file: File) => {
+    async (file: File): Promise<string | null> => {
       const record = readPersisted();
-      if (!record) return;
+      if (!record) return '没有可恢复的上传记录';
 
       cancelledRef.current = false;
-      setState({ ...initialState, step: 'uploading', videoId: record.videoId });
+
+      if (record.fileSize !== file.size) {
+        return '文件大小与上次不一致，请选择同一个文件';
+      }
+      // 只比 size 挡不住「同名同大小、内容不同」：继续传会把旧分片和新文件拼在一起。
+      // lastModified 是浏览器免费给的文件指纹，旧记录没有该字段时跳过（向后兼容）。
+      if (record.fileModifiedAt && record.fileModifiedAt !== file.lastModified) {
+        return '文件修改时间与上次不一致，请选择原来的文件';
+      }
 
       try {
-        if (record.fileSize !== file.size) {
-          throw new Error('文件大小与上次不一致，请选择同一个文件');
-        }
         const session = await fetchUploadStatus(record.videoId);
         if (session.completed) {
-          setState((prev) => ({ ...prev, step: 'transcoding', session }));
+          setState((prev) => ({ ...prev, step: 'transcoding', session, videoId: record.videoId }));
           await pollTranscode(record.videoId);
-          return;
+          return null;
         }
         if (file.size !== session.fileSize) {
-          throw new Error('文件大小与上传会话不一致，请选择原来的文件');
+          return '文件大小与上传会话不一致，请选择原来的文件';
         }
         await runFromInit(record.videoId, file, session);
+        return null;
       } catch (error) {
         setState((prev) => ({ ...prev, step: 'failed', error: describeError(error) }));
+        return null;
       }
     },
     [pollTranscode, runFromInit],

@@ -7,7 +7,26 @@
  *  - 刷新必须单飞 + 跨标签加锁，否则 refresh 的一次性轮换会把其他标签踢下线。
  */
 
+import axios from 'axios';
+
+import { installMockAdapter } from './mock';
+
 const REFRESH_KEY = 'mp.refreshToken';
+
+/**
+ * 刷新专用 axios 实例：**不挂 401 拦截器**，避免刷新失败的请求再触发刷新形成递归。
+ *
+ * 用它而不是原生 fetch 的原因：mock 模式替换的是 axios adapter，fetch 不经过 adapter，
+ * 于是「mock 预览时刷新页面就掉登录」（开发问题记录 F-005）。这里复用 mock adapter，
+ * 两种模式的行为就一致了。
+ */
+const refreshClient = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE ?? '/api/v1',
+  timeout: 15_000,
+});
+if (import.meta.env.VITE_USE_MOCK === '1') {
+  installMockAdapter(refreshClient);
+}
 
 let accessToken: string | null = null;
 let accessExpiresAt = 0;
@@ -70,22 +89,11 @@ export function refreshOnce(): Promise<string | null> {
     if (!refreshToken) return null;
 
     try {
-      // 用原生 fetch 而不是 axios 实例：避免刷新请求再走 401 拦截器造成递归
-      const response = await fetch('/api/v1/auth/token/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
-      });
-      if (!response.ok) {
-        // 只有「刷新令牌确实无效」才清会话；5xx/网络抖动清掉会把用户莫名踢下线。
-        // 注意：POST /auth/token/refresh 对无效令牌返回 401。
-        if (response.status === 401) clearSession();
-        return null;
-      }
-      const body = (await response.json()) as {
-        code: number;
-        data: RefreshResponse | null;
-      };
+      const response = await refreshClient.post<{ code: number; data: RefreshResponse | null }>(
+        '/auth/token/refresh',
+        { refreshToken },
+      );
+      const body = response.data;
       if (body.code !== 0 || !body.data) {
         clearSession();
         return null;
@@ -97,7 +105,12 @@ export function refreshOnce(): Promise<string | null> {
       setSession(body.data.accessToken, body.data.refreshToken, ttl);
       channel?.postMessage({ type: 'refresh', refreshToken: body.data.refreshToken });
       return body.data.accessToken;
-    } catch {
+    } catch (error) {
+      // 只有「刷新令牌确实无效」才清会话；5xx/网络抖动清掉会把用户莫名踢下线。
+      // 注意：POST /auth/token/refresh 对无效令牌返回 401。
+      if (axios.isAxiosError(error) && error.response?.status === 401) {
+        clearSession();
+      }
       return null;
     }
   }).finally(() => {

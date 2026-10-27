@@ -27,6 +27,7 @@ export default function UploadPage() {
   const [coverUrl, setCoverUrl] = useState('');
   const [coverUploading, setCoverUploading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [resumeError, setResumeError] = useState<string | null>(null);
 
   const resumeInputRef = useRef<HTMLInputElement>(null);
 
@@ -265,17 +266,23 @@ export default function UploadPage() {
             检测到未完成的上传：<span className="font-mono text-meta">{persisted.fileName}</span>
           </p>
           <p className="mt-1 text-meta text-ink-tertiary">
-            浏览器拿不到上次选择的文件，请重新选择**同一个文件**后继续，已传分片会自动跳过。
+            浏览器拿不到上次选择的文件，请重新选择<strong>同一个文件</strong>后继续，已传分片会自动跳过。
           </p>
+          {resumeError && <p className="mt-2 text-meta text-danger">{resumeError}</p>}
           <div className="mt-3 flex items-center gap-3">
             <input
               ref={resumeInputRef}
               type="file"
               className="hidden"
               accept=".mp4,.mov,.mkv,.avi,.flv,.webm"
-              onChange={(event) => {
+              onChange={async (event) => {
                 const selected = event.target.files?.[0];
-                if (selected) void resume(selected);
+                if (!selected) return;
+                setResumeError(null);
+                const message = await resume(selected);
+                if (message) setResumeError(message);
+                // 清空 input：否则再选同一个文件不会再触发 change，用户想改选就卡住了
+                event.target.value = '';
               }}
             />
             <button
