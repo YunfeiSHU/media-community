@@ -318,6 +318,35 @@ class GatewayFilterTests {
         StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        // 429 必须有统一信封（42900），前端才能不再靠 HTTP 状态猜原因
+        assertThat(exchange.getResponse().getBodyAsString().block())
+                .contains("\"code\":42900")
+                .contains("请求过于频繁")
+                .contains("\"data\":null");
+        assertThat(exchange.getResponse().getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
+        assertThat(exchange.getResponse().getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    void ipRateLimitFilter_shouldRejectRequestWithJsonBodyWhenNoTokens() {
+        ReactiveStringRedisTemplate redisTemplate = mock(ReactiveStringRedisTemplate.class);
+        GatewayRateLimitProperties properties = new GatewayRateLimitProperties();
+        IpRateLimitFilter filter = new IpRateLimitFilter(redisTemplate, properties);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.get("/api/v1/users/me")
+                        .remoteAddress(new java.net.InetSocketAddress("127.0.0.1", 0))
+                        .build());
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+
+        stubRateLimitScript(redisTemplate, Flux.just(0L));
+
+        StepVerifier.create(filter.filter(exchange, chain)).verifyComplete();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(exchange.getResponse().getBodyAsString().block()).contains("\"code\":42900");
+        assertThat(exchange.getResponse().getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
         verify(chain, never()).filter(any());
     }
 

@@ -267,7 +267,7 @@ cd danmaku-service-go; go run ./cmd/server   # :9003
 
 - `code = 0` 表示成功，非 0 见 §5.3；HTTP 状态码与错误码前缀一致（`40001` → HTTP 400）。
 - 失败或无数据时 `data` 为 `null`；断言只取需要的字段，**不要比对完整 JSON**（网关 401 是手写 JSON，字段序与业务服务不同）。
-- 时间统一为 `LocalDateTime`，序列化成 `2026-09-27T10:30:00`（时区 `Asia/Shanghai`）；金额单位**一律为分**（`Long`），`1399800` = 13998.00 元。
+- 时间统一为 `LocalDateTime`，序列化成 RFC3339 带偏移 `2026-09-27T10:30:00+08:00`（时区 `Asia/Shanghai`）；金额单位**一律为分**（`Long`），`1399800` = 13998.00 元。
 
 ### 5.2 认证与身份传递
 
@@ -307,6 +307,7 @@ sequenceDiagram
 | 403 | `40301` | 无权限（非资源创建者 / 角色不足） | 全部 |
 | 404 | `404xx` | 资源不存在（商品 / SKU / 订单 / 支付单…） | 全部 |
 | 409 | `409xx` | 状态冲突（状态机、库存不足、重复提交…） | 全部 |
+| 429 | `42900` | 网关限流（全局限流 / 按 IP 令牌桶耗尽） | gateway |
 | 429 | `42901` | 触发限流（登录 / 验证码） | auth |
 | 500 | `50000` | 服务器内部错误 | 全部 |
 | 503 | `50001` | 远程服务调用失败（下游不可达） | 全部 |
@@ -314,7 +315,7 @@ sequenceDiagram
 | 7xxxx | — | 媒体段扩展：live-service | live |
 | 8xxxx | — | 媒体段扩展：danmaku-service | danmaku |
 
-> 网关自身的限流返回 **HTTP 429 且无响应体**（`gateway:rate:global` / `gateway:rate:ip` 令牌桶耗尽）；`42901` 只由 auth-service 的登录/验证码限流返回。
+> 网关自身的限流返回 **HTTP 429 / `42900`**，与 401 一样是统一信封，并带 `Retry-After: 1`（`gateway:rate:global` / `gateway:rate:ip` 令牌桶耗尽）；`42901` 只由 auth-service 的登录/验证码限流返回。
 
 ---
 
@@ -524,7 +525,7 @@ media-platform-backend/     # 单仓多服务：8 个服务 + 跨服务文档 + 
 | 查询参数令牌会留在访问日志 | `/ws/danmaku?access_token=` 会进入客户端访问日志 / 浏览器历史；已通过「仅该路径允许 + 转发前摘除」收敛，更彻底的方案是一次性握手票据 |
 | 弹幕广播为单实例 | 弹幕 Hub 在进程内内存中维护，多实例部署需要引入 Redis Pub/Sub 做跨节点广播 |
 | 短信 / 邮件为学习模式 | `NotificationProvider` 未对接真实渠道，验证码直接回显在响应里 |
-| 转码默认 mock | `transcoder.driver=mock` 时不调用真实 FFmpeg；需要真实转码时改为 `real` 并安装 FFmpeg |
+| 转码依赖 ffmpeg | 默认 `transcoder.driver=real`（容器镜像内置 ffmpeg，`dev-up.ps1` 自动探测本机 PATH）；只有无 ffmpeg 的机器才切 `mock`，此时产物不可播放 |
 | 支付渠道为模拟 | 无真实 PSP；`/payments/callback` 的 HmacSHA256 验签与状态机按真实渠道语义实现，但对手方是模拟器 |
 | 无可观测性指标 | 只有基于 `X-Request-Id` 的日志串联；无 OpenTelemetry / Jaeger / Prometheus 应用指标（K8s 里的 `/stats/prometheus` 来自 Envoy sidecar） |
 | `product-service` / `order-service` 初始表需手工导入 | 其 `db/schema.sql` 不在 Spring 默认执行路径上，见 [`deploy/db/README.md`](deploy/db/README.md) |

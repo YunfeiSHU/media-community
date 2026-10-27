@@ -200,7 +200,7 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 | --- | --- | --- |
 | 时区 | 一律 `Asia/Shanghai` | MySQL 连接串 `loc=Local`；容器时区随宿主机 |
 | Go 出参时间 | RFC3339：`2026-09-27T10:30:00+08:00` | `time.Time` 默认序列化，带偏移 |
-| Java 出参时间 | `2026-09-27T10:30:00`（`LocalDateTime`，无偏移） | 混调时按同一时区解释，不要硬解析 |
+| Java 出参时间 | RFC3339：`2026-09-27T10:30:00+08:00`（`LocalDateTime` 序列化时补 `+08:00`） | 与 Go 一致，可直接解析 |
 | 金额 | 一律**分**（`Long`）：`1399800` = 13998.00 元 | 媒体域不涉及金额，跨体系聚合时不要换算成元 |
 
 ## 7. 幂等约定
@@ -302,7 +302,7 @@ yaml: unmarshal errors: line 47: cannot unmarshal !!str '1936' into int
 | 能力 | 实现 | 关键数字 / 取舍 |
 | --- | --- | --- |
 | 视频分片上传 | MinIO multipart：`init → parts/{n} → status → complete → abort` | 上限 **2GB**、单片下限 **5MiB**、片数上限 **10000**（超了就逐次翻倍片大小：100GiB → 20MiB/片 → 5120 片）；**进度只信 `ListParts`**，库里只落 `uploadId`——在别处再存一份必然漂移 |
-| 转码 | `transcoder.driver`（`mock` / `real`），`timeout=30m`、`concurrency=2` | 默认 `mock`，不调真实 FFmpeg；`real` 需自装 FFmpeg，产物未校验 |
+| 转码 | `transcoder.driver`（`mock` / `real`），`timeout=30m`、`concurrency=2` | Go 配置默认 `mock`（无 FFmpeg 兜底）；部署默认 `real`（compose / `.env.example`，镜像内置 ffmpeg），`real` 产物为真转码 |
 | 弹幕热/冷分离 | 热：Redis List；冷：MySQL | 热数据只服务第 1 页（500 条 / 2h）。点播历史按 `idx_video_time(video_id, time_ms)` 升序取——列序不能反，否则时间轴过滤退化成全表扫 |
 | 直播在线人数 | `live:online:{roomId}` ZSet | 心跳即写、查询即清理，`peak` / `viewers` 只在关播落库；20s 一次心跳写库就是持续写放大 |
 | 限流 | 网关令牌桶（全局 + IP）、danmaku 固定窗口双层（用户 + 房间） | 固定窗口 1 key + 1 次 INCR；滑动窗口 ZSet 在 5k msg/s 下内存与 CPU 高一个量级。被房间级拒绝**不回滚**用户级计数 |
@@ -316,7 +316,7 @@ yaml: unmarshal errors: line 47: cannot unmarshal !!str '1936' into int
 | **gRPC**（video 供 live 关联回放） | 无 `.proto`，三个服务的 `go.mod` 都没有 grpc 依赖；服务间只有 MQ 事件 | 「Go 服务间走 gRPC」不成立，跨服务能力只能靠事件扩展 |
 | **OpenTelemetry / Prometheus** | 全仓库无 OTel、无 Prometheus 客户端，只有 `X-Request-Id` 日志串联。auth 的 actuator 写了 `prometheus` 但 pom 无 micrometer 注册表，端点实际不可用；K8s 的 `prometheus.io/*` 指向 9901 `/stats/prometheus`，那是 **Envoy sidecar** 的指标（`deploy/k8s/base/auth-deployment.yaml:97-99`） | 没有链路追踪、没有 QPS/延迟面板，只能靠 requestId 串日志 |
 | **多实例广播（Redis Pub/Sub）** | danmaku Hub 的 `Backend` 只有 `memoryBackend`（`danmaku-service-go/internal/infra/hub/hub.go:13`），跨节点广播只留了接口 | 多副本部署时各副本只广播自己收到的弹幕，观众会丢一半消息 |
-| **真实 FFmpeg 多码率** | `transcoder.driver` 默认 `mock` | 上传、状态机、重试、死信链路是真的，但产物不是真转码，播放地址不可播 |
+| **真实 FFmpeg 多码率** | Go 配置默认 `mock`；部署（compose / `.env.example` / dev-up）默认 `real` | 未设置 `VIDEO_TRANSCODER_DRIVER` 且本机无 FFmpeg 时，产物不可播；演示环境请用部署默认值 |
 | **WebRTC 连麦** | SRS 配了 `rtc_server`、live 会生成 `webrtc://` 播放地址，连麦（多路合流、信令）没有实现 | 单主播推拉流可用；「连麦」不可用 |
 
 > 旧版文档按「阶段一~四」描述进度，**不要再引用那张路线表**：其中标「待启动」的撤回、峰值统计、开播超时兜底、转码重试、死信与重试其实都已实现，

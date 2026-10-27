@@ -47,7 +47,9 @@ class UserControllerIntegrationTest {
                         .header("X-User-Role", "ADMIN"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.nickname").value("演示用户"));
+                .andExpect(jsonPath("$.data.nickname").value("演示用户"))
+                // 时间统一 RFC3339：Spring 上下文里也必须带 +08:00，不只是在单测的 ObjectMapper 里
+                .andExpect(jsonPath("$.data.createdAt", org.hamcrest.Matchers.endsWith("+08:00")));
     }
 
     @Test

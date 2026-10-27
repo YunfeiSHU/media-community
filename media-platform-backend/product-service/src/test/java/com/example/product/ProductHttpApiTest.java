@@ -60,6 +60,8 @@ class ProductHttpApiTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.product.productId").value(productId))
                 .andExpect(jsonPath("$.data.product.status").value(0))
+                // 时间统一 RFC3339：Spring 上下文里也必须带 +08:00
+                .andExpect(jsonPath("$.data.product.createdAt", org.hamcrest.Matchers.endsWith("+08:00")))
                 .andExpect(jsonPath("$.data.skus").isEmpty());
 
         // 3. 创建 SKU POST /api/v1/products/{id}/skus

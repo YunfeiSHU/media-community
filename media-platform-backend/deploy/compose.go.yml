@@ -72,7 +72,9 @@ services:
       VIDEO_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       VIDEO_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       VIDEO_MINIO_BUCKET: ${MEDIA_BUCKET:-media}
-      VIDEO_TRANSCODER_DRIVER: ${VIDEO_TRANSCODER_DRIVER:-mock}
+      # 镜像里已装 ffmpeg（见 video-service-go/Dockerfile），因此容器默认走真实转码；
+      # 只有确认运行环境没有 ffmpeg 时才显式设成 mock（mock 产物不可播放）。
+      VIDEO_TRANSCODER_DRIVER: ${VIDEO_TRANSCODER_DRIVER:-real}
       # 生产挂持久卷（compose 未挂时退化为容器内临时目录，重启丢中间文件）
       VIDEO_WORK_DIR: ${VIDEO_WORK_DIR:-/tmp/transcode}
     ports:

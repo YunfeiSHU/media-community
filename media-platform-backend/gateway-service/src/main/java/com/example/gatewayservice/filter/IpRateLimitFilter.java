@@ -5,7 +5,6 @@ import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -87,8 +86,7 @@ public class IpRateLimitFilter implements GlobalFilter, Ordered {
             if (result != null && result == 1) {
                 return chain.filter(exchange);
             } else {
-                exchange.getResponse().setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
-                return exchange.getResponse().setComplete();
+                return RateLimitResponseWriter.write(exchange);
             }
         }).onErrorResume(ex -> {
             // Redis 异常时，放行请求避免服务不可用
