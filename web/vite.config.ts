@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { fileURLToPath, URL } from 'node:url';
 
 // 开发环境统一走代理：浏览器只看到 http://localhost:5173，
-// 因此页面与接口同源，不触发 CORS 预检（见《后端前置任务》A2）。
+// 因此页面与接口同源，不触发 CORS 预检（生产由 Nginx 同源反代，道理相同）。
 export default defineConfig({
   plugins: [react()],
   resolve: {

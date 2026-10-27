@@ -1,7 +1,7 @@
 /**
  * 会话与刷新单飞。
  *
- * 设计（见《后端前置任务》认证方案）：
+ * 设计（对应后端 refresh 一次性轮换方案）：
  *  - access token 只放内存，刷新页面后重新用 refresh token 换；
  *  - refresh token 放 localStorage，多标签通过 BroadcastChannel 同步；
  *  - 刷新必须单飞 + 跨标签加锁，否则 refresh 的一次性轮换会把其他标签踢下线。
