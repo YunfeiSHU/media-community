@@ -1,7 +1,8 @@
 package com.example.order.support;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import com.example.product.api.ProductRpcService;
 import com.example.product.api.StockRpcService;
 import com.example.product.api.dto.ProductDTO;

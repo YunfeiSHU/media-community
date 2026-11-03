@@ -1,6 +1,7 @@
 package com.example.order.controller;
 
-import com.example.order.common.ApiResponse;
+import com.example.platform.contract.ApiResponse;
+
 import com.example.order.dto.request.PaymentCallbackRequest;
 import com.example.order.service.PaymentService;
 import jakarta.validation.Valid;

@@ -161,7 +161,7 @@ docker compose --profile infra up -d      # MySQL/Redis/RabbitMQ/MinIO/Nacos 全
 
 ### 方式 C：完全不用容器
 
-Go 服务直接 `go run ./cmd/server`，Java 服务直接 `mvn spring-boot:run`。
+Go 服务在 `media-platform-backend` 根目录 `go run ./cmd/<服务>`（video / live / danmaku），Java 服务直接 `mvn spring-boot:run`。
 此时它们读的是各服务自己的 `configs/config.yaml` / `application.yml`，
 默认值本来就指向 `127.0.0.1`，**不需要 .env**。
 

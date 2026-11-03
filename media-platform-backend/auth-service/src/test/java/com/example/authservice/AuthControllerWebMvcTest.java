@@ -1,5 +1,8 @@
 package com.example.authservice;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import org.junit.jupiter.api.Test;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -9,26 +12,30 @@ import static org.mockito.Mockito.when;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.example.authservice.common.BizException;
-import com.example.authservice.common.ErrorCode;
 import com.example.authservice.controller.AuthController;
 import com.example.authservice.dto.LoginResponse;
 import com.example.authservice.service.AuthService;
 import com.example.authservice.service.LoginRateLimitService;
 import com.example.authservice.service.VerificationService;
+import com.example.platform.web.PlatformWebAutoConfiguration;
 
 /**
  * AuthController 的 Web 层测试。
  *
  * <p>只关注「HTTP 契约 + 参数校验 + 身份头约定」，业务逻辑由 service 的 mock 承担。
+ *
+ * <p>切片测试不加载 spring.factories 里的自动装配，必须显式导入平台 Web 配置，
+ * 否则 {@code GlobalExceptionHandler} 缺席，BizException 会冒泡成 ServletException。
  */
 @WebMvcTest(controllers = AuthController.class)
+@Import(PlatformWebAutoConfiguration.class)
 class AuthControllerWebMvcTest {
 
     private static final String LOGIN_BODY = """

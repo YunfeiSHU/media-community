@@ -1,7 +1,8 @@
 package com.example.product.domain.enums;
 
-import com.example.product.common.BizException;
-import com.example.product.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 
 /**
  * 商品类型。

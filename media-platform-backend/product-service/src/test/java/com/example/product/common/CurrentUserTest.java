@@ -1,5 +1,9 @@
 package com.example.product.common;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.web.CurrentUser;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 

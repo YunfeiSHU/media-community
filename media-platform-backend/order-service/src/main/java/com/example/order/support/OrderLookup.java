@@ -1,8 +1,10 @@
 package com.example.order.support;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
-import com.example.order.common.Identifiers;
+import com.example.order.errcode.DomainErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.contract.util.Identifiers;
+
 import com.example.order.domain.entity.Order;
 import com.example.order.mapper.OrderMapper;
 import lombok.RequiredArgsConstructor;
@@ -23,7 +25,7 @@ public class OrderLookup {
     public Order require(String rawId) {
         Order order = find(rawId);
         if (order == null) {
-            throw new BizException(ErrorCode.ORDER_NOT_FOUND, "订单不存在: " + rawId);
+            throw new BizException(DomainErrorCode.ORDER_NOT_FOUND, "订单不存在: " + rawId);
         }
         return order;
     }
@@ -42,7 +44,7 @@ public class OrderLookup {
                 ? orderMapper.selectByOrderIdAndUid(rawId, uid)
                 : orderMapper.selectById(internalId);
         if (order == null || !uid.equals(order.getUid())) {
-            throw new BizException(ErrorCode.ORDER_NOT_FOUND, "订单不存在: " + rawId);
+            throw new BizException(DomainErrorCode.ORDER_NOT_FOUND, "订单不存在: " + rawId);
         }
         return order;
     }

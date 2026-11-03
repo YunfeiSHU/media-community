@@ -32,18 +32,18 @@ public class UserDubboServiceImpl implements UserDubboService {
         }
         User user = userService.createUser(command.getNickname(), command.getAvatar(),
                 command.getGender(), command.getBio());
-        return RpcUser.from(user);
+        return toRpcUser(user);
     }
 
     @Override
     public RpcUser getUser(String uid) {
-        return RpcUser.from(userService.getRequiredByUid(uid));
+        return toRpcUser(userService.getRequiredByUid(uid));
     }
 
     @Override
     public List<RpcUser> batchGetUsers(List<String> uids) {
         return userService.getByUids(uids == null ? List.of() : uids).stream()
-                .map(RpcUser::from)
+                .map(UserDubboServiceImpl::toRpcUser)
                 .toList();
     }
 
@@ -56,6 +56,11 @@ public class UserDubboServiceImpl implements UserDubboService {
         Map<String, Boolean> result = new LinkedHashMap<>();
         ids.forEach(id -> result.put(id, existingIds.contains(id)));
         return result;
+    }
+
+    /** 实体 → RPC DTO 的转换留在 provider 内部，共享的 {@code RpcUser} 不依赖实体。 */
+    private static RpcUser toRpcUser(User user) {
+        return new RpcUser(user.getUid(), user.getRole());
     }
 
 }

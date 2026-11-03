@@ -283,7 +283,7 @@ function route(
   if (url.startsWith('/products/')) {
     const productId = decodeURIComponent(url.split('/')[2]);
     const product = mockProducts.find((item) => item.productId === productId);
-    if (!product) return { code: 40401, message: '商品不存在', data: null };
+    if (!product) return { code: 40410, message: '商品不存在', data: null };
     return ok({
       product,
       skus: [skuOf(product.productId)],
@@ -334,7 +334,7 @@ function route(
   if (url.startsWith('/orders/')) {
     const orderId = url.split('/')[2];
     const order = orders.find((item) => item.orderId === orderId);
-    if (!order) return { code: 40401, message: '订单不存在', data: null };
+    if (!order) return { code: 40420, message: '订单不存在', data: null };
 
     if (url.endsWith('/mock-pay')) {
       order.status = 1;

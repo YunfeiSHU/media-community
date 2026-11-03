@@ -1,13 +1,14 @@
 package com.example.authservice.service;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import java.time.Duration;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import com.example.authservice.common.BizException;
-import com.example.authservice.common.ErrorCode;
 import com.example.authservice.verification.enums.VerificationPurpose;
 import com.example.authservice.verification.enums.VerificationType;
 import com.example.authservice.verification.generator.CodeGenerator;

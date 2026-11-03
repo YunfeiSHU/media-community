@@ -1,6 +1,6 @@
 # Go 媒体微服务群 · 公共约定
 
-> 适用范围：`video-service-go`（点播）、`live-service-go`（直播）、`danmaku-service-go`（弹幕）。
+> 适用范围：`cmd/video`（点播）、`cmd/live`（直播）、`cmd/danmaku`（弹幕），同一 module `github.com/example/media-platform`。
 > 本文只写三个服务**必须一致**的横切约定：目录骨架、配置、统一响应、错误码、身份传递、
 > 消息拓扑、Redis 命名、幂等、时区与单位。
 >
@@ -17,7 +17,7 @@
 | `live-service-go` | **9002** | 直播间 CRUD、开播/关播状态机、推拉流地址、在线人数、SRS 回调 | `media_live_room`、`media_live_record` |
 | `danmaku-service-go` | **9003** | 弹幕 WebSocket 广播、历史冷热分离、敏感词、双层限流、异步落库 | `media_danmaku`、`media_sensitive_word` |
 
-详细文档见 [video](../video-service-go/docs/) · [live](../live-service-go/docs/) · [danmaku](../danmaku-service-go/docs/)
+详细文档见 [video](go/video/) · [live](go/live/) · [danmaku](go/danmaku/)
 下的 `设计文档.md` / `接口文档.md`。
 
 服务间通信**只有** RabbitMQ topic 事件（`go.media.video` / `go.media.live` / `go.media.danmaku`）：没有 gRPC、没有同步 RPC。
@@ -87,33 +87,39 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 
 ## 3. 统一目录结构
 
-三个服务同一套骨架，保证「换个服务也能立刻读懂」：
+三个服务在**同一个 Go module**（`github.com/example/media-platform`）里，共用 `pkg/`，隔离 `internal/<svc>/`：
 
 ```text
-<svc>/
-├── cmd/server/main.go              # 进程入口：装配依赖 → 启动 → 优雅退出
-├── configs/config.yaml             # 默认配置（支持 ${ENV:-default} 占位）
-├── api/dto/dto.go                  # 对外请求 / 响应契约
-├── internal/                       # 本服务实现，禁止被外部导入
-│   ├── handler/                    # HTTP 出入口（只做参数绑定 + 调 service）
-│   ├── service/                    # 业务逻辑
-│   ├── repository/  model/         # 数据访问 + GORM 实体
-│   ├── middleware/                 # RequestID / Recovery / Logger / CORS / Auth / AdminOnly / ErrorHandler
-│   ├── config/config.go            # 配置加载（YAML + 环境变量覆盖）
-│   └── infra/                      # 领域基础设施适配器：events / cache / router / media / storage
+media-platform-backend/
+├── go.mod                          # 单 module：video / live / danmaku 共用
+├── configs/{video,live,danmaku}.yaml   # 各服务默认配置（支持 ${ENV:-default} 占位）
+├── cmd/
+│   ├── video/main.go               # 进程入口：装配依赖 → 启动 → 优雅退出
+│   ├── live/main.go
+│   ├── danmaku/main.go
+│   └── bootstrap-minio/main.go
 ├── pkg/                            # 平台基础设施，与业务无关、可复用
-│   ├── errs/errs.go                # ErrorCode 枚举 + BizError
+│   ├── errs/errs.go                # 通用 ErrorCode + BizError（含 WithData / ExtraData）
 │   ├── response/response.go        # 统一响应体、分页体与渲染函数
 │   ├── identity/identity.go        # CurrentUser + 归属判断 + 请求头解析
-│   └── logx/  trace/  store/  migrate/   # 日志 / 链路 ID / MySQL·Redis 连接 / AutoMigrate
-├── docs/                           # 设计文档.md / 接口文档.md
-└── Dockerfile · Makefile · README.md
+│   └── logx/  trace/               # 日志 / 链路 ID
+├── internal/                       # 本服务实现，禁止被外部导入
+│   ├── <svc>/dto/                  # 对外请求 / 响应契约
+│   ├── <svc>/handler/              # HTTP 出入口（只做参数绑定 + 调 service）
+│   ├── <svc>/service/              # 业务逻辑
+│   ├── <svc>/repository/  model/   # 数据访问 + GORM 实体
+│   ├── <svc>/middleware/           # RequestID / Recovery / Logger / CORS / Auth / AdminOnly / ErrorHandler
+│   ├── <svc>/config/               # 配置加载（YAML + 环境变量覆盖）
+│   ├── <svc>/store/  migrate/      # MySQL·Redis 连接 / AutoMigrate（各服务表不同）
+│   ├── <svc>/errcode/codes.go      # 本服务域错误码（只能落在自己的号段）
+│   └── <svc>/infra/                # 领域基础设施适配器：events / cache / router / media / storage
+├── docs/go/<svc>/                  # 设计文档.md / 接口文档.md / README.md
+└── Dockerfile.<svc> · deploy/ · tools/go/<svc>/
 ```
 
-各服务在骨架上多出的包（其余完全同构）：`danmaku-service-go` 的 `internal/infra/hub`（WebSocket 连接与房间广播）、
-`internal/infra/filter`（敏感词前缀树）、`internal/infra/ratelimit`（Redis Lua 固定窗口）；`live-service-go` 的
-`internal/infra/media`（SRS 适配器，mock / srs 驱动）；`video-service-go` 的 `internal/infra/media`（转码）与
-`internal/infra/storage`（MinIO multipart）。
+`internal/<svc>/store` 与 `internal/<svc>/migrate` **不共享**：两者都依赖各服务自己的 `config` 类型与 `model` 表集合，放进 `pkg/` 只会把 `internal` 依赖反向泄进公共层。
+
+各服务多出的 infra 包：`danmaku` 的 `infra/hub`（WebSocket 连接与房间广播）、`infra/filter`（敏感词前缀树）、`infra/ratelimit`（Redis Lua 固定窗口）；`live` 的 `infra/media`（SRS 适配器，mock / srs 驱动）；`video` 的 `infra/media`（转码）与 `infra/storage`（MinIO multipart）。
 
 建表 DDL 不在服务目录内，而是仓库 `deploy/db/go/media-tables.sql`（三个服务共库）。
 **分层纪律**：`handler` 不写业务、不碰 GORM；`service` 不感知 `*gin.Context`；`repository` 只做数据存取；
@@ -132,22 +138,20 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 长整型 ID 按数字输出（Go `int64`），超出 `Number.MAX_SAFE_INTEGER` 的 ID 前端需按字符串兜底；时间格式见 §6。
 
 实现：`pkg/errs/errs.go` 定义 `ErrorCode{Code, Message, HTTPStatus}` 与 `BizError`；`handler` 只返回
-`errs.CodeX.New("...")`，由 `middleware.ErrorHandler` 渲染（`video-service-go/internal/middleware/middleware.go:101`）；
+`errs.CodeX.New("...")`，由 `middleware.ErrorHandler` 渲染（`internal/video/middleware/middleware.go:101`）；
 `BizError.Detail` 非空时覆盖默认 message——统一提示由错误码保证，具体原因由 Detail 提供。
 
 ### 4.2 错误码分段与全表
 
-编号与 HTTP 状态码同源（`40001` → 400）；`4xxxx` / `5xxxx` 为全平台通用段，`6xxxx` = video、`7xxxx` = live、
-`8xxxx` = danmaku，一个服务只使用**通用段 + 自己那段**。`404xx` / `409xx` 的后两位由各服务按资源细分
-（如弹幕撤回不存在的 ID 是 `40401 弹幕不存在`），编号规则不变，具体含义看各服务《接口文档》。
+通用码只有一份定义（`pkg/errs`），域码在 `internal/<svc>/errcode/codes.go`，且只能落在自己的段内；`tools/verify-contract.ps1` 会拦越段与跨域同号，Java 侧同一套号段（见 `docs/契约约定.md` §1）。
 
 | 段 | code | HTTP | 含义 |
 | --- | --- | --- | --- |
 | 成功 | `0` | 200 | 成功 |
 | 通用 | `40001` / `40101` / `40301` | 400 / 401 / 403 | 参数不合法（message 为「字段名 + 原因」）/ 未认证（缺 `X-User-Id` 或令牌失效）/ 无权限或非资源所有者 |
-| 通用 | `404xx` | 404 | `40401` 视频不存在（danmaku：弹幕不存在）· `40402` 分类不存在 · `40403` 转码任务不存在 · `40404` 上传会话不存在或已失效 |
-| 通用 | `409xx` / `42901` | 409 / 429 | 状态冲突（重复开播、重复点赞、敏感词已存在…）/ 请求过于频繁（danmaku、live） |
+| 通用 | `40909` / `42901` | 409 / 429 | 通用冲突（敏感词已存在、并发重复提交兜底）/ 请求过于频繁（danmaku、live） |
 | 通用 | `50000` / `50001` | 500 / 503 | 内部错误 / 下游依赖不可用（MySQL / Redis / MQ / MinIO） |
+| video | `40401` / `40402` / `40403` / `40404` | 404 | 视频 / 分类 / 转码任务 / 上传会话不存在 |
 | video | `60001` | 400 | 文件类型不支持 |
 | video | `60002` | 413 | 文件超出大小限制（> 2GB） |
 | video | `60003` | 409 | 视频状态不允许该操作 |
@@ -160,12 +164,13 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 | live | `70004` | 409 | 该用户已有正在直播的直播间 |
 | live | `70005` | 404 | 直播间不存在 |
 | live | `70006` | 503 | 媒体服务器（SRS）不可用 |
+| danmaku | `40440` | 404 | 弹幕不存在（旧号 `40401` 与 video 撞车，已迁段） |
 | danmaku | `80001` | 400 | 弹幕内容不合法（空 / 超长 / 命中敏感词） |
 | danmaku | `80002` | 429 | 发送过于频繁（`data.retryAfterMs`） |
 | danmaku | `80003` | 409 | 直播间当前未开播，不允许发送弹幕 |
+| danmaku | `40001` | 409 | 撤回超窗：复用通用参数码但 HTTP 是 409，属刻意例外 |
 
-> 两处历史遗留，排查时以代码为准：① 弹幕撤回超窗复用 `40001` 但 HTTP 是 `409`（`danmaku-service-go/pkg/errs/errs.go:47`），别拿它当编号规则样例；
-> ② video 的 `40402` / `40403` / `40404`、`60005` / `60006` 早期文档漏登记，以 `video-service-go/pkg/errs/errs.go` 为准。
+> 编号一旦占用就不再改语义；新增域码往本段尾部加，越段或跨域复用会被门禁拦下。
 
 ## 5. 身份传递与中间件
 
@@ -213,7 +218,7 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 | 分片上传 init | 同 `(videoId, fileSize, partSize)` 且会话未超 24h → 复用原 `uploadId` | `media_upload_session` |
 
 - 除 MQ 外，幂等靠**业务唯一键 + 状态机**：发布/下架/开播/关播在「当前状态不允许」时返回 `409 / 60003`、`409 / 70001`，重复请求不会产生第二条记录。
-- 消费侧是「先占位、失败回滚」（`danmaku-service-go/internal/service/persist_worker.go:52`、`:96`）：进程在「已占位、未落库」之间被 kill 会残留幂等键，1h 内重投被跳过——排查「MQ 重投了但库里没有」先看这个 key。
+- 消费侧是「先占位、失败回滚」（`internal/danmaku/service/persist_worker.go:52`、`:96`）：进程在「已占位、未落库」之间被 kill 会残留幂等键，1h 内重投被跳过——排查「MQ 重投了但库里没有」先看这个 key。
 - 脏数据（缺 uid / 内容为空）直接丢弃且不返回 error：重投一万次也不会变好，只会把队列堵死。
 
 ## 8. 消息拓扑（RabbitMQ）
@@ -295,7 +300,7 @@ yaml: unmarshal errors: line 47: cannot unmarshal !!str '1936' into int
 ```
 
 正确写法 `rtmp_port: ${LIVE_SRS_RTMP_PORT:-1936}`，只有字符串型才加引号
-（`live-service-go/configs/config.yaml:49-52`）。详见 `Go微服务-问题解决记录.md` §2.1。
+（`configs/live.yaml:49-52`）。详见 `Go微服务-问题解决记录.md` §2.1。
 
 ## 10. 关键实现落点（以代码为准）
 
@@ -315,7 +320,7 @@ yaml: unmarshal errors: line 47: cannot unmarshal !!str '1936' into int
 | --- | --- | --- |
 | **gRPC**（video 供 live 关联回放） | 无 `.proto`，三个服务的 `go.mod` 都没有 grpc 依赖；服务间只有 MQ 事件 | 「Go 服务间走 gRPC」不成立，跨服务能力只能靠事件扩展 |
 | **OpenTelemetry / Prometheus** | 全仓库无 OTel、无 Prometheus 客户端，只有 `X-Request-Id` 日志串联。auth 的 actuator 写了 `prometheus` 但 pom 无 micrometer 注册表，端点实际不可用；K8s 的 `prometheus.io/*` 指向 9901 `/stats/prometheus`，那是 **Envoy sidecar** 的指标（`deploy/k8s/base/auth-deployment.yaml:97-99`） | 没有链路追踪、没有 QPS/延迟面板，只能靠 requestId 串日志 |
-| **多实例广播（Redis Pub/Sub）** | danmaku Hub 的 `Backend` 只有 `memoryBackend`（`danmaku-service-go/internal/infra/hub/hub.go:13`），跨节点广播只留了接口 | 多副本部署时各副本只广播自己收到的弹幕，观众会丢一半消息 |
+| **多实例广播（Redis Pub/Sub）** | danmaku Hub 的 `Backend` 只有 `memoryBackend`（`internal/danmaku/infra/hub/hub.go:13`），跨节点广播只留了接口 | 多副本部署时各副本只广播自己收到的弹幕，观众会丢一半消息 |
 | **真实 FFmpeg 多码率** | Go 配置默认 `mock`；部署（compose / `.env.example` / dev-up）默认 `real` | 未设置 `VIDEO_TRANSCODER_DRIVER` 且本机无 FFmpeg 时，产物不可播；演示环境请用部署默认值 |
 | **WebRTC 连麦** | SRS 配了 `rtc_server`、live 会生成 `webrtc://` 播放地址，连麦（多路合流、信令）没有实现 | 单主播推拉流可用；「连麦」不可用 |
 

@@ -1,8 +1,9 @@
 package com.example.product.controller;
 
-import com.example.product.common.ApiResponse;
-import com.example.product.common.CurrentUser;
-import com.example.product.common.PageResult;
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.contract.PageResult;
+import com.example.platform.web.CurrentUser;
+
 import com.example.product.domain.enums.ProductStatus;
 import com.example.product.dto.request.CreateProductRequest;
 import com.example.product.dto.request.CreateSkuRequest;

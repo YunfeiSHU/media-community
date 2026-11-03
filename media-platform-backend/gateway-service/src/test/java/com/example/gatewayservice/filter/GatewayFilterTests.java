@@ -333,7 +333,10 @@ class GatewayFilterTests {
                 .contains("请求过于频繁")
                 .contains("\"data\":null");
         assertThat(exchange.getResponse().getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
-        assertThat(exchange.getResponse().getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        // 由 GatewayJson 序列化：显式 UTF-8，故 Content-Type 带 charset 参数
+        assertThat(exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))
+                .startsWith(MediaType.APPLICATION_JSON_VALUE)
+                .contains("UTF-8");
         verify(chain, never()).filter(any());
     }
 

@@ -231,15 +231,15 @@ class ProductHttpApiTest {
     @Test
     @DisplayName("HTTP：错误码与状态码映射")
     void errorResponses() throws Exception {
-        // 商品不存在 → 404 / 40401
+        // 商品不存在 → 404 / 40410
         mockMvc.perform(get("/api/v1/products/{id}", "999999"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(40401));
+                .andExpect(jsonPath("$.code").value(40410));
 
-        // SKU不存在 → 404 / 40402
+        // SKU不存在 → 404 / 40411
         mockMvc.perform(get("/api/v1/skus/{id}/stock", "NOT_EXIST_SKU"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(40402));
+                .andExpect(jsonPath("$.code").value(40411));
 
         // 参数校验失败 → 400 / 40001
         mockMvc.perform(asUser(post("/api/v1/products"))
@@ -250,7 +250,7 @@ class ProductHttpApiTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40001));
 
-        // 库存不足 → 409 / 40903
+        // 库存不足 → 409 / 40912
         String productId = read(write("/api/v1/products", """
                 {"name": "库存不足商品", "productType": 1}
                 """, 200, "$.code", 0), "$.data.product.productId");
@@ -264,7 +264,7 @@ class ProductHttpApiTest {
                                 {"quantity": 5}
                                 """))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(40903));
+                .andExpect(jsonPath("$.code").value(40912));
     }
 
     @Test

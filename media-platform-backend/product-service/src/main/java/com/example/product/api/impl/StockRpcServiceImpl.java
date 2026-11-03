@@ -1,14 +1,16 @@
 package com.example.product.api.impl;
 
+import com.example.platform.contract.BizException;
+
 import com.example.product.api.StockRpcService;
 import com.example.product.api.dto.StockDTO;
-import com.example.product.common.BizException;
 import com.example.product.domain.entity.Inventory;
 import com.example.product.domain.entity.Sku;
 import com.example.product.domain.enums.SkuStatus;
 import com.example.product.mapper.InventoryMapper;
 import com.example.product.service.StockService;
 import com.example.product.support.EntityLookup;
+import com.example.product.support.RpcDtoMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.dubbo.config.annotation.DubboService;
@@ -43,7 +45,7 @@ public class StockRpcServiceImpl implements StockRpcService {
         }
         log.debug("[RPC] getStock 成功: skuId={}, available={}, locked={}",
                 sku.getSkuId(), inventory.getAvailableStock(), inventory.getLockedStock());
-        return StockDTO.of(sku.getSkuId(), inventory);
+        return RpcDtoMapper.stock(sku.getSkuId(), inventory);
     }
 
     @Override

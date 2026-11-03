@@ -1,5 +1,8 @@
 package com.example.order;
 
+import com.example.order.errcode.DomainErrorCode;
+import com.example.platform.contract.BizException;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -9,8 +12,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
 import com.example.order.domain.entity.Order;
 import com.example.order.domain.entity.OrderItem;
 import com.example.order.domain.entity.PaymentOrder;
@@ -126,7 +127,7 @@ class OrderDomainIntegrationTest {
                 new OrderItemRequest(SKU_ID_2, 1)))))
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.STOCK_NOT_ENOUGH);
+                .isEqualTo(DomainErrorCode.STOCK_NOT_ENOUGH);
 
         // 订单与明细都被回滚
         assertThat(orderMapper.countByUid(uid, null)).isZero();
@@ -249,7 +250,7 @@ class OrderDomainIntegrationTest {
         assertThatThrownBy(() -> paymentService.handleCallback(callback))
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.PAYMENT_AMOUNT_MISMATCH);
+                .isEqualTo(DomainErrorCode.PAYMENT_AMOUNT_MISMATCH);
 
         assertThat(paymentOrderMapper.selectByPaymentId(payment.paymentId()).getStatus())
                 .isEqualTo(PaymentStatus.WAIT_PAY.getCode());

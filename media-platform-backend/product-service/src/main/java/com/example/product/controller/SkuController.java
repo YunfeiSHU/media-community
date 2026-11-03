@@ -1,7 +1,8 @@
 package com.example.product.controller;
 
-import com.example.product.common.ApiResponse;
-import com.example.product.common.CurrentUser;
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.web.CurrentUser;
+
 import com.example.product.dto.request.StockChangeRequest;
 import com.example.product.dto.request.UpdatePriceRequest;
 import com.example.product.dto.request.UpdateSkuRequest;

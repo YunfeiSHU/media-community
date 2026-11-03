@@ -20,6 +20,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import com.example.gatewayservice.config.GatewayAuthProperties;
 import com.example.gatewayservice.service.RedisBlacklistService;
+import com.example.platform.contract.ErrorCode;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
@@ -259,16 +260,13 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     }
 
     /**
-     * 未认证的错误码：与 auth / user / product / order 四个下游服务的
-     * `ErrorCode.UNAUTHORIZED(40101)` 保持一致，前端可用同一套错误码处理。
+     * 未认证的响应：走 {@link GatewayJson} 的统一信封，错误码取
+     * {@code ErrorCode.UNAUTHORIZED(40101)}，与四个下游服务一致。
+     *
+     * <p>message 是具体的拒绝原因（缺令牌 / 签发方不对 / 已拉黑……），只用于排障；
+     * 前端按 code 分支即可，不要解析这段英文。
      */
-    private static final int UNAUTHORIZED_CODE = 40101;
-
     private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {
-        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-        exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, "application/json;charset=UTF-8");
-        String body = "{\"code\":" + UNAUTHORIZED_CODE + ",\"message\":\"" + message + "\",\"data\":null}";
-        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory()
-                .wrap(body.getBytes(StandardCharsets.UTF_8))));
+        return GatewayJson.write(exchange.getResponse(), HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED, message);
     }
 }

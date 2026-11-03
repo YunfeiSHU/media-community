@@ -1,5 +1,8 @@
 package com.example.userservice.service;
 
+import com.example.platform.contract.BizException;
+import com.example.userservice.errcode.DomainErrorCode;
+
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -8,8 +11,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.example.userservice.common.BizException;
-import com.example.userservice.common.ErrorCode;
 import com.example.userservice.dto.UserCreateRequest;
 import com.example.userservice.dto.UserUpdateRequest;
 import com.example.userservice.entity.User;
@@ -54,7 +55,7 @@ public class UserService {
         }
         catch (DuplicateKeyException exception) {
             // 唯一键只有 uid（随机串），碰撞概率可忽略；异常文案按事实修正（原来写的是 username 冲突）
-            throw new BizException(ErrorCode.USER_CONFLICT, "用户标识冲突，请重试");
+            throw new BizException(DomainErrorCode.USER_CONFLICT, "用户标识冲突，请重试");
         }
         return user;
     }
@@ -73,7 +74,7 @@ public class UserService {
     public User getRequired(Long userId) {
         User user = userRepository.findById(userId);
         if (user == null) {
-            throw new BizException(ErrorCode.USER_NOT_FOUND, "user not found: " + userId);
+            throw new BizException(DomainErrorCode.USER_NOT_FOUND, "user not found: " + userId);
         }
         return user;
     }
@@ -81,7 +82,7 @@ public class UserService {
     public User getRequiredByUid(String uid) {
         User user = userRepository.findByUid(uid);
         if (user == null) {
-            throw new BizException(ErrorCode.USER_NOT_FOUND, "user not found: " + uid);
+            throw new BizException(DomainErrorCode.USER_NOT_FOUND, "user not found: " + uid);
         }
         return user;
     }
@@ -99,7 +100,7 @@ public class UserService {
         User user = userRepository.findByUid(uid);
         if (user == null || user.getStatusEnum() != UserStatus.NORMAL) {
             // 文案不带 uid 以外的信息，避免泄露“该账号存在但被禁用”
-            throw new BizException(ErrorCode.USER_NOT_FOUND, "profile not found: " + uid);
+            throw new BizException(DomainErrorCode.USER_NOT_FOUND, "profile not found: " + uid);
         }
         return user;
     }

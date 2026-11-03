@@ -1,8 +1,10 @@
 package com.example.product.support;
 
-import com.example.product.common.BizException;
-import com.example.product.common.ErrorCode;
-import com.example.product.common.Identifiers;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.contract.util.Identifiers;
+import com.example.product.errcode.DomainErrorCode;
+
 import com.example.product.domain.entity.Product;
 import com.example.product.domain.entity.Sku;
 import com.example.product.domain.enums.ProductStatus;
@@ -27,7 +29,7 @@ public class EntityLookup {
     public Product requireProduct(String id) {
         Product product = findProduct(id);
         if (product == null || ProductStatus.DELETED.is(product.getStatus())) {
-            throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, "商品不存在: " + id);
+            throw new BizException(DomainErrorCode.PRODUCT_NOT_FOUND, "商品不存在: " + id);
         }
         return product;
     }
@@ -36,7 +38,7 @@ public class EntityLookup {
     public Sku requireSku(String id) {
         Sku sku = findSku(id);
         if (sku == null || SkuStatus.DELETED.is(sku.getStatus())) {
-            throw new BizException(ErrorCode.SKU_NOT_FOUND, "SKU不存在: " + id);
+            throw new BizException(DomainErrorCode.SKU_NOT_FOUND, "SKU不存在: " + id);
         }
         return sku;
     }

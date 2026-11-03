@@ -1,11 +1,12 @@
 package com.example.order.support;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
 import com.example.order.config.OrderProperties;
 import com.example.order.domain.enums.CallbackStatus;
 import com.example.order.dto.request.PaymentCallbackRequest;

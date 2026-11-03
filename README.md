@@ -95,9 +95,9 @@ media-platform/
    ├─ user-service/                      资料、公开 profiles、关注/粉丝、角色
    ├─ product-service/                   商品、SKU、库存
    ├─ order-service/                     订单、模拟支付
-   ├─ video-service-go/                  视频、分片上传、转码、播放、点赞收藏、图片
-   ├─ live-service-go/                   直播间、开播/结束、心跳、在线人数
-   ├─ danmaku-service-go/                弹幕 REST + WebSocket
+   ├─ cmd/{video,live,danmaku}/         Go 单 module 入口：视频 / 直播 / 弹幕
+   ├─ internal/{video,live,danmaku}/     各服务业务代码；pkg/ 为跨服务共享包
+   ├─ platform-contract|api|web/         Java 共享模块：契约 / Dubbo 接口 / servlet 自动装配
    ├─ deploy/                            Compose、Nginx、SQL、启停脚本
    └─ docs/                              契约、联调与问题记录
 ```
@@ -139,7 +139,7 @@ media-platform/
 | 层 | 实现 |
 | --- | --- |
 | 前端 | `/` 首页、`/search` 搜索、`/video/:id` 播放页、`/upload` 投稿、`/studio/videos` 视频管理 |
-| 后端 | `video-service-go`：视频 CRUD、分片上传、FFmpeg 转码、HLS、封面上传、视频管理 |
+| 后端 | `video-service`（`cmd/video`）：视频 CRUD、分片上传、FFmpeg 转码、HLS、封面上传、视频管理 |
 
 - 首页推荐流、分类筛选、关键词搜索、12 条/页分页
 - 播放页：HLS 播放、点赞/收藏、UP 主卡、简介与标签、点播弹幕
@@ -152,7 +152,7 @@ media-platform/
 | 层 | 实现 |
 | --- | --- |
 | 前端 | 播放页操作区、个人空间「我的收藏」 |
-| 后端 | `video-service-go` 点赞、收藏、收藏列表、计数聚合 |
+| 后端 | `video-service`（`cmd/video`） 点赞、收藏、收藏列表、计数聚合 |
 
 - 点赞 / 取消点赞、收藏 / 取消收藏，均幂等
 - 收藏列表按收藏时间倒序，和「我的投稿」共用视频列表接口
@@ -164,7 +164,7 @@ media-platform/
 | 层 | 实现 |
 | --- | --- |
 | 前端 | `/streams` 直播列表、`/streams/manage` 开播管理、`/streams/:id` 直播间 |
-| 后端 | `live-service-go`：直播间、开播/结束、推流地址、心跳、在线人数 |
+| 后端 | `live-service`（`cmd/live`）：直播间、开播/结束、推流地址、心跳、在线人数 |
 
 - 创建直播间、我的直播间、进入房间
 - 主播控制台：开始/结束直播，展示 OBS 推流「服务器 / 串流密钥」并支持分别复制
@@ -176,7 +176,7 @@ media-platform/
 | 层 | 实现 |
 | --- | --- |
 | 前端 | `features/danmaku` + `widgets/danmaku-layer`；播放页与直播间共用 |
-| 后端 | `danmaku-service-go`：历史查询、发送、WebSocket 广播 |
+| 后端 | `danmaku-service`（`cmd/danmaku`）：历史查询、发送、WebSocket 广播 |
 
 - 点播：按视频时间轴回放历史弹幕，发送时绑定当前播放进度
 - 直播：WebSocket 实时收发，进入房间下发 welcome 与最近弹幕
@@ -198,7 +198,7 @@ media-platform/
 | 层 | 实现 |
 | --- | --- |
 | 前端 | `/admin` 五个 Tab，仅 ADMIN 可见入口 |
-| 后端 | `video-service-go`、`user-service`、`live-service-go` 的管理接口 |
+| 后端 | `video-service`（`cmd/video`）、`user-service`、`live-service`（`cmd/live`） 的管理接口 |
 
 - 分类创建与列表
 - 敏感词词库维护
@@ -223,9 +223,9 @@ gateway ─┬─ auth-service       (8002) 登录 / 刷新 / 登出 / 验证码
          ├─ user-service       (8001) 资料 / profiles / 关注
          ├─ product-service    (8003) 商品 / SKU / 库存
          ├─ order-service      (8004) 订单 / 支付
-         ├─ video-service-go   (9001) 视频 / 上传 / 转码 / 互动
-         ├─ live-service-go    (9002) 直播间 / 开播 / 心跳
-         └─ danmaku-service-go (9003) 弹幕 REST + WebSocket
+         ├─ cmd/video          (9001) 视频 / 上传 / 转码 / 互动
+         ├─ cmd/live           (9002) 直播间 / 开播 / 心跳
+         └─ cmd/danmaku        (9003) 弹幕 REST + WebSocket
 ```
 
 **接口约定**

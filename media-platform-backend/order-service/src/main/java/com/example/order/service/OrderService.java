@@ -1,6 +1,7 @@
 package com.example.order.service;
 
-import com.example.order.common.PageVO;
+import com.example.platform.contract.PageResult;
+
 import com.example.order.dto.request.CreateOrderRequest;
 import com.example.order.dto.response.OrderVO;
 import java.time.LocalDateTime;
@@ -18,7 +19,7 @@ public interface OrderService {
     OrderVO getOrder(String uid, String orderId);
 
     /** 分页查询我的订单，status 为空表示全部状态 */
-    PageVO<OrderVO> listMyOrders(String uid, Integer status, int page, int size);
+    PageResult<OrderVO> listMyOrders(String uid, Integer status, int page, int size);
 
     /** 取消订单：WAIT_PAY → CANCELLED，并释放锁定库存、关闭未支付的支付单 */
     OrderVO cancelOrder(String uid, String orderId);

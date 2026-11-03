@@ -1,9 +1,10 @@
 package com.example.order;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
 import com.example.order.support.ProductRpcClient;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

@@ -1,4 +1,4 @@
-﻿# 一键启动本地全栈（基础设施 + 8 个服务）
+# 一键启动本地全栈（基础设施 + 8 个服务）
 #
 # 用法：
 #   .\dev-up.ps1                 # 起 infra（若未起）+ 导表 + 启动 8 个服务
@@ -104,19 +104,19 @@ $minioEnv = @{
 }
 $oldEnv = @{}
 foreach ($k in $minioEnv.Keys) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $minioEnv[$k]) }
-Push-Location (Join-Path $backendRoot 'video-service-go')
+Push-Location $backendRoot
 try { go run ./cmd/bootstrap-minio | Out-Host } finally { Pop-Location }
 foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }
 
 # ---------------------------------------------------------------- 构建
 if (-not $SkipBuild) {
     Write-Host '[build] Go 服务 ...'
-    $goServices = @('video-service-go', 'live-service-go', 'danmaku-service-go')
+    $goServices = @('video', 'live', 'danmaku')
     foreach ($svc in $goServices) {
-        Push-Location (Join-Path $backendRoot $svc)
+        Push-Location $backendRoot
         try {
             $env:GOCACHE = Join-Path $repoRoot '.gocache'
-            go build -o (Join-Path $runtimeDir "$svc.exe") ./cmd/server
+            go build -o (Join-Path $runtimeDir "$svc-service-go.exe") "./cmd/$svc"
             if ($LASTEXITCODE -ne 0) { throw "$svc 构建失败" }
         }
         finally { Pop-Location }
@@ -180,7 +180,7 @@ function Start-ServiceProcess {
 }
 
 Write-Host '[run] 启动 Go 服务 ...'
-Start-ServiceProcess -Name 'video-service' -WorkDir (Join-Path $backendRoot 'video-service-go') -EnvMap @{
+Start-ServiceProcess -Name 'video-service' -WorkDir $backendRoot -EnvMap @{
     APP_ENV                    = 'local'
     VIDEO_MYSQL_DSN            = $dsnGo
     VIDEO_REDIS_ADDR           = '127.0.0.1:6380'
@@ -192,9 +192,9 @@ Start-ServiceProcess -Name 'video-service' -WorkDir (Join-Path $backendRoot 'vid
     VIDEO_MINIO_BUCKET         = $cfg['MEDIA_BUCKET']
     VIDEO_TRANSCODER_DRIVER    = if ($ffmpegPath) { 'real' } else { 'mock' }
     VIDEO_FFMPEG_PATH          = $ffmpegPath
-} -Exe (Join-Path $runtimeDir 'video-service-go.exe') -Arguments @('-config','configs/config.yaml')
+} -Exe (Join-Path $runtimeDir 'video-service-go.exe') -Arguments @('-config','configs/video.yaml')
 
-Start-ServiceProcess -Name 'live-service' -WorkDir (Join-Path $backendRoot 'live-service-go') -EnvMap @{
+Start-ServiceProcess -Name 'live-service' -WorkDir $backendRoot -EnvMap @{
     APP_ENV              = 'local'
     LIVE_MYSQL_DSN       = $dsnGo
     LIVE_REDIS_ADDR      = '127.0.0.1:6380'
@@ -207,15 +207,15 @@ Start-ServiceProcess -Name 'live-service' -WorkDir (Join-Path $backendRoot 'live
     LIVE_SRS_WEBRTC_PORT = '8100'
     LIVE_SRS_API_BASE    = 'http://127.0.0.1:1986'
     LIVE_PUBLIC_BASE     = 'http://127.0.0.1:8088'
-} -Exe (Join-Path $runtimeDir 'live-service-go.exe') -Arguments @('-config','configs/config.yaml')
+} -Exe (Join-Path $runtimeDir 'live-service-go.exe') -Arguments @('-config','configs/live.yaml')
 
-Start-ServiceProcess -Name 'danmaku-service' -WorkDir (Join-Path $backendRoot 'danmaku-service-go') -EnvMap @{
+Start-ServiceProcess -Name 'danmaku-service' -WorkDir $backendRoot -EnvMap @{
     APP_ENV               = 'local'
     DANMAKU_MYSQL_DSN     = $dsnGo
     DANMAKU_REDIS_ADDR    = '127.0.0.1:6380'
     DANMAKU_RABBITMQ_URL  = "amqp://$($cfg['RABBITMQ_USER']):$($cfg['RABBITMQ_PASSWORD'])@127.0.0.1:5672/"
     DANMAKU_WS_ORIGINS    = '*'
-} -Exe (Join-Path $runtimeDir 'danmaku-service-go.exe') -Arguments @('-config','configs/config.yaml')
+} -Exe (Join-Path $runtimeDir 'danmaku-service-go.exe') -Arguments @('-config','configs/danmaku.yaml')
 
 Write-Host '[run] 启动 Java 服务 ...'
 Start-ServiceProcess -Name 'user-service' -WorkDir (Join-Path $backendRoot 'user-service') -EnvMap @{

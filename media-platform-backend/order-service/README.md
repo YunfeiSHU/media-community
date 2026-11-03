@@ -31,7 +31,7 @@ order-service ──Dubbo 直连 dubbo://127.0.0.1:20880──► product-servic
 
 ## 2. 技术栈
 
-Spring Boot 3.3.5 / Java 17 / MyBatis（手写 XML，无 MyBatis-Plus）/ MySQL 8 / Dubbo 3.3.0 / Spring Cloud 2023.0.3 + Nacos。
+Spring Boot 3.4.5 / Java 17 / MyBatis（手写 XML，无 MyBatis-Plus）/ MySQL 8 / Dubbo 3.3.0 / Spring Cloud 2023.0.3 + Nacos。
 测试用 H2（`MODE=MySQL`）+ MockMvc + `@MockBean`。
 金额单位**分**，全程 `long`，用 `Math.multiplyExact` / `Math.addExact` 做溢出保护（越界 → `40001`）。
 
@@ -40,9 +40,8 @@ Spring Boot 3.3.5 / Java 17 / MyBatis（手写 XML，无 MyBatis-Plus）/ MySQL 
 ```
 src/main/java/com/example/order
 ├── OrderServiceApplication.java    @SpringBootApplication @MapperScan @EnableScheduling
-├── api/                            product-service 的 RPC 契约副本（ProductRpcService / StockRpcService + dto/）
-├── common/ + common/http/          统一响应 / 错误码 / 业务异常 / ID 生成 / 当前用户 / 分页 / X-Request-Id 透传
-├── config/                         Jackson 时间格式 / 配置项 / Dubbo
+├── errcode/                        本域错误码（40420–40429 / 40920–40929，越段即启动失败）
+├── config/                         配置项 / Dubbo（Jackson 时间格式与 X-Request-Id 由 platform-web 自动装配）
 ├── controller/                     OrderController  PaymentController
 ├── domain/entity|enums/            Order OrderItem PaymentOrder PaymentRecord
 │                                   OrderStatus PaymentStatus PaymentChannel CallbackStatus SkuStatus ProductStatus
@@ -50,9 +49,11 @@ src/main/java/com/example/order
 │                                   OrderVO OrderItemVO PaymentVO
 ├── mapper/ + resources/mapper/*.xml    四张表的 Mapper 与 SQL
 ├── service/impl/                   OrderServiceImpl  PaymentServiceImpl
-├── support/                        OrderLookup ProductRpcClient PaymentSigner PaymentRecordWriter
+├── support/                        OrderLookup ProductRpcClient PaymentSigner PaymentRecordWriter IdGenerator
 └── task/                           OrderTimeoutTask（超时取消 + 权益发放补偿）
 ```
+
+> 公共能力全部来自共享模块，本服务不再有 `common/`：`ApiResponse` / `BizException` / 通用 `ErrorCode` 来自 `platform-contract`，`GlobalExceptionHandler` / `CurrentUser` / `X-Request-Id` 来自 `platform-web` 自动装配；Dubbo 契约（`ProductRpcService` / `StockRpcService` 与 DTO）来自 `platform-api`，不再手抄副本。
 
 ## 4. HTTP 接口
 
@@ -63,7 +64,7 @@ src/main/java/com/example/order
   服务不解析 JWT，**不接受**请求体 / 查询参数里的用户标识与角色；缺头 → `401 / 40101`。
 - 直连 8004 可伪造这两个头，生产需在网络层禁止绕过网关；订单接口目前均未按角色鉴权。
 - `{id}` 支持两种形态：订单业务编号（`O…`，`IdGenerator` 生成，长度 ≤ 24）或内部数字主键；
-  他人的订单一律返回 `404 / 40401`，不泄露资源存在性（`OrderLookup.java:36-48`）。
+  他人的订单一律返回 `404 / 40420`，不泄露资源存在性（`OrderLookup.java:36-48`）。
 
 ### 4.1 创建订单
 
@@ -102,7 +103,7 @@ X-User-Id: u-1001
 {"paymentChannel": 1}      // 1-微信 2-支付宝 3-余额
 ```
 
-金额取自订单 `total_amount`，支付单 `expire_at` 与订单一致；订单非待支付 → `40901`，已过 `expire_at` → `40905`。
+金额取自订单 `total_amount`，支付单 `expire_at` 与订单一致；订单非待支付 → `40920`，已过 `expire_at` → `40921`。
 **幂等**：已存在未支付的支付单则直接复用（`PaymentServiceImpl.java:69-79`），不重复创建。
 渠道为模拟实现，本地演示不接真实渠道（`PaymentChannel` 类注释）。
 
@@ -128,7 +129,7 @@ amount={amount}&paymentChannel={paymentChannel}&paymentId={paymentId}&tradeStatu
 
 ### 4.4 查询与分页
 
-- `GET /api/v1/orders/{id}`：按业务编号或内部主键查，不存在或非本人 → `404 / 40401`。
+- `GET /api/v1/orders/{id}`：按业务编号或内部主键查，不存在或非本人 → `404 / 40420`。
 - `GET /api/v1/orders?status=&page=&size=`：`page` 默认 1（小于 1 归 1），`size` 默认 10、上限 50（≤0 按 10）；
   `status` 非法**先校验**直接 `40001`，不返回空列表（`OrderServiceImpl.java:161-180`）。
 - 排序 `ORDER BY id DESC`；列表用 `selectByOrderIds` 一次批量取明细，避免 N+1（`OrderServiceImpl.java:364-375`）。
@@ -136,21 +137,21 @@ amount={amount}&paymentChannel={paymentChannel}&paymentId={paymentId}&tradeStatu
 ### 4.5 订单特有的错误码
 
 前缀规范见 `../README.md` §5.3（`40001` 参数、`40101` 未认证、`40301` 无权限、`50000` 内部错误）。
-以下是本服务独占的码，HTTP 状态码与 code 前三位对齐：
+以下是本域独占的码（40420–40429 / 40920–40929，定义在 `errcode/DomainErrorCode.java`），HTTP 状态码与 code 前三位对齐：
 
 | code | HTTP | 含义 |
 | --- | --- | --- |
-| 40002 | 400 | 支付回调签名校验失败 |
-| 40401 | 404 | 订单不存在（他人订单同样按不存在处理） |
-| 40402 | 404 | 支付单不存在 |
-| 40403 / 40404 | 404 | 商品不存在 / SKU 不存在（RPC 返回 null） |
-| 40901 | 409 | 订单当前状态不允许该操作 |
-| 40902 / 40903 | 409 | 商品未上架 / SKU 不可售或未设价格 |
-| 40904 | 409 | 可用库存不足 |
-| 40905 | 409 | 订单已超时 |
-| 40906 | 409 | 回调金额与支付单金额不一致 |
-| 40907 | 409 | 支付单状态不允许该操作 / 回调渠道与支付单不一致 |
-| 40908 | 409 | 渠道流水号已被其它支付单占用 |
+| 40002 | 400 | 支付回调签名校验失败（通用段，本服务使用） |
+| 40420 | 404 | 订单不存在（他人订单同样按不存在处理） |
+| 40421 | 404 | 支付单不存在 |
+| 40422 / 40423 | 404 | 商品不存在 / SKU 不存在（RPC 返回 null） |
+| 40920 | 409 | 订单当前状态不允许该操作 |
+| 40925 / 40926 | 409 | 商品未上架 / SKU 不可售或未设价格 |
+| 40927 | 409 | 可用库存不足 |
+| 40921 | 409 | 订单已超时 |
+| 40922 | 409 | 回调金额与支付单金额不一致 |
+| 40923 | 409 | 支付单状态不允许该操作 / 回调渠道与支付单不一致 |
+| 40924 | 409 | 渠道流水号已被其它支付单占用 |
 | 40909 | 409 | 唯一索引冲突（并发重复提交兜底，`DuplicateKeyException`） |
 | 50001 | 503 | 远程服务（`product-service`）调用失败 |
 
@@ -191,11 +192,11 @@ WHERE id = ? AND status = 1      -- 只有当前状态匹配才生效
 | --- | --- | --- | --- |
 | 1 | 验签 | `PaymentSigner#verify`（`PaymentSigner.java:74-86`） | `40002`，**不留痕**（来源不可信） |
 | 2 | 幂等 | `PaymentServiceImpl.java:117-122` | 支付单已 `PAID`：留 `SUCCESS` 流水后直接返回 |
-| 3 | 金额 | `PaymentServiceImpl.java:133-138` | 留 `FAILED` 流水 + `40906` |
-| 4 | 流水号 | `PaymentServiceImpl.java:139-145` | 留 `FAILED` 流水 + `40908` |
+| 3 | 金额 | `PaymentServiceImpl.java:133-138` | 留 `FAILED` 流水 + `40922` |
+| 4 | 流水号 | `PaymentServiceImpl.java:139-145` | 留 `FAILED` 流水 + `40924` |
 | 5 | 条件更新 | `PaymentServiceImpl.java:147-154` + `OrderMapper.xml:38-45` | 影响行数 0 → 视为并发重复回调，直接确认 |
 
-夹在 1 与 2 之间还有两次校验：支付单不存在 → `40402`；回调渠道与支付单不一致 → `40907`
+夹在 1 与 2 之间还有两次校验：支付单不存在 → `40421`；回调渠道与支付单不一致 → `40923`
 （`PaymentServiceImpl.java:108-115`）。第 2 段之前的分支里，渠道明确回 `tradeStatus=FAILED` 会把支付单
 置为 `FAILED` 并留痕（`PaymentServiceImpl.java:124-131`），用户可重新发起支付。
 
@@ -216,7 +217,7 @@ WHERE id = ? AND status = 1      -- 只有当前状态匹配才生效
 
 | 阶段 | 触发 | 失败处理 |
 | --- | --- | --- |
-| 预占 `reserveStock` | 创建订单，逐 SKU 调用 | 任一失败 → 补偿释放本次已成功的预占，再抛 `40904`（`OrderServiceImpl.java:307-322`） |
+| 预占 `reserveStock` | 创建订单，逐 SKU 调用 | 任一失败 → 补偿释放本次已成功的预占，再抛 `40927`（`OrderServiceImpl.java:307-322`） |
 | 确认 `confirmStock` | 支付回调 → `markPaid` → `completePaidOrder` | 返回 false → 订单停在 `PAID`，由补偿任务重试 |
 | 释放 `releaseStock` | 用户取消 / 超时取消 | 事务**提交之后**执行；失败只打 ERROR 日志（需对账补偿） |
 

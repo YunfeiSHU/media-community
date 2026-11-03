@@ -112,8 +112,8 @@ class OrderHttpApiTest {
         // 3. 查询我的订单 GET /api/v1/orders
         String page = ok(get("/api/v1/orders"), UID);
         assertThat(readLong(page, "$.data.total")).isEqualTo(1L);
-        assertThat(read(page, "$.data.list[0].orderId")).isEqualTo(orderId);
-        assertThat(read(page, "$.data.list[0].items[1].skuId")).isEqualTo(SKU_ID_2);
+        assertThat(read(page, "$.data.items[0].orderId")).isEqualTo(orderId);
+        assertThat(read(page, "$.data.items[0].items[1].skuId")).isEqualTo(SKU_ID_2);
         // 按状态过滤：待支付命中
         assertThat(readLong(ok(get("/api/v1/orders?status=0"), UID), "$.data.total")).isEqualTo(1L);
         // 按状态过滤：已完成不命中
@@ -159,11 +159,11 @@ class OrderHttpApiTest {
         assertThat(read(cancelled, "$.data.cancelledAt")).isNotNull();
 
         // 取消后不可再次取消
-        expect(post("/api/v1/orders/" + orderId + "/cancel"), UID, 409, 40901);
+        expect(post("/api/v1/orders/" + orderId + "/cancel"), UID, 409, 40920);
         // 取消后不可支付
         expect(post("/api/v1/orders/" + orderId + "/pay").content("""
                 {"paymentChannel": 1}
-                """), UID, 409, 40901);
+                """), UID, 409, 40920);
         assertThat(paymentId).startsWith("P");
     }
 
@@ -186,8 +186,8 @@ class OrderHttpApiTest {
         // 缺少身份头（未经网关）→ 401 / 40101
         expect(post("/api/v1/orders").content(orderBody(SKU_ID, 1)), null, 401, 40101);
 
-        // 订单不存在 → 404 / 40401
-        expect(get("/api/v1/orders/NOT_EXIST_ORDER"), UID, 404, 40401);
+        // 订单不存在 → 404 / 40420
+        expect(get("/api/v1/orders/NOT_EXIST_ORDER"), UID, 404, 40420);
 
         // 参数校验失败 → 400 / 40001
         expect(post("/api/v1/orders").content("""
@@ -202,17 +202,17 @@ class OrderHttpApiTest {
                 ]}
                 """), UID, 400, 40001);
 
-        // SKU 不存在 → 404 / 40404
-        expect(post("/api/v1/orders").content(orderBody("SKU-UNKNOWN", 1)), UID, 404, 40404);
+        // SKU 不存在 → 404 / 40423
+        expect(post("/api/v1/orders").content(orderBody("SKU-UNKNOWN", 1)), UID, 404, 40423);
 
-        // 库存不足 → 409 / 40904
+        // 库存不足 → 409 / 40927
         given(productRpcClient.reserveStock(SKU_ID, 5)).willReturn(false);
-        expect(post("/api/v1/orders").content(orderBody(SKU_ID, 5)), UID, 409, 40904);
+        expect(post("/api/v1/orders").content(orderBody(SKU_ID, 5)), UID, 409, 40927);
 
-        // 查询他人订单 → 404 / 40401（不泄露订单是否存在）
+        // 查询他人订单 → 404 / 40420（不泄露订单是否存在）
         String orderId = read(ok(post("/api/v1/orders").content(orderBody(SKU_ID, 1)), UID), "$.data.orderId");
-        expect(get("/api/v1/orders/" + orderId), OTHER_UID, 404, 40401);
-        expect(post("/api/v1/orders/" + orderId + "/cancel"), OTHER_UID, 404, 40401);
+        expect(get("/api/v1/orders/" + orderId), OTHER_UID, 404, 40420);
+        expect(post("/api/v1/orders/" + orderId + "/cancel"), OTHER_UID, 404, 40420);
 
         // 支付渠道非法 → 400 / 40001
         expect(post("/api/v1/orders/" + orderId + "/pay").content("""
@@ -230,26 +230,26 @@ class OrderHttpApiTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(40002));
 
-        // 回调支付单不存在 → 404 / 40402
+        // 回调支付单不存在 → 404 / 40421
         mockMvc.perform(post("/api/v1/payments/callback")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(callbackBody("P-NOT-EXIST", "WX-TX-0002", CHANNEL, 9900L, CallbackStatus.SUCCESS)))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(40402));
+                .andExpect(jsonPath("$.code").value(40421));
 
-        // 回调金额与支付单不一致 → 409 / 40906
+        // 回调金额与支付单不一致 → 409 / 40922
         mockMvc.perform(post("/api/v1/payments/callback")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(callbackBody(paymentId, "WX-TX-0003", CHANNEL, 1L, CallbackStatus.SUCCESS)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(40906));
+                .andExpect(jsonPath("$.code").value(40922));
 
-        // 已完成订单不允许取消 → 409 / 40901
+        // 已完成订单不允许取消 → 409 / 40920
         mockMvc.perform(post("/api/v1/payments/callback")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(callbackBody(paymentId, "WX-TX-0004", CHANNEL, 9900L, CallbackStatus.SUCCESS)))
                 .andExpect(status().isOk());
-        expect(post("/api/v1/orders/" + orderId + "/cancel"), UID, 409, 40901);
+        expect(post("/api/v1/orders/" + orderId + "/cancel"), UID, 409, 40920);
     }
 
     /** 发送请求：断言 HTTP 状态与统一错误码 */

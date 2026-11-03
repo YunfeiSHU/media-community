@@ -1,9 +1,11 @@
 package com.example.order.service.impl;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
-import com.example.order.common.IdGenerator;
-import com.example.order.common.PageVO;
+import com.example.order.errcode.DomainErrorCode;
+import com.example.order.support.IdGenerator;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.contract.PageResult;
+
 import com.example.order.config.OrderProperties;
 import com.example.order.domain.entity.Order;
 import com.example.order.domain.entity.OrderItem;
@@ -97,23 +99,23 @@ public class OrderServiceImpl implements OrderService {
             String skuId = itemRequest.skuId();
             SkuDTO sku = productRpcClient.getSku(skuId);
             if (sku == null) {
-                throw new BizException(ErrorCode.SKU_NOT_FOUND, "SKU不存在: " + skuId);
+                throw new BizException(DomainErrorCode.SKU_NOT_FOUND, "SKU不存在: " + skuId);
             }
             if (!resolvedSkuIds.add(sku.getSkuId())) {
                 throw new BizException(ErrorCode.INVALID_PARAM, "同一SKU不能重复提交: " + sku.getSkuId());
             }
             if (!SkuStatus.ENABLED.is(sku.getStatus())) {
-                throw new BizException(ErrorCode.SKU_STATUS_CONFLICT, "SKU当前不可售: " + skuId);
+                throw new BizException(DomainErrorCode.SKU_NOT_PURCHASABLE, "SKU当前不可售: " + skuId);
             }
             if (sku.getPrice() == null) {
-                throw new BizException(ErrorCode.SKU_STATUS_CONFLICT, "SKU未设置价格: " + skuId);
+                throw new BizException(DomainErrorCode.SKU_NOT_PURCHASABLE, "SKU未设置价格: " + skuId);
             }
             ProductDTO product = productRpcClient.getProduct(sku.getProductId());
             if (product == null) {
-                throw new BizException(ErrorCode.PRODUCT_NOT_FOUND, "商品不存在: " + sku.getProductId());
+                throw new BizException(DomainErrorCode.PRODUCT_NOT_FOUND, "商品不存在: " + sku.getProductId());
             }
             if (!ProductStatus.ON_SHELF.is(product.getStatus())) {
-                throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品未上架: " + product.getName());
+                throw new BizException(DomainErrorCode.PRODUCT_NOT_PURCHASABLE, "商品未上架: " + product.getName());
             }
 
             long itemTotal = multiply(sku.getPrice(), itemRequest.quantity());
@@ -160,7 +162,7 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     @Transactional(readOnly = true)
-    public PageVO<OrderVO> listMyOrders(String uid, Integer status, int page, int size) {
+    public PageResult<OrderVO> listMyOrders(String uid, Integer status, int page, int size) {
         String currentUid = requireUid(uid);
         if (status != null) {
             // 提前校验，非法状态直接返回 40001，而不是查出空列表
@@ -171,12 +173,12 @@ public class OrderServiceImpl implements OrderService {
 
         long total = orderMapper.countByUid(currentUid, status);
         if (total == 0) {
-            return PageVO.of(currentPage, pageSize, 0L, List.of());
+            return PageResult.of(List.of(), 0L, currentPage, pageSize);
         }
         List<Order> orders = orderMapper.selectByUid(currentUid, status, (currentPage - 1) * pageSize, pageSize);
         log.debug("查询我的订单: uid={}, status={}, page={}, size={}, total={}", currentUid, status, currentPage,
                 pageSize, total);
-        return PageVO.of(currentPage, pageSize, total, assemble(orders));
+        return PageResult.of(assemble(orders), total, currentPage, pageSize);
     }
 
     @Override
@@ -184,12 +186,12 @@ public class OrderServiceImpl implements OrderService {
     public OrderVO cancelOrder(String uid, String orderId) {
         Order order = orderLookup.requireMine(orderId, requireUid(uid));
         if (!OrderStatus.WAIT_PAY.is(order.getStatus())) {
-            throw new BizException(ErrorCode.ORDER_STATUS_CONFLICT, "订单当前状态不允许取消: "
+            throw new BizException(DomainErrorCode.ORDER_STATUS_CONFLICT, "订单当前状态不允许取消: "
                     + OrderStatus.of(order.getStatus()).getDescription());
         }
         if (orderMapper.markCancelled(order.getId(), LocalDateTime.now()) == 0) {
             // 并发下已被超时任务取消 / 用户重复点击
-            throw new BizException(ErrorCode.ORDER_STATUS_CONFLICT, "订单状态已变更，请刷新后重试");
+            throw new BizException(DomainErrorCode.ORDER_STATUS_CONFLICT, "订单状态已变更，请刷新后重试");
         }
         List<OrderItem> items = orderItemMapper.selectByOrderId(order.getId());
         paymentOrderMapper.closeWaitPayByOrderId(order.getOrderId(), PaymentStatus.CLOSED.getCode());
@@ -310,7 +312,7 @@ public class OrderServiceImpl implements OrderService {
         try {
             for (OrderItem item : items) {
                 if (!productRpcClient.reserveStock(item.getSkuId(), item.getQuantity())) {
-                    throw new BizException(ErrorCode.STOCK_NOT_ENOUGH,
+                    throw new BizException(DomainErrorCode.STOCK_NOT_ENOUGH,
                             "库存不足: " + item.getSkuName() + " x" + item.getQuantity());
                 }
                 reserved.add(item);

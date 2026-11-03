@@ -54,9 +54,9 @@ graph TB
     end
 
     subgraph GoSvc["Go 体系"]
-        VD["video-service-go :9001<br/>上传 · 转码 · HLS 点播"]
-        LV["live-service-go :9002<br/>直播间 · 开播关播 · 推拉流"]
-        DM["danmaku-service-go :9003<br/>弹幕广播 · 敏感词 · 限流"]
+        VD["cmd/video :9001<br/>上传 · 转码 · HLS 点播"]
+        LV["cmd/live :9002<br/>直播间 · 开播关播 · 推拉流"]
+        DM["cmd/danmaku :9003<br/>弹幕广播 · 敏感词 · 限流"]
     end
 
     subgraph Data["共用数据层"]
@@ -132,6 +132,17 @@ graph TB
 | SRS → `live-service` | SRS **http_hooks** 回调（推流开始/结束/观众进出） |
 
 Go 三服务之间**没有 gRPC、没有同步 RPC**，网关对 Go 是直连 `uri`（未经 Nacos），跨服务一致性只能靠 MQ 事件 —— 事件丢失不会报错，只会「状态不动」。
+### 1.3 共享层（`platform-*`）
+
+跨服务契约集中在这三个 Maven 模块，各服务不再各留一份 `common/`：
+
+| 模块 | 内容 | 用户 |
+| --- | --- | --- |
+| `platform-contract` | `ApiResponse` / `ErrorCoded` / `ErrorCode`（通用段）/ `BizException` / `PageResult` / `IdentityHeaders` / `BusinessId` | 5 个 Java 服务 + 网关（零 servlet 依赖） |
+| `platform-web` | `GlobalExceptionHandler` / `CurrentUser` / `RequestIdFilter` / `JacksonRfc3339Config`，通过 `AutoConfiguration.imports` 自动装配 | 4 个 servlet 服务（网关是 WebFlux，不引） |
+| `platform-api` | Dubbo 接口与 DTO：`ProductRpcService` / `StockRpcService` / `UserDubboService` | provider 与 consumer 共用同一份 |
+
+约束由 `tools/verify-contract.ps1` 在 CI 里强制：服务内再长出 `common/`、错误码越段或跨域复用、网关手拼 JSON、Dubbo 契约被复制，都会让构建失败。Go 侧的对应物是 `pkg/`（`errs` / `response` / `identity` / `logx` / `trace`）与各服务 `internal/<svc>/errcode`。
 
 ---
 
@@ -144,9 +155,9 @@ Go 三服务之间**没有 gRPC、没有同步 RPC**，网关对 Go 是直连 `u
 | `user-service` | **8001** | Java | 用户资料查询/修改/注销，管理员查询与状态管理；对外提供 Dubbo `UserDubboService` | [技术方案](user-service/技术方案.md) · [测试文档](user-service/测试文档.md) |
 | `product-service` | **8003**<br/>Dubbo **20880** | Java | 商品与 SKU 管理、价格、库存（可用/锁定两态）、上架下架；Dubbo 暴露商品与库存 RPC | [README](product-service/README.md) |
 | `order-service` | **8004** | Java | 下单、订单查询/取消、支付单与支付回调（HmacSHA256 验签）、超时取消与补偿 | [README](order-service/README.md) |
-| `video-service-go` | **9001** | Go | 视频上传（→ MinIO，支持**分片上传 + 断点续传**）、异步多码率转码（FFmpeg）、HLS 播放地址、发布/下架、转码重试 | [设计](video-service-go/docs/设计文档.md) · [接口](video-service-go/docs/接口文档.md) |
-| `live-service-go` | **9002** | Go | 直播间 CRUD、开播关播、推流密钥、播放地址（HLS/FLV/WebRTC）、在线人数心跳、SRS 回调 | [设计](live-service-go/docs/设计文档.md) · [接口](live-service-go/docs/接口文档.md) |
-| `danmaku-service-go` | **9003** | Go | 弹幕 WebSocket 广播、历史弹幕、敏感词过滤、双层限流、幂等落库、撤回与敏感词管理 | [设计](danmaku-service-go/docs/设计文档.md) · [接口](danmaku-service-go/docs/接口文档.md) |
+| `video-service`（`cmd/video`） | **9001** | Go | 视频上传（→ MinIO，支持**分片上传 + 断点续传**）、异步多码率转码（FFmpeg）、HLS 播放地址、发布/下架、转码重试 | [设计](docs/go/video/设计文档.md) · [接口](docs/go/video/接口文档.md) |
+| `live-service`（`cmd/live`） | **9002** | Go | 直播间 CRUD、开播关播、推流密钥、播放地址（HLS/FLV/WebRTC）、在线人数心跳、SRS 回调 | [设计](docs/go/live/设计文档.md) · [接口](docs/go/live/接口文档.md) |
+| `danmaku-service`（`cmd/danmaku`） | **9003** | Go | 弹幕 WebSocket 广播、历史弹幕、敏感词过滤、双层限流、幂等落库、撤回与敏感词管理 | [设计](docs/go/danmaku/设计文档.md) · [接口](docs/go/danmaku/接口文档.md) |
 
 ### 2.1 中间件端口
 
@@ -165,7 +176,7 @@ Go 三服务之间**没有 gRPC、没有同步 RPC**，网关对 Go 是直连 `u
 
 | 层次 | 选型 |
 | --- | --- |
-| **语言与框架** | Java 17（LTS）、Go 1.25；Spring Boot 3.3 / 3.4、Spring WebFlux（网关）、Gin |
+| **语言与框架** | Java 17（LTS）、Go 1.25.0；Spring Boot 3.4、Spring WebFlux（网关）、Gin |
 | **微服务治理** | Spring Cloud 2024.0、Spring Cloud Alibaba 2023.0、Nacos（discovery + config）、**Dubbo 3**；Go 侧不接入注册中心 |
 | **API 网关** | Spring Cloud Gateway（响应式）、JWT 全局过滤器、Redis 令牌桶限流（全局 + IP，Lua） |
 | **数据访问** | MyBatis（Java，手写 XML）、GORM（Go，`AutoMigrate` 建表） |
@@ -240,9 +251,9 @@ cd gateway-service; mvn spring-boot:run   # :8000
 
 ```powershell
 $env:GO111MODULE = "on"
-cd video-service-go;   go run ./cmd/server   # :9001
-cd live-service-go;    go run ./cmd/server   # :9002
-cd danmaku-service-go; go run ./cmd/server   # :9003
+go run ./cmd/video -config configs/video.yaml       # :9001
+go run ./cmd/live -config configs/live.yaml        # :9002
+go run ./cmd/danmaku -config configs/danmaku.yaml  # :9003
 ```
 
 需要真实推流能力时再叠加 SRS：`docker compose -f deploy\compose.go.yml --profile media up -d`
@@ -331,9 +342,9 @@ sequenceDiagram
 | `ANY` | `/api/v1/auth/**` | `lb://auth-service` |
 | `ANY` | `/api/v1/products/**`、`/api/v1/skus/**` | `lb://product-service` |
 | `ANY` | `/api/v1/orders/**`、`/api/v1/payments/**` | `lb://order-service` |
-| `ANY` | `/api/v1/categories/**`、`/api/v1/videos/**` | `video-service-go`（直连 `:9001`） |
-| `ANY` | `/api/v1/live/**` | `live-service-go`（直连 `:9002`） |
-| `ANY` | `/api/v1/danmaku/**`、`/ws/danmaku` | `danmaku-service-go`（直连 `:9003`） |
+| `ANY` | `/api/v1/categories/**`、`/api/v1/videos/**` | `video-service`（直连 `:9001`） |
+| `ANY` | `/api/v1/live/**` | `live-service`（直连 `:9002`） |
+| `ANY` | `/api/v1/danmaku/**`、`/ws/danmaku` | `danmaku-service`（直连 `:9003`） |
 | `GET` | `/actuator/health`、`/actuator/info`、`/actuator/gateway` | 网关自身端点 |
 
 > Java 五服务注册在 Nacos，网关按服务名负载均衡；**Go 三服务未接入 Nacos**，只能直连，地址由 `VIDEO_SERVICE_URI` / `LIVE_SERVICE_URI` / `DANMAKU_SERVICE_URI` 覆盖（默认 `http://localhost:900X`）。全局限流是**单个全局 key** `gateway:rate:global`（10000 rps / burst 10000），IP 限流为 `gateway:rate:ip:<ip>`（100 rps / burst 100）。
@@ -396,7 +407,7 @@ sequenceDiagram
 
 > 另有 `OrderTimeoutTask` 定时任务（默认 60s 扫描）处理超时取消与权益发放补偿，无对应 HTTP 接口。
 
-### 6.7 点播 `video-service-go`
+### 6.7 点播 `video-service`（`cmd/video`）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -412,7 +423,7 @@ sequenceDiagram
 
 > 分片上传走 MinIO multipart：服务端只落 `uploadId`，已传分片以对象存储的 `ListParts` 为唯一权威；上限 2GB，分片起点 5 MiB（S3 协议下限），片数上限 10000（超出则逐次翻倍分片大小）。转码默认 `driver=mock`。
 
-### 6.8 直播 `live-service-go`
+### 6.8 直播 `live-service`（`cmd/live`）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -428,7 +439,7 @@ sequenceDiagram
 
 > 在线人数落在 Redis ZSet `live:online:{roomId}`（score = 心跳时间戳；`ZREMRANGEBYSCORE` 清过期 + `ZCard` 计数）。
 
-### 6.9 弹幕 `danmaku-service-go`
+### 6.9 弹幕 `danmaku-service`（`cmd/danmaku`）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -481,7 +492,7 @@ curl.exe -i "$GW/ws/danmaku?roomId=5001&access_token=$TOKEN"   # 101 Switching P
 ```
 
 > `503` = 网关连不上 Go 服务（确认 `:900X` 已启动或 `*_SERVICE_URI` 配错）；`404` = 路由未命中，检查 `Path` 断言与 `**` 匹配。
-> 完整用例见 [`docs/接口测试文档-商品与订单.md`](docs/接口测试文档-商品与订单.md)；分片上传端到端冒烟用 `video-service-go/tools/upload-chunk-smoke.ps1`（49 项断言，含中断后复用同一 `uploadId` 续传）。
+> 完整用例见 [`docs/接口测试文档-商品与订单.md`](docs/接口测试文档-商品与订单.md)；分片上传端到端冒烟用 `tools/go/video/upload-chunk-smoke.ps1`（49 项断言，含中断后复用同一 `uploadId` 续传）。
 
 ---
 
@@ -491,8 +502,10 @@ curl.exe -i "$GW/ws/danmaku?roomId=5001&access_token=$TOKEN"   # 101 Switching P
 media-platform-backend/     # 单仓多服务：8 个服务 + 跨服务文档 + 部署编排
 ├── deploy/                 # compose*.yml、db/ DDL 基线、media/srs.conf、k8s/（部署入口见 deploy/README.md）
 ├── docs/                   # 跨服务文档：公共约定 / 问题解决记录 / 接口测试
+├── platform-contract/ platform-api/ platform-web/   # 共享：纯契约 / Dubbo 接口 / servlet 侧自动装配
 ├── gateway-service/ auth-service/ user-service/ product-service/ order-service/   # Java
-└── video-service-go/ live-service-go/ danmaku-service-go/                         # Go
+├── cmd/{video,live,danmaku}/ + internal/{video,live,danmaku}/ + pkg/              # Go 单 module
+└── configs/ tools/                                                               # Go 配置与脚本
 ```
 
 > 所有服务与文档都在本仓库内，`git log` 可见完整历史；跨服务的改动（例如一次接口字段改名要同时改网关、服务端与文档）落在**一条**提交里。
@@ -511,7 +524,7 @@ media-platform-backend/     # 单仓多服务：8 个服务 + 跨服务文档 + 
 | [`gateway-service/技术文档.md`](gateway-service/技术文档.md) | 路由、JWT 过滤器链、限流与白名单的实现细节 |
 | [`auth-service/技术方案.md`](auth-service/技术方案.md) · [`测试文档`](auth-service/测试文档.md) · [`user-service/技术方案.md`](user-service/技术方案.md) · [`测试文档`](user-service/测试文档.md) | 双令牌与 Refresh Token Rotation、验证码；用户资料与 Dubbo 接口；两侧测试用例 |
 | [`product-service/README.md`](product-service/README.md) · [`order-service/README.md`](order-service/README.md) | 商品/库存与订单/支付的实现说明 |
-| Go 三服务 | [video](video-service-go/docs/设计文档.md) · [live](live-service-go/docs/设计文档.md) · [danmaku](danmaku-service-go/docs/设计文档.md) 设计文档；各服务 `docs/接口文档.md` 为接口契约 |
+| Go 三服务 | [video](docs/go/video/设计文档.md) · [live](docs/go/live/设计文档.md) · [danmaku](docs/go/danmaku/设计文档.md) 设计文档；`docs/go/<svc>/接口文档.md` 为接口契约 |
 
 ---
 

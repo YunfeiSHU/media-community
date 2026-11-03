@@ -1,5 +1,10 @@
 package com.example.userservice.service;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.contract.PageResult;
+import com.example.userservice.errcode.DomainErrorCode;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,9 +14,6 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.example.userservice.common.BizException;
-import com.example.userservice.common.ErrorCode;
-import com.example.userservice.common.PageResult;
 import com.example.userservice.dto.FollowRow;
 import com.example.userservice.dto.FollowState;
 import com.example.userservice.dto.ProfileResponse;
@@ -48,7 +50,7 @@ public class FollowService {
             throw new BizException(ErrorCode.INVALID_PARAM, "不能关注自己");
         }
         if (userRepository.findByUid(target) == null) {
-            throw new BizException(ErrorCode.USER_NOT_FOUND, "用户不存在: " + target);
+            throw new BizException(DomainErrorCode.USER_NOT_FOUND, "用户不存在: " + target);
         }
         followRepository.insert(me, target, LocalDateTime.now());
         return new FollowState(true, followRepository.countFollowers(target));

@@ -1,7 +1,8 @@
 package com.example.order.domain.enums;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 
 /**
  * 订单状态机（对应 {@code order.status}）。

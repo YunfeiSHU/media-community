@@ -1,5 +1,9 @@
 package com.example.userservice.controller;
 
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,9 +15,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.example.userservice.common.ApiResponse;
-import com.example.userservice.common.BizException;
-import com.example.userservice.common.ErrorCode;
 import com.example.userservice.dto.ProfileListResponse;
 import com.example.userservice.dto.ProfileResponse;
 import com.example.userservice.service.FollowService;

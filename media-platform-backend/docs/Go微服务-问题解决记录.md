@@ -86,7 +86,7 @@ type LiveStartedPayload struct { RoomID uint64 `json:"roomId"` } // 发出 123
 type LiveStartedPayload struct { RoomID string `json:"roomId"` } // 期望 "123" → 崩
 ```
 
-**修法**：事件载荷所有 ID 字段一律 `string`（`api/dto/dto.go`），发布时 `strconv.FormatUint(room.ID, 10)` 显式转换。查 DLQ 深度用 `curl.exe -s -u admin:admin http://localhost:15672/api/queues`，看 `name` / `messages`。
+**修法**：事件载荷所有 ID 字段一律 `string`（`internal/<svc>/dto/dto.go`），发布时 `strconv.FormatUint(room.ID, 10)` 显式转换。查 DLQ 深度用 `curl.exe -s -u admin:admin http://localhost:15672/api/queues`，看 `name` / `messages`。
 **教训**：跨服务载荷是**契约**，不是各自的结构体；数字/字符串这种"看起来无所谓"的差异编译期与单测都发现不了，已写进 `Go微服务-公共约定.md` §8.3。
 
 ### 1.4 MQ 凭据错误 → 静默降级为进程内总线
@@ -123,7 +123,7 @@ ${LIVE_SRS_RTMP_PORT:-1936} → 展开成裸的 1936
 YAML 双引号里的数字       → yaml.v3 拒绝写进 int
 ```
 
-**修法**：数值型占位符不加引号，字符串型才加（`live-service-go/configs/config.yaml`）：
+**修法**：数值型占位符不加引号，字符串型才加（`configs/live.yaml`）：
 
 ```yaml
 rtmp_port: ${LIVE_SRS_RTMP_PORT:-1936}        # ✅ int
@@ -297,10 +297,10 @@ KEY `idx_media_live_room_deleted_at` (`deleted_at`)
 
 | 脚本 | 覆盖范围 | 当前结果 |
 | --- | --- | --- |
-| `video-service-go/tools/video-smoke.ps1` | 建草稿 → 上传 MinIO → MQ 异步转码 → READY → 发布 → 播放 → 下架 → 重上架 → 删除 | 38/38 |
-| `live-service-go/tools/live-smoke.ps1` | 建房 → 开播 → 幂等 → on_publish → 播放地址 → 心跳 → 关播 → 记录 → 重开 → 删除 | 36/36 |
-| `live-service-go/tools/cross-service-events.ps1` | live 事件 → danmaku 广播 system 帧；关播后发送被拒 80003 | 11/11 |
-| `danmaku-service-go/tools/ws-smoke.ps1` | welcome / 广播 / 房间隔离 / 游客只读 / 限流 / 畸形帧 → 1003 / 顶号 → 4001 | 28/28 |
+| `tools/go/video/video-smoke.ps1` | 建草稿 → 上传 MinIO → MQ 异步转码 → READY → 发布 → 播放 → 下架 → 重上架 → 删除 | 38/38 |
+| `tools/go/live/live-smoke.ps1` | 建房 → 开播 → 幂等 → on_publish → 播放地址 → 心跳 → 关播 → 记录 → 重开 → 删除 | 36/36 |
+| `tools/go/live/cross-service-events.ps1` | live 事件 → danmaku 广播 system 帧；关播后发送被拒 80003 | 11/11 |
+| `tools/go/danmaku/ws-smoke.ps1` | welcome / 广播 / 房间隔离 / 游客只读 / 限流 / 畸形帧 → 1003 / 顶号 → 4001 | 28/28 |
 | `deploy/db/verify-schema.ps1` | DDL 与 AutoMigrate 结构一致性 | 22/22 |
 
 **教训**：端到端不是锦上添花，而是唯一能覆盖集成契约的层级；判据是"这个 bug 的失败信号会不会在单测里出现"——错误被异步化、被 mock、或跨越进程边界，答案就是不会。
@@ -328,10 +328,12 @@ KEY `idx_media_live_room_deleted_at` (`deleted_at`)
 
 ```text
 <service>/
-├── api/dto/                 # 对外数据结构（请求/响应/事件载荷），跨层共享的契约
-├── cmd/server/main.go       # 唯一入口：只做装配（配置→日志→基础设施→仓储→服务→handler→路由）
-├── configs/config.yaml      # 配置 + ${ENV:-default} 占位
-├── docs/                    # 需求文档 / 设计文档 / 接口文档
+├── internal/<svc>/dto/      # 对外数据结构（请求/响应/事件载荷），跨层共享的契约
+├── cmd/<svc>/main.go        # 唯一入口：只做装配（配置→日志→基础设施→仓储→服务→handler→路由）
+├── configs/<svc>.yaml       # 配置 + ${ENV:-default} 占位
+├── pkg/                     # errs / response / identity / logx / trace（跨服务共享）
+├── internal/<svc>/          # config handler service repository model middleware store migrate errcode infra
+├── docs/go/<svc>/           # 需求文档 / 设计文档 / 接口文档
 ├── internal/
 │   ├── config/              # 配置读取与结构体
 │   ├── handler/             # HTTP / WebSocket：解析、校验、调 service、返回响应
@@ -359,7 +361,7 @@ KEY `idx_media_live_room_deleted_at` (`deleted_at`)
 
 ```mermaid
 graph TD
-    A["cmd/server<br/>(装配)"] --> B["handler"]
+    A["cmd/&lt;svc&gt;<br/>(装配)"] --> B["handler"]
     B --> C["service"]
     C --> D["repository"]
     D --> E["model"]
@@ -369,7 +371,7 @@ graph TD
     C --> G
     D --> G
     H["middleware"] --> G
-    I["api/dto"] --> E
+    I["internal/&lt;svc&gt;/dto"] --> E
     B --> I
     C --> I
 ```
@@ -450,7 +452,7 @@ graph TD
 
 ```powershell
 # 在仓库根 media-platform-backend 下执行，三个服务都要过
-foreach ($s in @('video-service-go','live-service-go','danmaku-service-go')) {
+foreach ($s in @('video','live','danmaku')) {
     Push-Location $s
     gofmt -l .          # 空输出 = 合规
     go vet ./...
@@ -484,9 +486,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/db/verify-schema.ps1
 | --- | --- | --- | --- |
 | 1 | MQ | 队列名跨服务撞车 → 启动失败 | `internal/infra/events/bus.go` |
 | 2 | MQ | 订阅绑到自己的交换机 → 静默收不到 | `internal/infra/events/event.go` `rabbit.go` |
-| 3 | MQ | 载荷 `roomId` 类型不一致 → 进 DLQ | `api/dto/dto.go` |
+| 3 | MQ | 载荷 `roomId` 类型不一致 → 进 DLQ | `internal/<svc>/dto/dto.go` |
 | 4 | MQ | 凭据错误 → 静默降级 LocalBus | 3 × `configs/config.yaml` / compose / `.env.example` |
-| 5 | 配置 | 数值占位符加引号 → 服务起不来 | `live-service-go/configs/config.yaml` |
+| 5 | 配置 | 数值占位符加引号 → 服务起不来 | `configs/live.yaml` |
 | 6 | WS | 关闭码被后到者覆盖（1003→1000）；`time.Now()` 排序使"踢最旧"退化随机 | `internal/infra/hub/client.go` `room.go` |
 | 7 | 业务 | 关播删键 → 状态"未知"被放行 | `internal/service/live_bridge.go` |
 | 8 | DB | 手工 DDL 与 AutoMigrate 三类漂移；GORM 自动索引名约束 | `deploy/db/go/media-tables.sql` |

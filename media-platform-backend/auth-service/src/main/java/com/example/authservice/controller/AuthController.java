@@ -1,5 +1,8 @@
 package com.example.authservice.controller;
 
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.web.CurrentUser;
+
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -7,8 +10,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.example.authservice.common.ApiResponse;
-import com.example.authservice.common.CurrentUser;
 import com.example.authservice.dto.EmailRegisterRequest;
 import com.example.authservice.dto.LoginRequest;
 import com.example.authservice.dto.LoginResponse;

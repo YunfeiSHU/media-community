@@ -1,6 +1,7 @@
 package com.example.product.service;
 
-import com.example.product.common.PageResult;
+import com.example.platform.contract.PageResult;
+
 import com.example.product.dto.request.CreateProductRequest;
 import com.example.product.dto.request.UpdateProductRequest;
 import com.example.product.dto.response.ProductDetailVO;

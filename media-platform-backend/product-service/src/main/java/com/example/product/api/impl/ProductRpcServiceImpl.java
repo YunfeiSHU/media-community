@@ -9,6 +9,7 @@ import com.example.product.domain.enums.ProductStatus;
 import com.example.product.domain.enums.SkuStatus;
 import com.example.product.mapper.SkuMapper;
 import com.example.product.support.EntityLookup;
+import com.example.product.support.RpcDtoMapper;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,7 +37,7 @@ public class ProductRpcServiceImpl implements ProductRpcService {
             return null;
         }
         log.debug("[RPC] getProduct 成功: productId={}", productId);
-        return ProductDTO.of(product);
+        return RpcDtoMapper.product(product);
     }
 
     @Override
@@ -49,7 +50,7 @@ public class ProductRpcServiceImpl implements ProductRpcService {
         }
         Product product = entityLookup.findProduct(String.valueOf(sku.getProductId()));
         log.debug("[RPC] getSku 成功: skuId={}", skuId);
-        return SkuDTO.of(sku, product == null ? null : product.getProductId());
+        return RpcDtoMapper.sku(sku, product == null ? null : product.getProductId());
     }
 
     @Override
@@ -61,7 +62,7 @@ public class ProductRpcServiceImpl implements ProductRpcService {
             return List.of();
         }
         List<SkuDTO> skus = skuMapper.selectByProductId(product.getId()).stream()
-                .map(sku -> SkuDTO.of(sku, product.getProductId()))
+                .map(sku -> RpcDtoMapper.sku(sku, product.getProductId()))
                 .toList();
         log.debug("[RPC] getSkus 成功: productId={}, size={}", productId, skus.size());
         return skus;

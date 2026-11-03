@@ -1,8 +1,10 @@
 package com.example.order.service.impl;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
-import com.example.order.common.IdGenerator;
+import com.example.order.errcode.DomainErrorCode;
+import com.example.order.support.IdGenerator;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import com.example.order.domain.entity.Order;
 import com.example.order.domain.entity.PaymentOrder;
 import com.example.order.domain.enums.CallbackStatus;
@@ -59,12 +61,12 @@ public class PaymentServiceImpl implements PaymentService {
 
         Order order = orderLookup.requireMine(orderId, currentUid);
         if (!OrderStatus.WAIT_PAY.is(order.getStatus())) {
-            throw new BizException(ErrorCode.ORDER_STATUS_CONFLICT, "订单当前状态不可支付: "
+            throw new BizException(DomainErrorCode.ORDER_STATUS_CONFLICT, "订单当前状态不可支付: "
                     + OrderStatus.of(order.getStatus()).getDescription());
         }
         LocalDateTime now = LocalDateTime.now();
         if (order.getExpireAt() != null && !order.getExpireAt().isAfter(now)) {
-            throw new BizException(ErrorCode.ORDER_EXPIRED, "订单已超时，请重新下单");
+            throw new BizException(DomainErrorCode.ORDER_EXPIRED, "订单已超时，请重新下单");
         }
 
         // 幂等：已存在未支付的支付单则直接复用，避免用户反复点击生成多张支付单
@@ -108,10 +110,10 @@ public class PaymentServiceImpl implements PaymentService {
 
         PaymentOrder payment = paymentOrderMapper.selectByPaymentId(request.paymentId());
         if (payment == null) {
-            throw new BizException(ErrorCode.PAYMENT_NOT_FOUND, "支付单不存在: " + request.paymentId());
+            throw new BizException(DomainErrorCode.PAYMENT_NOT_FOUND, "支付单不存在: " + request.paymentId());
         }
         if (!channel.is(payment.getPaymentChannel())) {
-            throw new BizException(ErrorCode.PAYMENT_STATUS_CONFLICT,
+            throw new BizException(DomainErrorCode.PAYMENT_STATUS_CONFLICT,
                     "支付渠道与支付单不一致: 回调=" + request.paymentChannel() + ", 支付单=" + payment.getPaymentChannel());
         }
 
@@ -134,14 +136,14 @@ public class PaymentServiceImpl implements PaymentService {
         // 4. 金额校验：防止渠道金额错传或报文被伪造
         if (!payment.getAmount().equals(request.amount())) {
             paymentRecordWriter.append(request, CallbackStatus.FAILED);
-            throw new BizException(ErrorCode.PAYMENT_AMOUNT_MISMATCH,
+            throw new BizException(DomainErrorCode.PAYMENT_AMOUNT_MISMATCH,
                     "回调金额与支付单金额不一致: 支付单=" + payment.getAmount() + ", 回调=" + request.amount());
         }
         // 5. 渠道流水号唯一：同一笔渠道交易不能被两张支付单认领
         PaymentOrder bound = paymentOrderMapper.selectByTransactionId(request.transactionId());
         if (bound != null && !bound.getPaymentId().equals(payment.getPaymentId())) {
             paymentRecordWriter.append(request, CallbackStatus.FAILED);
-            throw new BizException(ErrorCode.PAYMENT_TRANSACTION_CONFLICT,
+            throw new BizException(DomainErrorCode.PAYMENT_TRANSACTION_CONFLICT,
                     "渠道流水号已被其它支付单占用: " + request.transactionId());
         }
 
@@ -169,12 +171,12 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (!OrderStatus.WAIT_PAY.is(order.getStatus())) {
             // 已支付/已完成时给出可读文案，前端据 409 刷新订单即可
-            throw new BizException(ErrorCode.ORDER_STATUS_CONFLICT,
+            throw new BizException(DomainErrorCode.ORDER_STATUS_CONFLICT,
                     "订单当前状态不可支付: " + OrderStatus.of(order.getStatus()).getDescription());
         }
         LocalDateTime now = LocalDateTime.now();
         if (order.getExpireAt() != null && !order.getExpireAt().isAfter(now)) {
-            throw new BizException(ErrorCode.ORDER_EXPIRED, "订单已超时，请重新下单");
+            throw new BizException(DomainErrorCode.ORDER_EXPIRED, "订单已超时，请重新下单");
         }
 
         // 与 createPayment 同样的复用逻辑：没有待支付支付单就现场建一张

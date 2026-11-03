@@ -1,7 +1,8 @@
 package com.example.product.support;
 
-import com.example.product.common.BizException;
-import com.example.product.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import com.example.product.domain.entity.Product;
 import com.example.product.domain.entity.Sku;
 import lombok.RequiredArgsConstructor;

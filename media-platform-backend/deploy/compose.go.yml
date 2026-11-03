@@ -38,8 +38,8 @@ services:
   # --------------------------------------------------------- video-service
   video-service:
     build:
-      context: ../video-service-go
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: Dockerfile.video
     container_name: gomedia-video
     restart: unless-stopped
     # required:false 让「中间件跑在宿主机、不启用 infra profile」的模式也能启动；
@@ -84,8 +84,8 @@ services:
   # ---------------------------------------------------------- live-service
   live-service:
     build:
-      context: ../live-service-go
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: Dockerfile.live
     container_name: gomedia-live
     restart: unless-stopped
     depends_on:
@@ -128,8 +128,8 @@ services:
   # ------------------------------------------------------- danmaku-service
   danmaku-service:
     build:
-      context: ../danmaku-service-go
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: Dockerfile.danmaku
     container_name: gomedia-danmaku
     restart: unless-stopped
     depends_on:

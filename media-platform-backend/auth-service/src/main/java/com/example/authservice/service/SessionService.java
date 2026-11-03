@@ -1,5 +1,8 @@
 package com.example.authservice.service;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,8 +22,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
-import com.example.authservice.common.BizException;
-import com.example.authservice.common.ErrorCode;
 
 /**
  * Refresh Token 会话（Redis Hash：一个会话一个 key，存 refreshTokenHash 等字段）。

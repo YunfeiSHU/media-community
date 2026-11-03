@@ -1,6 +1,6 @@
 # product-service 商品中心
 
-Java 17 + Spring Boot 3.3 + MyBatis + Dubbo 3，覆盖**商品 / SKU / 价格 / 库存**四个域，
+Java 17 + Spring Boot 3.4 + MyBatis + Dubbo 3，覆盖**商品 / SKU / 价格 / 库存**四个域，
 同时对外暴露 HTTP（`:8003`）与 Dubbo RPC（`:20880`，`version = "1.0.0"`）两套入口。
 端口、快速开始、统一响应与错误码总表见 [../README.md](../README.md) §2 / §5.1 / §5.3，本文只写本服务的实现细节。
 
@@ -8,14 +8,14 @@ Java 17 + Spring Boot 3.3 + MyBatis + Dubbo 3，覆盖**商品 / SKU / 价格 / 
 
 ```text
 src/main/java/com/example/product
-├── api/            Dubbo 接口 + DTO + @DubboService 实现
-├── common/         统一响应、错误码、BizException、业务编号生成；http/ 下 RequestIdFilter 写 MDC
+├── api/impl/       @DubboService 实现（接口与 DTO 来自 platform-api）
+├── errcode/        本域错误码（40410–40419 / 40910–40919，越段即启动失败）
 ├── controller/     ProductController、SkuController（17 个 HTTP 接口）
 ├── domain/         entity（product / sku / inventory）+ enums
 ├── dto/            request（record + Jakarta Validation）/ response
 ├── mapper/         MyBatis 接口，SQL 在 resources/mapper/*.xml
 ├── service/ + impl Product / Sku / Price / Stock
-└── support/        EntityLookup（ID 或编号解析）、ProductOwnership（归属校验）
+└── support/        EntityLookup（ID 或编号解析）、ProductOwnership（归属校验）、IdGenerator、RpcDtoMapper
 
 src/main/resources: application.yml · db/schema.sql · logback-spring.xml · mapper/*.xml
 ```
@@ -67,7 +67,7 @@ product（商品是什么、属于谁） 1 ──── N sku（卖什么规格�
 | POST | `/api/v1/skus/{id}/stock/confirm` | 确认扣减：消耗锁定部分（支付成功） |
 
 `{id}` 同时支持**内部主键**与**业务编号**：纯数字（`^\d{1,19}$`）走 `selectById`，其余按 `product_id` / `sku_id` 查，
-由 `Identifiers` + `EntityLookup` 统一解析，前端拿到哪种都能用；查不到或已删除统一返回 `40401`（商品）/ `40402`（SKU）。
+由 `Identifiers` + `EntityLookup` 统一解析，前端拿到哪种都能用；查不到或已删除统一返回 `40410`（商品）/ `40411`（SKU）。
 
 **仅创建者**：12 个写接口（改删商品、上下架、建 SKU、改删 SKU、改价、加/预占/释放/确认库存）要求
 `product.uid == X-User-Id`，由 `ProductOwnership.requireProductOwner` / `requireSkuOwner` 校验，
@@ -77,8 +77,8 @@ SKU / 价格 / 库存的归属按其所属商品判断；不匹配返回 `403 / 
 请求体：`CreateProductRequest`（`name` ≤128、`description` ≤500、`coverUrl` ≤512、`productType` 必填，**没有 `uid`**）、
 `CreateSkuRequest`（`name` ≤128、`price` ∈ [0, 99999999999]、`initialStock` 缺省 0）、`UpdatePriceRequest`（`price`）、`StockChangeRequest`（`quantity` ≥1）；`@Valid` 失败统一 `40001`。
 
-错误码：`40001` 参数不合法、`40101` 未登录（缺 `X-User-Id`）、`40301` 无权限、`40401/40402/40403` 商品/SKU/库存不存在、
-`40901/40902` 商品/SKU 状态冲突、`40903` 可用库存不足、`40904` 锁定库存不足、`40909` 业务编号唯一键冲突、`50000` 系统异常；
+错误码：`40001` 参数不合法、`40101` 未登录（缺 `X-User-Id`）、`40301` 无权限、`40410/40411/40412` 商品/SKU/库存不存在、
+`40910/40911` 商品/SKU 状态冲突、`40912` 可用库存不足、`40913` 锁定库存不足、`40909` 业务编号唯一键冲突、`50000` 系统异常；
 前三位与 HTTP 状态码一致，完整表见 [../README.md](../README.md) §5.3。
 
 ```bash
@@ -122,7 +122,7 @@ WHERE sku_id = #{skuId} AND locked_stock >= #{quantity};
 ```
 
 **影响行数就是成败判定**：`InventoryMapper` 返回 `0` 行说明条件不成立（可用不足 / 锁定不足），
-`StockServiceImpl` 直接抛 `BizException`（`40903` / `40904`），事务回滚；影响行数非 0 才算成功，并重新查一次库存回填响应。
+`StockServiceImpl` 直接抛 `BizException`（`40912` / `40913`），事务回滚；影响行数非 0 才算成功，并重新查一次库存回填响应。
 `quantity <= 0` 在进 SQL 之前就返回 `40001`。库存类接口统一返回 `StockVO`：`skuId`（业务编号）、`availableStock`、`lockedStock`、`updatedAt`。
 
 为什么这样写：
@@ -158,13 +158,13 @@ public interface StockRpcService {
 ## 6. 状态机与业务规则
 
 **商品**
-- 新建即「下架(0)」，配好 SKU 再上架；上架前校验至少一个启用中的 SKU，否则 `40901`。
+- 新建即「下架(0)」，配好 SKU 再上架；上架前校验至少一个启用中的 SKU，否则 `40910`。
 - 上架状态不允许删除；删除是逻辑删除（`status=2`），并级联把其 SKU 置为已删除。
-- 状态流转一律 `UPDATE ... WHERE id=? AND status=<读到的原状态>`，影响行数为 0 说明被并发改过，返回 `40901`「请刷新后重试」。
+- 状态流转一律 `UPDATE ... WHERE id=? AND status=<读到的原状态>`，影响行数为 0 说明被并发改过，返回 `40910`「请刷新后重试」。
 
 **SKU**
 - 与库存 1:1，建 SKU 与建库存记录在同一事务里。
-- 商品上架中不能删 SKU；有订单锁定库存（`locked_stock > 0`）也不能删，两者都是 `40902`。
+- 商品上架中不能删 SKU；有订单锁定库存（`locked_stock > 0`）也不能删，两者都是 `40911`。
 - 更新接口不接受 `status=2`，删除必须走 DELETE，避免绕开上面两条校验。
 
 **价格**
@@ -214,7 +214,7 @@ mvn test                                             # 4. 测试：H2 内存库�
 2026-09-22 16:00:45.441 [http-nio-8003-exec-1] INFO  c.e.p.service.impl.ProductServiceImpl requestId=659af9be-... - 创建商品成功: productId=P2QP..., uid=u-1001, ...
 ```
 
-- `RequestIdFilter`（`common/http`）在请求最外层把 `X-Request-Id` 写入 MDC（key `requestId`）并回写响应头，未携带时生成 UUID；
+- `X-Request-Id` 由 `platform-web` 的 `RequestIdFilter` 自动装配：在请求最外层写入 MDC（key `requestId`）并回写响应头，未携带时生成 UUID；
   网关已完成生成与透传，因此经网关进来的请求可用同一个 `requestId` 串起网关访问日志与本服务日志。Dubbo 调用不经过该过滤器，MDC 不跨 RPC 传播，RPC 侧日志用 `[RPC]` 前缀标识。
 - **没有跨进程链路追踪**：未接入 OpenTelemetry / Jaeger，也没有 Prometheus 应用指标（`deploy/k8s` 里的
   `/stats/prometheus` 只是 Envoy sidecar 的注解，与业务无关）。分布式追踪属规划项、尚未实现。

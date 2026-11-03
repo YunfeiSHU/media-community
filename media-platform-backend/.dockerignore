@@ -1,0 +1,25 @@
+# Docker 构建上下文 = media-platform-backend 根目录（Go 单 module）。
+# 这里剔除非 Go 构建必需的内容，避免把 Java 的 target/ 与本地运行产物塞进镜像。
+
+# Java 构建产物
+*/*/target/
+*/target/
+
+# 本地运行产物与日志
+deploy/runtime/
+.work/
+*.log
+*.exe
+
+# 文档与本地工具输出
+docs/
+**/docs/
+
+# 版本库与 IDE
+.git/
+.idea/
+.vscode/
+
+# 前端（不在本目录，保险起见）
+web/
+node_modules/

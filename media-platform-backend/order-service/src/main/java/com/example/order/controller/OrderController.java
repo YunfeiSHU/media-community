@@ -1,8 +1,9 @@
 package com.example.order.controller;
 
-import com.example.order.common.ApiResponse;
-import com.example.order.common.CurrentUser;
-import com.example.order.common.PageVO;
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.contract.PageResult;
+import com.example.platform.web.CurrentUser;
+
 import com.example.order.dto.request.CreateOrderRequest;
 import com.example.order.dto.request.CreatePaymentRequest;
 import com.example.order.dto.response.OrderVO;
@@ -45,7 +46,7 @@ public class OrderController {
 
     /** 查询我的订单 GET /api/v1/orders?status=&page=&size= */
     @GetMapping
-    public ApiResponse<PageVO<OrderVO>> listMyOrders(
+    public ApiResponse<PageResult<OrderVO>> listMyOrders(
             @RequestParam(value = "status", required = false) Integer status,
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "10") int size,

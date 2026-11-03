@@ -1,7 +1,8 @@
 package com.example.authservice.verification.provider;
 
-import com.example.authservice.common.BizException;
-import com.example.authservice.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import com.example.authservice.verification.enums.VerificationType;
 import org.springframework.stereotype.Component;
 

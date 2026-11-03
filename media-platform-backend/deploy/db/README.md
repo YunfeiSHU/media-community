@@ -93,7 +93,7 @@ volumes:
 
 | 角色 | 位置 | 说明 |
 | --- | --- | --- |
-| 权威来源 | `video-service-go` / `live-service-go` / `danmaku-service-go` 各自 `pkg/migrate` | 服务启动时在 `cmd/server/main.go` 调用 GORM `AutoMigrate`，只增不删；三个服务各管自己那几张表 |
+| 权威来源 | `internal/{video,live,danmaku}/migrate` | 服务启动时在 `cmd/<svc>/main.go` 调用 GORM `AutoMigrate`，只增不删；三个服务各管自己那几张表 |
 | 可审阅副本 | [`go/media-tables.sql`](go/media-tables.sql) | 与 `AutoMigrate` 实际产出**逐列逐索引等价**，供人工审阅、预建表、容器初始化 |
 
 两者必须一致，但**改完 model 后不要凭 model 手写 DDL**（历史上就是这么错的，见 §6），要从真实库 `SHOW CREATE TABLE` 反向导出。`AutoMigrate` 只增不删——手工 DDL 里多写的表/列不会被它清理，所以基线里每一行都得能追到 model。基线放在 `deploy/db/go/` 而不拆进各服务，原因只有一条：三个服务的表在同一个库，且 compose 要一次挂进 `docker-entrypoint-initdb.d`，拆开必然多份副本。

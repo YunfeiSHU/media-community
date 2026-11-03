@@ -1,5 +1,9 @@
 package com.example.product;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.product.errcode.DomainErrorCode;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -8,8 +12,6 @@ import com.example.product.api.StockRpcService;
 import com.example.product.api.dto.ProductDTO;
 import com.example.product.api.dto.SkuDTO;
 import com.example.product.api.dto.StockDTO;
-import com.example.product.common.BizException;
-import com.example.product.common.ErrorCode;
 import com.example.product.domain.enums.ProductStatus;
 import com.example.product.domain.enums.ProductType;
 import com.example.product.domain.enums.SkuStatus;
@@ -86,7 +88,7 @@ class ProductDomainIntegrationTest {
         assertThatThrownBy(() -> productService.getProduct(productId))
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.PRODUCT_NOT_FOUND);
+                .isEqualTo(DomainErrorCode.PRODUCT_NOT_FOUND);
     }
 
     @Test
@@ -187,14 +189,14 @@ class ProductDomainIntegrationTest {
         assertThatThrownBy(() -> stockService.reserveStock(sku.skuId(), 10))
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.STOCK_NOT_ENOUGH);
+                .isEqualTo(DomainErrorCode.STOCK_NOT_ENOUGH);
         assertThat(stockService.getStock(sku.skuId()).availableStock()).isEqualTo(9);
 
         // 锁定库存不足：确认失败
         assertThatThrownBy(() -> stockService.confirmStock(sku.skuId(), 1))
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.STOCK_LOCK_NOT_ENOUGH);
+                .isEqualTo(DomainErrorCode.STOCK_LOCK_NOT_ENOUGH);
     }
 
     @Test

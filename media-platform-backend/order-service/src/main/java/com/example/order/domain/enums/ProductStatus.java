@@ -1,7 +1,8 @@
 package com.example.order.domain.enums;
 
-import com.example.order.common.BizException;
-import com.example.order.common.ErrorCode;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 
 /**
  * 商品状态：<b>消费方镜像</b>（order-service 不依赖 product-service 的代码，只在本地保留一份枚举用于比对）。

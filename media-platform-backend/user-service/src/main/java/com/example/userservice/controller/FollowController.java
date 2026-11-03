@@ -1,5 +1,9 @@
 package com.example.userservice.controller;
 
+import com.example.platform.contract.ApiResponse;
+import com.example.platform.contract.PageResult;
+import com.example.platform.web.CurrentUser;
+
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -8,9 +12,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.example.userservice.common.ApiResponse;
-import com.example.userservice.common.CurrentUser;
-import com.example.userservice.common.PageResult;
 import com.example.userservice.dto.FollowState;
 import com.example.userservice.dto.ProfileResponse;
 import com.example.userservice.service.FollowService;

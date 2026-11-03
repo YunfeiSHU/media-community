@@ -1,8 +1,10 @@
 package com.example.product.service.impl;
 
-import com.example.product.common.BizException;
-import com.example.product.common.ErrorCode;
-import com.example.product.common.IdGenerator;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.product.errcode.DomainErrorCode;
+import com.example.product.support.IdGenerator;
+
 import com.example.product.domain.entity.Inventory;
 import com.example.product.domain.entity.Product;
 import com.example.product.domain.entity.Sku;
@@ -103,11 +105,11 @@ public class SkuServiceImpl implements SkuService {
 
         Product product = productMapper.selectById(sku.getProductId());
         if (product != null && ProductStatus.ON_SHELF.is(product.getStatus())) {
-            throw new BizException(ErrorCode.SKU_STATUS_CONFLICT, "商品处于上架状态，请先下架商品再删除SKU");
+            throw new BizException(DomainErrorCode.SKU_STATUS_CONFLICT, "商品处于上架状态，请先下架商品再删除SKU");
         }
         Inventory inventory = inventoryMapper.selectBySkuId(sku.getId());
         if (inventory != null && inventory.getLockedStock() != null && inventory.getLockedStock() > 0) {
-            throw new BizException(ErrorCode.SKU_STATUS_CONFLICT, "SKU存在订单锁定的库存，无法删除");
+            throw new BizException(DomainErrorCode.SKU_STATUS_CONFLICT, "SKU存在订单锁定的库存，无法删除");
         }
         skuMapper.updateStatusById(sku.getId(), SkuStatus.DELETED.getCode());
         log.info("删除SKU成功: skuId={}, productId={}", sku.getSkuId(), sku.getProductId());

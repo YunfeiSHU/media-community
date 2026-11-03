@@ -37,19 +37,17 @@ export async function createOrder(items: Array<{ skuId: string; quantity: number
   return toOrder(dto);
 }
 
-/** 订单列表。order-service 仍是旧分页结构 {page,size,total,list}，这里做归一。 */
+/** 订单列表。order-service 返回统一分页结构 `PageResult{items,total,page,pageSize}`，与商品/用户一致。 */
 export async function fetchOrders(params: {
   page?: number;
   size?: number;
   status?: number;
 }): Promise<{ items: Order[]; total: number; page: number; pageSize: number }> {
   const dto = await get<{
-    page?: number;
-    size?: number;
-    total?: number;
-    list?: OrderDTO[];
-    items?: OrderDTO[];
-    pageSize?: number;
+    items: OrderDTO[];
+    total: number;
+    page: number;
+    pageSize: number;
   }>('/orders', {
     params: {
       page: params.page ?? 1,
@@ -58,12 +56,11 @@ export async function fetchOrders(params: {
     },
   });
 
-  const raw = dto.items ?? dto.list ?? [];
   return {
-    items: raw.map(toOrder),
-    total: dto.total ?? raw.length,
+    items: dto.items.map(toOrder),
+    total: dto.total,
     page: dto.page ?? 1,
-    pageSize: dto.pageSize ?? dto.size ?? raw.length,
+    pageSize: dto.pageSize,
   };
 }
 

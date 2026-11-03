@@ -1,5 +1,8 @@
 package com.example.authservice.service;
 
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+
 import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.Objects;
@@ -11,8 +14,6 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.example.authservice.common.BizException;
-import com.example.authservice.common.ErrorCode;
 import com.example.authservice.dto.LoginRequest;
 import com.example.authservice.dto.LoginResponse;
 import com.example.authservice.dto.RefreshTokenRequest;

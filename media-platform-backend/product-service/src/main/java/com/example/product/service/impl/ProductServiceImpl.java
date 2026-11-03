@@ -1,10 +1,12 @@
 package com.example.product.service.impl;
 
-import com.example.product.common.BizException;
-import com.example.product.common.CurrentUser;
-import com.example.product.common.ErrorCode;
-import com.example.product.common.IdGenerator;
-import com.example.product.common.PageResult;
+import com.example.platform.contract.BizException;
+import com.example.platform.contract.ErrorCode;
+import com.example.platform.contract.PageResult;
+import com.example.platform.web.CurrentUser;
+import com.example.product.errcode.DomainErrorCode;
+import com.example.product.support.IdGenerator;
+
 import com.example.product.domain.entity.Inventory;
 import com.example.product.domain.entity.Product;
 import com.example.product.domain.entity.Sku;
@@ -159,12 +161,12 @@ public class ProductServiceImpl implements ProductService {
     public void deleteProduct(String id) {
         Product product = entityLookup.requireProduct(id);
         if (ProductStatus.ON_SHELF.is(product.getStatus())) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品处于上架状态，请先下架再删除");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品处于上架状态，请先下架再删除");
         }
         // 带上原状态做乐观校验，避免并发下把刚上架的商品删掉
         int rows = productMapper.updateStatus(product.getId(), ProductStatus.DELETED.getCode(), product.getStatus());
         if (rows == 0) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
         }
         skuMapper.updateStatusByProductId(product.getId(), SkuStatus.DELETED.getCode());
         log.info("删除商品成功（级联逻辑删除SKU）: productId={}", product.getProductId());
@@ -175,13 +177,13 @@ public class ProductServiceImpl implements ProductService {
     public ProductDetailVO onShelf(String id) {
         Product product = entityLookup.requireProduct(id);
         if (ProductStatus.ON_SHELF.is(product.getStatus())) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品已处于上架状态");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品已处于上架状态");
         }
         if (skuMapper.countByProductIdAndStatus(product.getId(), SkuStatus.ENABLED.getCode()) == 0) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品下没有启用中的SKU，无法上架");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品下没有启用中的SKU，无法上架");
         }
         if (productMapper.updateStatus(product.getId(), ProductStatus.ON_SHELF.getCode(), product.getStatus()) == 0) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
         }
         log.info("商品上架成功: productId={}", product.getProductId());
         return loadDetail(entityLookup.requireProduct(id));
@@ -192,10 +194,10 @@ public class ProductServiceImpl implements ProductService {
     public ProductDetailVO offShelf(String id) {
         Product product = entityLookup.requireProduct(id);
         if (ProductStatus.OFF_SHELF.is(product.getStatus())) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品已处于下架状态");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品已处于下架状态");
         }
         if (productMapper.updateStatus(product.getId(), ProductStatus.OFF_SHELF.getCode(), product.getStatus()) == 0) {
-            throw new BizException(ErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
+            throw new BizException(DomainErrorCode.PRODUCT_STATUS_CONFLICT, "商品状态已变更，请刷新后重试");
         }
         log.info("商品下架成功: productId={}", product.getProductId());
         return loadDetail(entityLookup.requireProduct(id));
