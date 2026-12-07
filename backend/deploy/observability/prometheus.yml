@@ -1,0 +1,33 @@
+# Prometheus 抓取配置（覆盖 Java 微服务、Go 媒体服务、转码 Worker 与边缘 WS 节点）
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: java-gateway-and-auth
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - gateway-service:8000
+          - auth-service:8002
+          - user-service:8001
+          - product-service:8003
+          - order-service:8004
+
+  - job_name: go-media-core
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - video-service:9001
+          - live-service:9002
+          - danmaku-service:9003
+
+  - job_name: go-media-edge-and-workers
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - danmaku-edge:9003
+          - transcode-worker:9011

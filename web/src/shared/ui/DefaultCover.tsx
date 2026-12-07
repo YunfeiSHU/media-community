@@ -133,11 +133,11 @@ export function DefaultCover({
       )}
 
       <text
-        x={kind === 'live' ? 306 : kind === 'product' ? 160 : 14}
-        y="168"
-        textAnchor={kind === 'live' ? 'end' : kind === 'product' ? 'middle' : 'start'}
+        x={kind === 'product' ? 160 : 306}
+        y={kind === 'product' ? 168 : 20}
+        textAnchor={kind === 'product' ? 'middle' : 'end'}
         fill={palette.accent}
-        fillOpacity="0.7"
+        fillOpacity="0.55"
         fontSize="10"
         fontWeight="600"
         letterSpacing="1.2"

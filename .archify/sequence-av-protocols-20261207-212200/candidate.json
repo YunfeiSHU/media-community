@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "音视频核心协议全景链路：上传、转码切片、推拉流与弹幕",
+    "locale": "zh-CN",
+    "output": ".archify/sequence-av-protocols-20261207-212200/av-protocols.html",
+    "column_fit": "spread",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "creator", "type": "external", "label": "创作者/主播", "sublabel": "Browser / OBS" },
+    { "id": "ctrl", "type": "backend", "label": "控制面服务", "sublabel": "Video & Live API" },
+    { "id": "s3", "type": "database", "label": "MinIO (S3)", "sublabel": "原片 & HLS 桶" },
+    { "id": "worker", "type": "backend", "label": "转码节点", "sublabel": "FFmpeg ABR" },
+    { "id": "srs", "type": "cloud", "label": "SRS 媒体服", "sublabel": "Origin / Edge" },
+    { "id": "wsedge", "type": "security", "label": "danmaku-edge", "sublabel": "WS 网关 :9004" },
+    { "id": "viewer", "type": "frontend", "label": "观众播放器", "sublabel": "hls.js / flv.js" }
+  ],
+  "segments": [
+    { "from": 150, "to": 370, "label": "阶段 A：点播上传与 HLS 切片生产" },
+    { "from": 385, "to": 510, "label": "阶段 B：点播自适应播放 (ABR + 防盗链)" },
+    { "from": 525, "to": 775, "label": "阶段 C：直播推流、低延迟拉流与弹幕" }
+  ],
+  "messages": [
+    { "id": "m1", "from": "creator", "to": "ctrl", "y": 175, "label": "POST /upload/presign 申请签名", "variant": "default" },
+    { "id": "m2", "from": "ctrl", "to": "creator", "y": 210, "label": "返回 SigV4 PUT 直传 URL", "variant": "return" },
+    { "id": "m3", "from": "creator", "to": "s3", "y": 245, "label": "HTTP PUT 分片直传 (不经网关)", "variant": "emphasis" },
+    { "id": "m4", "from": "creator", "to": "ctrl", "y": 280, "label": "POST /upload/complete 校验合并", "variant": "default" },
+    { "id": "m5", "from": "ctrl", "to": "worker", "y": 315, "label": "RabbitMQ video.uploaded 异步任务", "variant": "dashed" },
+    { "id": "m6", "from": "worker", "to": "s3", "y": 350, "label": "FFmpeg 单解多编上传 master.m3u8 + .ts", "variant": "emphasis" },
+
+    { "id": "m7", "from": "viewer", "to": "ctrl", "y": 405, "label": "GET /videos/:id 获取播放信息", "variant": "default" },
+    { "id": "m8", "from": "ctrl", "to": "viewer", "y": 440, "label": "返回带 prefix/exp/sign 的 master.m3u8", "variant": "security" },
+    { "id": "m9", "from": "viewer", "to": "s3", "y": 480, "label": "hls.js 按网速切 360p/720p/1080p (.ts)", "variant": "emphasis" },
+
+    { "id": "m10", "from": "creator", "to": "srs", "y": 550, "label": "OBS RTMP 推流 (TCP 长连接分帧)", "variant": "emphasis" },
+    { "id": "m11", "from": "srs", "to": "ctrl", "y": 585, "label": "HTTP on_publish 回调鉴权 -> LIVING", "variant": "security" },
+    { "id": "m12", "from": "viewer", "to": "ctrl", "y": 625, "label": "GET /live/play?region 边缘 GSLB 调度", "variant": "default" },
+    { "id": "m13", "from": "viewer", "to": "srs", "y": 665, "label": "HTTP-FLV (低延迟 2s) 或 HLS 拉流", "variant": "emphasis" },
+    { "id": "m14", "from": "viewer", "to": "wsedge", "y": 705, "label": "WSS + Ticket 直连发送弹幕", "variant": "default" },
+    { "id": "m15", "from": "wsedge", "to": "viewer", "y": 745, "label": "100ms 微批 danmaku_batch + ROOM_STATS", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "worker", "from": 310, "to": 360, "type": "backend" },
+    { "participant": "srs", "from": 545, "to": 675, "type": "cloud" },
+    { "participant": "wsedge", "from": 700, "to": 755, "type": "security" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "HLS (.m3u8 + .ts) 核心原理",
+      "items": [
+        "把整片切成 2~4 秒一个的小视频文件 (.ts)，用文本索引 (.m3u8) 列出来，像网盘按需下载一样用普通 HTTP 拉取播放。",
+        "master.m3u8 列出多清晰度；因做了 GOP 对齐，切换清晰度时下一片刚好从关键帧开始，无缝衔接不花屏。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "RTMP vs HTTP-FLV vs HLS 区别",
+      "items": [
+        "RTMP：专为推流设计，基于 TCP、延迟低但浏览器原生不支持，适合主播 OBS -> SRS。",
+        "HTTP-FLV：把音视频流装进一个永不结束的 HTTP 响应里连续传输，延迟仅 1~3 秒，flv.js 可在浏览器播放。",
+        "HLS 直播：兼容性最强（Safari/手机全支持），但要凑齐切片再下发，延迟通常在 4~10 秒。"
+      ]
+    }
+  ]
+}

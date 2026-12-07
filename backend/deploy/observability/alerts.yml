@@ -1,0 +1,38 @@
+groups:
+  - name: media-platform-edge-qos
+    rules:
+      - alert: HighPlayerTTFF
+        expr: histogram_quantile(0.95, sum(rate(media_player_ttff_seconds_bucket[5m])) by (le, kind)) > 3.0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "播放器 P95 首帧加载耗时超过 3s"
+          description: "kind={{ $labels.kind }} P95 TTFF={{ $value }}s，请检查边缘 CDN 命中率或 SRS GOP 缓存"
+
+      - alert: HighPlayerRebufferRate
+        expr: sum(rate(media_player_rebuffers_total[5m])) by (kind, protocol) > 5
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "播放器卡顿事件频发"
+          description: "kind={{ $labels.kind }} protocol={{ $labels.protocol }} 5 分钟内每秒卡顿 {{ $value }} 次"
+
+      - alert: EdgeWebSocketBackpressureDrops
+        expr: sum(rate(media_ws_frames_dropped_total[2m])) by (node) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "边缘 WS 网关慢客户端丢帧升高"
+          description: "node={{ $labels.node }} 每秒丢帧 {{ $value }}，请排查大房间微批窗口或水平扩容 danmaku-edge"
+
+      - alert: TranscodeFailuresSpike
+        expr: sum(rate(media_transcode_jobs_total{status="failed"}[10m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "视频转码失败率异常升高"
+          description: "请检查 transcode-worker 日志与 FFmpeg/MinIO 连通性"

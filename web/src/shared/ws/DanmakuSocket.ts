@@ -1,8 +1,9 @@
+import { fetchWSTicket } from '@/entities/danmaku/api';
 import { getAccessToken } from '@/shared/api/session';
 
 export interface DanmakuFrame {
-  type: 'welcome' | 'danmaku' | 'pong' | 'system' | 'error';
-  data: Record<string, unknown>;
+  type: 'welcome' | 'danmaku' | 'danmaku_batch' | 'pong' | 'system' | 'error';
+  data: Record<string, unknown> | Record<string, unknown>[];
 }
 
 export type SocketStatus = 'connecting' | 'open' | 'closed' | 'reconnecting';
@@ -74,22 +75,41 @@ export class DanmakuSocket {
   }
 
   private open(): void {
+    void this.openAsync();
+  }
+
+  private async openAsync(): Promise<void> {
     const params = new URLSearchParams();
     if (this.options.roomId) params.set('roomId', this.options.roomId);
     if (this.options.videoId) params.set('videoId', this.options.videoId);
     if (this.options.uid) params.set('uid', this.options.uid);
     if (this.options.nickname) params.set('nickname', this.options.nickname);
 
-    // 浏览器无法给 WebSocket 设请求头，只能把令牌放 query；网关会在转发前摘掉
-    const token = getAccessToken();
-    if (token) params.set('access_token', token);
+    this.onStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
 
-    // 默认同源（/ws 由 Vite / Nginx 反代）；跨源部署用 VITE_WS_BASE 指向网关，如 wss://api.example.com/ws
+    // 优先用一次性短期 WS Ticket 握手，避免 JWT 出现在 URL 与边缘日志；失败时降级回 access_token 兼容。
+    const token = getAccessToken();
+    if (token) {
+      try {
+        const res = await fetchWSTicket({
+          roomId: this.options.roomId,
+          videoId: this.options.videoId,
+        });
+        if (this.manuallyClosed) return;
+        params.set('ticket', res.ticket);
+      } catch {
+        if (this.manuallyClosed) return;
+        params.set('access_token', token);
+      }
+    }
+
+    if (this.manuallyClosed) return;
+
+    // 默认同源（/ws 由 Vite / Nginx 反代）；边缘分离部署用 VITE_WS_BASE 指向如 wss://ws.example.com/ws
     const defaultBase = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
     const base = (import.meta.env.VITE_WS_BASE || defaultBase).replace(/\/+$/, '');
     const url = `${base}/danmaku?${params.toString()}`;
 
-    this.onStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
     const socket = new WebSocket(url);
     this.ws = socket;
 
@@ -107,11 +127,21 @@ export class DanmakuSocket {
         return;
       }
 
-      if (frame.type === 'danmaku') {
+      if (frame.type === 'danmaku' && !Array.isArray(frame.data)) {
         const key = String(frame.data.clientMsgId ?? '') || String(frame.data.danmakuId ?? '');
         // 自己的消息会先本地回显，再用 clientMsgId 去重，避免出现两条
         if (key && this.seen.has(key)) return;
         if (key) this.seen.add(key);
+      } else if (frame.type === 'danmaku_batch' && Array.isArray(frame.data)) {
+        const filtered = frame.data.filter((item) => {
+          const key = String(item.clientMsgId ?? '') || String(item.danmakuId ?? '');
+          if (key && this.seen.has(key)) return false;
+          if (key) this.seen.add(key);
+          return true;
+        });
+        if (filtered.length === 0) return;
+        this.onFrame({ type: 'danmaku_batch', data: filtered });
+        return;
       }
 
       this.onFrame(frame);

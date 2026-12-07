@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchRoomHistory, fetchVideoHistory, type DanmakuItem } from '@/entities/danmaku/api';
 import { useAuthStore } from '@/features/auth/store';
-import { DanmakuSocket, type DanmakuFrame, type SocketStatus } from '@/shared/ws/DanmakuSocket';
+import { DanmakuSocket, type SocketStatus } from '@/shared/ws/DanmakuSocket';
 import { DanmakuBuffer, type DanmakuBufferOptions } from './danmakuBuffer';
 
 /** 点播最多保留的历史条数（要覆盖整个播放进度，不能按存活时间丢） */
@@ -50,8 +50,7 @@ export interface SendOptions {
   position?: 'SCROLL' | 'TOP' | 'BOTTOM';
 }
 
-function frameToItem(frame: DanmakuFrame): DanmakuItem | null {
-  const data = frame.data as Record<string, unknown>;
+function payloadToItem(data: Record<string, unknown>): DanmakuItem | null {
   const content = typeof data.content === 'string' ? data.content : '';
   if (!content) return null;
   return {
@@ -81,6 +80,7 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
   const [detail, setDetail] = useState<string | null>(null);
   const [error, setError] = useState<DanmakuError | null>(null);
   const [systemMessage, setSystemMessage] = useState<string | null>(null);
+  const [onlineCount, setOnlineCount] = useState<number | null>(null);
 
   const socketRef = useRef<DanmakuSocket | null>(null);
   const flushTimerRef = useRef<number | null>(null);
@@ -132,8 +132,13 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
         nickname: user?.nickname,
       },
       (frame) => {
-        if (frame.type === 'danmaku') {
-          const item = frameToItem(frame);
+        if (frame.type === 'welcome' && !Array.isArray(frame.data)) {
+          const cnt = Number(frame.data.onlineCount);
+          if (Number.isFinite(cnt) && cnt >= 0) setOnlineCount(cnt);
+          return;
+        }
+        if (frame.type === 'danmaku' && !Array.isArray(frame.data)) {
+          const item = payloadToItem(frame.data);
           if (!item) return;
           // 自己发的弹幕必须看到：绕过密度闸门；别人的超密消息直接丢
           const mine = user?.uid ? item.uid === user.uid : false;
@@ -141,12 +146,29 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
           scheduleFlush();
           return;
         }
-        if (frame.type === 'system') {
-          const message = String((frame.data as Record<string, unknown>).message ?? '');
+        if (frame.type === 'danmaku_batch' && Array.isArray(frame.data)) {
+          let accepted = false;
+          const now = performance.now();
+          for (const rawItem of frame.data) {
+            const item = payloadToItem(rawItem);
+            if (!item) continue;
+            const mine = user?.uid ? item.uid === user.uid : false;
+            if (buffer.accept(item, now, mine)) accepted = true;
+          }
+          if (accepted) scheduleFlush();
+          return;
+        }
+        if (frame.type === 'system' && !Array.isArray(frame.data)) {
+          const data = frame.data as Record<string, unknown>;
+          if (data.event === 'ROOM_STATS') {
+            const cnt = Number(data.onlineCount);
+            if (Number.isFinite(cnt) && cnt >= 0) setOnlineCount(cnt);
+          }
+          const message = String(data.message ?? '');
           if (message) setSystemMessage(message);
           return;
         }
-        if (frame.type === 'error') {
+        if (frame.type === 'error' && !Array.isArray(frame.data)) {
           const data = frame.data as Record<string, unknown>;
           setError({
             code: Number(data.code ?? 0),
@@ -191,5 +213,5 @@ export function useDanmaku(target: DanmakuTarget, enabled = true) {
     }
   }, []);
 
-  return { items, status, detail, error, systemMessage, send, clearError: () => setError(null) };
+  return { items, status, detail, error, systemMessage, onlineCount, send, clearError: () => setError(null) };
 }

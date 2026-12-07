@@ -1,4 +1,4 @@
-/* 设计 token v2：浅色优先，暗色只换变量不换结构 */
+/* 设计 token v3：对标 B 站网页端视觉体系，浅色纯白画布优先，暗色仅覆写变量 */
 :root {
   color-scheme: light;
 
@@ -6,45 +6,43 @@
   --brand-pink: #fb7299;
   --brand-pink-hover: #ff85a9;
   --brand-blue: #00aeec;
+  --brand-orange: #ff9212;
 
-  /* 背景 */
-  --bg-page: #f1f2f3;
+  /* 背景：B 站首页纯白画布 + 浅灰胶囊填充 */
+  --bg-page: #ffffff;
   --bg-card: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-subtle: #f2f3f5;
-  --bg-hover: #f6f7f8;
+  --bg-subtle: #f1f2f3;
+  --bg-channel: #f6f7f8;
+  --bg-hover: #e3e5e7;
 
   /* 文字 */
-  --text-primary: #0f1215;
+  --text-primary: #18191c;
   --text-secondary: #61666d;
   --text-tertiary: #9499a0;
 
   /* 线条与状态 */
-  --border: #e5e7eb;
-  --divider: #f0f1f2;
+  --border: #e3e5e7;
+  --divider: #f1f2f3;
   --danger: #f56c6c;
   --success: #2ba471;
   --warning: #ff9f0a;
 
-  /* 圆角：4 角标 / 8 控件 / 12 卡片 / 16 播放器 */
+  /* 圆角：4 角标 / 6 封面 / 8 控件 / 12 卡片 / 16 播放器 */
   --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
 
-  /* 阴影：默认几乎无感，hover/弹层才明显 */
+  /* 阴影 */
   --shadow-card: 0 1px 2px rgb(0 0 0 / 3%);
   --shadow-hover: 0 8px 24px rgb(0 0 0 / 8%);
   --shadow-pop: 0 12px 32px rgb(0 0 0 / 16%);
 
-  --header-h: 60px;
-  --content-max: 1280px;
+  --header-h: 64px;
+  --content-max: 1360px;
 
-  /* 首页顶部氛围光：浅色稍明显，暗色自动减弱 */
-  --home-glow-pink: rgb(251 114 153 / 16%);
-  --home-glow-blue: rgb(0 174 236 / 12%);
-
-  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "Inter", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
 }
 
 [data-theme='dark'] {
@@ -54,7 +52,8 @@
   --bg-card: #181a1e;
   --bg-elevated: #22252a;
   --bg-subtle: #22252a;
-  --bg-hover: #22252a;
+  --bg-channel: #1d2025;
+  --bg-hover: #2c3037;
 
   --text-primary: #f1f2f3;
   --text-secondary: #a8abb2;
@@ -66,9 +65,6 @@
   --shadow-card: 0 1px 2px rgb(0 0 0 / 40%);
   --shadow-hover: 0 8px 24px rgb(0 0 0 / 55%);
   --shadow-pop: 0 12px 32px rgb(0 0 0 / 60%);
-
-  --home-glow-pink: rgb(251 114 153 / 10%);
-  --home-glow-blue: rgb(0 174 236 / 7%);
 }
 
 /* 尊重系统「减少动态效果」偏好：卡片缩放、弹幕滚动都应关闭 */

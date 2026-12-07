@@ -38,19 +38,19 @@ test.describe('用户域与管理后台', () => {
       timeout: 15_000,
     });
 
-    // 4) 商品管理：创建带默认 SKU 的商品
+    // 4) 商品管理：创建带默认规格的商品
     await page.goto('/studio/products');
     await expect(page.getByRole('heading', { name: '商品管理' })).toBeVisible({ timeout: 15_000 });
     const productName = `E2E 商品 ${Date.now()}`;
     await page.getByPlaceholder('商品名').fill(productName);
-    await page.getByRole('button', { name: '创建商品（含默认 SKU）' }).click();
+    await page.getByRole('button', { name: '创建商品（含默认规格）' }).click();
     await expect(page.getByText(productName)).toBeVisible({ timeout: 15_000 });
 
-    // 5) 管理后台：管理员可见，并能按 userId 查询
+    // 5) 管理后台：管理员可见，并能按用户编号查询
     await page.goto('/admin');
     await expect(page.getByRole('heading', { name: '管理后台' })).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: '用户查询' }).click();
-    await page.getByPlaceholder('userId（数字主键，不是 uid）').fill('2');
+    await page.getByPlaceholder('请输入用户数字编号（ID）').fill('2');
     await page.getByRole('button', { name: '查询', exact: true }).click();
     await expect(page.getByText(/"uid"/)).toBeVisible({ timeout: 15_000 });
   });

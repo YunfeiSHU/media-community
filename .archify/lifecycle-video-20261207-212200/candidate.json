@@ -1,0 +1,133 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "点播视频与转码状态流转 (VideoStatus)",
+    "locale": "zh-CN",
+    "output": ".archify/lifecycle-video-20261207-212200/video-lifecycle.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["draft", "transcoding", "ready", "published"],
+  "states": [
+    {
+      "id": "draft",
+      "type": "start",
+      "label": "DRAFT 草稿",
+      "sublabel": "仅创建元数据",
+      "tag": "CanUpload=true",
+      "step": "01",
+      "explanation": "调用 POST /api/v1/videos 创建草稿记录，此时尚无播放源，游客不可见。"
+    },
+    {
+      "id": "transcoding",
+      "type": "active",
+      "label": "TRANSCODING",
+      "sublabel": "FFmpeg ABR 转码中",
+      "tag": "MQ 异步任务",
+      "step": "02",
+      "explanation": "分片直传 MinIO 并调用 upload/complete 校验 ListParts 后，发送 video.uploaded 至 RabbitMQ，对应 TranscodeTask 从 PENDING -> RUNNING。"
+    },
+    {
+      "id": "ready",
+      "type": "waiting",
+      "label": "READY 待发布",
+      "sublabel": "多码率 HLS 已就绪",
+      "tag": "CanPublish=true",
+      "step": "03",
+      "explanation": "transcode-worker 成功上传 video/hls/{id}/{taskId}/ 产物后写入 playbackUrl，等待创作者主动点击发布。"
+    },
+    {
+      "id": "published",
+      "type": "success",
+      "label": "PUBLISHED",
+      "sublabel": "已发布，全站可见",
+      "tag": "VisibleToAll",
+      "step": "04",
+      "explanation": "调用 POST /videos/:id/publish 后上线，同时清除详情缓存，浏览器可通过 HLS 拉流播放并发送弹幕。"
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "FAILED 失败",
+      "sublabel": "转码异常或重试耗尽",
+      "tag": "可重试 / 重传",
+      "explanation": "允许直接调用 POST /videos/:id/transcode/retry 重新入队，或重新触发 upload/init 覆盖原片（CanUpload=true）。"
+    },
+    {
+      "id": "offline",
+      "type": "neutral",
+      "label": "OFFLINE 下架",
+      "sublabel": "已下架隐藏（产物保留）",
+      "tag": "可重新发布",
+      "explanation": "调用 POST /videos/:id/offline 后对外不可见，但 HLS 转码产物保留，可直接再次 publish 重新上架。"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "draft",
+      "to": "transcoding",
+      "label": "complete"
+    },
+    {
+      "id": "t2",
+      "from": "transcoding",
+      "to": "ready",
+      "label": "转码成功",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t3",
+      "from": "ready",
+      "to": "published",
+      "label": "publish",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t4",
+      "from": "transcoding",
+      "to": "failed",
+      "label": "重试耗尽",
+      "variant": "security"
+    },
+    {
+      "id": "t5",
+      "from": "failed",
+      "to": "transcoding",
+      "label": "retry/重传",
+      "variant": "dashed"
+    },
+    {
+      "id": "t6",
+      "from": "published",
+      "to": "offline",
+      "label": "offline",
+      "variant": "dashed"
+    },
+    {
+      "id": "t7",
+      "from": "offline",
+      "to": "published",
+      "label": "再上架"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "幂等与版本化防污染",
+      "items": [
+        "分片上传以 MinIO ListParts 为唯一权威进度源，刷新页面仍可续传未完成分片。",
+        "每次转码或重试生成递增 taskID，产物隔离在 video/hls/{videoID}/{taskID}/，避免覆盖旧缓存。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "状态流转门禁与子状态",
+      "items": [
+        "DRAFT -> TRANSCODING：upload/complete 校验 ListParts 后发布 RabbitMQ video.uploaded。",
+        "TranscodeTask 维护 PENDING -> RUNNING (progress%) -> SUCCESS / FAILED。",
+        "CanPublish() 仅允许 READY 首发或 OFFLINE 重新上架。"
+      ]
+    }
+  ]
+}

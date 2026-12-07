@@ -49,7 +49,7 @@ export default function LiveManagePage() {
       <div>
         <h1 className="text-h1 font-semibold text-ink">开播管理</h1>
         <p className="mt-1 text-meta text-ink-tertiary">
-          先创建直播间，再进入房间点「开始直播」拿推流地址；用 OBS 推流后状态才会变成「直播中」。
+          先创建直播间，再进入房间点击「开始直播」获取推流地址；使用 OBS 等工具推流后状态将自动变为「直播中」。
         </p>
       </div>
 
@@ -124,7 +124,7 @@ export default function LiveManagePage() {
         {roomsQuery.isError && (
           <EmptyState
             title="直播间列表加载失败"
-            hint="请确认直播服务已启动"
+            hint="请检查网络状态后重试"
             action={
               <button type="button" onClick={() => void roomsQuery.refetch()} className="ui-btn-primary">
                 重试

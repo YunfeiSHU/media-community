@@ -43,12 +43,12 @@ export function useLivePlay(id: string) {
   });
 }
 
-/** 在线人数：轻量接口，5–10s 轮询；WS 只推弹幕与系统事件。 */
-export function useOnline(roomId: string) {
+/** 在线人数：WS 未接管时的降级轮询；WS 建联后由边缘节点推送 ROOM_STATS 接管。 */
+export function useOnline(roomId: string, enabled = true) {
   return useQuery({
     queryKey: ['live-online', roomId],
     queryFn: () => fetchOnline(roomId),
     refetchInterval: 8000,
-    enabled: Boolean(roomId),
+    enabled: Boolean(roomId) && enabled,
   });
 }

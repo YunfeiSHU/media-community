@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+#
+# transcode-worker 独立转码节点镜像（内置 ffmpeg，不对外暴露业务端口，仅保留探针 :9011）
+
+FROM golang:1.25-bookworm AS builder
+
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY} \
+    CGO_ENABLED=0 \
+    GOOS=linux \
+    GOFLAGS=-mod=mod
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/transcode-worker
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata ffmpeg \
+    && adduser -D -u 10001 app
+
+ENV TZ=Asia/Shanghai
+WORKDIR /app
+
+COPY --from=builder /out/worker /app/worker
+COPY configs/video.yaml /app/configs/config.yaml
+
+USER app
+EXPOSE 9011
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:9011/healthz || exit 1
+
+ENTRYPOINT ["/app/worker", "-config", "/app/configs/config.yaml", "-probe-port", "9011"]

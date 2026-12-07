@@ -1,4 +1,4 @@
-import type { Page } from '@/shared/api/errors';
+import type { PageDTO } from '@/shared/api/errors';
 
 export interface Product {
   /** 内部主键（数字），仅用于路由/调试 */
@@ -53,4 +53,4 @@ export interface SkuDTO {
   availableStock?: number;
 }
 
-export type ProductPageDTO = Page<ProductDTO> & { list?: ProductDTO[]; size?: number };
+export type ProductPageDTO = PageDTO<ProductDTO>;

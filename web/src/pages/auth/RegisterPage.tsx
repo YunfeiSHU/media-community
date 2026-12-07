@@ -110,7 +110,7 @@ export default function RegisterPage() {
 
         {devCode && (
           <p className="text-meta text-ink-tertiary">
-            开发模式验证码：<span className="font-mono text-brand">{devCode}</span>
+            测试验证码：<span className="font-mono text-brand">{devCode}</span>
           </p>
         )}
 

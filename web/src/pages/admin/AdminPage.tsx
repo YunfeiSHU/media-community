@@ -48,7 +48,7 @@ export default function AdminPage() {
   const [foundUser, setFoundUser] = useState<AdminUser | null>(null);
 
   if (user?.role !== 'ADMIN') {
-    return <EmptyState title="需要管理员权限" hint="当前账号不是 ADMIN，无法访问管理后台" />;
+    return <EmptyState title="需要管理员权限" hint="当前账号没有管理员权限，无法访问管理后台" />;
   }
 
   async function run(action: () => Promise<void>) {
@@ -238,12 +238,12 @@ export default function AdminPage() {
 
       {tab === 'users' && (
         <section className="space-y-3 ui-card p-4">
-          <h2 className="text-sm font-medium text-ink">按内部 userId 查询</h2>
+          <h2 className="text-sm font-medium text-ink">按用户编号查询</h2>
           <div className="flex gap-2">
             <input
               value={userId}
               onChange={(event) => setUserId(event.target.value)}
-              placeholder="userId（数字主键，不是 uid）"
+              placeholder="请输入用户数字编号（ID）"
               className="ui-input min-w-0 flex-1"
             />
             <button

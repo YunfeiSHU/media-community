@@ -1,3 +1,4 @@
+import { normalizePage } from '@/shared/api/errors';
 import { get, request } from '@/shared/api/http';
 import type { Product, ProductDTO, ProductPageDTO, ProductDetail, Sku } from './types';
 
@@ -54,13 +55,7 @@ export async function fetchProducts(params: {
       keyword: params.keyword || undefined,
     },
   });
-  const raw = dto.items ?? dto.list ?? [];
-  return {
-    items: raw.map(toProduct),
-    total: dto.total ?? raw.length,
-    page: dto.page ?? 1,
-    pageSize: dto.pageSize ?? dto.size ?? raw.length,
-  };
+  return normalizePage(dto, toProduct);
 }
 
 /**
@@ -92,8 +87,7 @@ export async function fetchMyProducts(pageSize = 50): Promise<Product[]> {
   const dto = await get<ProductPageDTO>('/products/mine', {
     params: { page: 1, pageSize },
   });
-  const raw = dto.items ?? dto.list ?? [];
-  return raw.map(toProduct);
+  return normalizePage(dto, toProduct).items;
 }
 
 export interface CreateProductInput {

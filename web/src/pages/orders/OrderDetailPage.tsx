@@ -116,7 +116,7 @@ export default function OrderDetailPage() {
       {error && <p className="text-meta text-danger">{error}</p>}
 
       <p className="text-meta text-ink-tertiary">
-        「模拟支付」只在本地/演示环境开启（后端 <code>MOCK_PAY_ENABLED</code>）。
+        当前为演示支付通道，点击「模拟支付」即可体验完整流程，不会产生真实扣款。
       </p>
     </div>
   );

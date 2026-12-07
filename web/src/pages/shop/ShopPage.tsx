@@ -16,8 +16,11 @@ export default function ShopPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-h1 font-semibold text-ink">商城</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider pb-4">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-h1 font-semibold text-ink">会员购 · 商城</h1>
+          <span className="text-meta text-ink-tertiary">精选周边与创作者好物</span>
+        </div>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -29,7 +32,7 @@ export default function ShopPage() {
             value={keyword}
             onChange={(event) => setKeyword(event.target.value)}
             placeholder="搜索商品"
-            className="ui-input w-52"
+            className="ui-input w-56 rounded-full"
           />
           <button type="submit" className="ui-btn-primary">
             搜索
@@ -62,9 +65,9 @@ export default function ShopPage() {
               <Link
                 key={product.productId}
                 to={`/shop/${product.productId}`}
-                className="group block rounded-md border border-line bg-card p-2 transition-shadow hover:shadow-hover"
+                className="group block overflow-hidden rounded-[10px] border border-line bg-card transition-all hover:-translate-y-0.5 hover:shadow-hover"
               >
-                <div className="relative aspect-square overflow-hidden rounded-sm bg-subtle">
+                <div className="relative aspect-square overflow-hidden bg-subtle">
                   <DefaultCover
                     seed={product.productId || product.name}
                     kind="product"
@@ -84,16 +87,18 @@ export default function ShopPage() {
                     />
                   )}
                 </div>
-                <div className="mt-2.5 space-y-1 px-1 pb-1">
-                  <h3 className="line-clamp-2 text-body text-ink group-hover:text-brand">
+                <div className="space-y-1.5 p-3">
+                  <h3 className="line-clamp-2 min-h-[42px] text-[14px] font-medium leading-[21px] text-ink group-hover:text-brand">
                     {product.name}
                   </h3>
-                  <p className="text-h2 font-semibold tabular-nums text-brand">
-                    {formatPriceFrom(product.minPrice)}
-                  </p>
-                  <p className="text-meta text-ink-tertiary">
-                    {product.skuCount > 0 ? `${product.skuCount} 个规格` : '暂无规格'} · {product.statusName}
-                  </p>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <p className="text-[17px] font-bold tabular-nums text-brand">
+                      {formatPriceFrom(product.minPrice)}
+                    </p>
+                    <span className="text-[12px] text-ink-tertiary">
+                      {product.skuCount > 0 ? `${product.skuCount} 规格` : '单品'}
+                    </span>
+                  </div>
                 </div>
               </Link>
             ))}

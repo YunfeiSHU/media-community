@@ -71,7 +71,7 @@ export default function UserProfilePage() {
   }
 
   if (!profile) {
-    return <EmptyState title="用户不存在" hint="该用户可能已注销或 uid 有误" />;
+    return <EmptyState title="用户不存在" hint="该用户可能已注销或账号 ID 有误" />;
   }
 
   const tabs: Array<{ key: Tab; label: string }> = [

@@ -5,11 +5,11 @@
 .tmp-build/
 
 # 本地服务运行产物（日志、pid、cmd 包装）
-media-platform-backend/deploy/runtime/
+backend/deploy/runtime/
 
 # 本地环境变量（含口令，绝不提交）
-media-platform-backend/deploy/.env
-media-platform-backend/deploy/.env.production
+backend/deploy/.env
+backend/deploy/.env.production
 
 # 前端产物与依赖
 web/node_modules/

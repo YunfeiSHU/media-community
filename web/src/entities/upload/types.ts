@@ -36,6 +36,18 @@ export interface TranscodeInfo {
   message: string;
 }
 
+export interface PresignedPartURL {
+  partNumber: number;
+  url: string;
+}
+
+export interface PresignPartsResult {
+  videoId: number;
+  uploadId: string;
+  expiresInSec: number;
+  parts: PresignedPartURL[];
+}
+
 export interface UploadedImage {
   url: string;
   width: number;

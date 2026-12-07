@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\candidate.json",
+    "sha256": "f268acf23ffa105df38c37d4bfa3e3b8b3449f26b2a186d86a4b0fb26c0ee3f1",
+    "bytes": 7268
+  },
+  "artifact": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\system-arch.html",
+    "sha256": "8367a4bc8f4f6ec02a028d645ceeafe5f61d0b7b64860605deb09a960fcefbe0",
+    "bytes": 965530
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\system-arch.finalize.json",
+    "summaryReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\system-arch.finalize-summary.json",
+    "browserCheckReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\system-arch.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.4",
+    "availableVersion": "3.3.5",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.5",
+    "severity": "normal",
+    "summary": "Fixes the macOS Chrome disk leak in visual-check, speeds up Architecture routing ~28%, adds Thai locale, and ships Light-DOM Explainer and layout updates.",
+    "checkedAt": "2026-12-07T13:21:40.317Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.4 → 3.3.5. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.5. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:9bd02384334090925b39bd08475b08853969c123bd8d120e85eefcc11c903277"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 21514,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 4,
+      "routesOverSuggestedBends": 1
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "from": "clients",
+            "to": "srs-edge",
+            "label": "RTMP推流 / FLV拉流",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "from": "ws-edge",
+            "to": "go-ctrl",
+            "label": "写入透传 danmaku-core",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "point": [
+            351.075,
+            249
+          ]
+        },
+        {
+          "left": {
+            "from": "clients",
+            "to": "infra-store",
+            "label": "Presigned PUT 直传",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "from": "cdn-edge",
+            "to": "infra-store",
+            "label": "回源 S3 分片",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "point": [
+            646.5,
+            710
+          ],
+          "sharedNode": "infra-store"
+        },
+        {
+          "left": {
+            "from": "clients",
+            "to": "infra-store",
+            "label": "Presigned PUT 直传",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "from": "gateway",
+            "to": "go-ctrl",
+            "label": "控制面代理",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            671.5,
+            630
+          ]
+        },
+        {
+          "left": {
+            "from": "cdn-edge",
+            "to": "infra-store",
+            "label": "回源 S3 分片",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "right": {
+            "from": "gateway",
+            "to": "go-ctrl",
+            "label": "控制面代理",
+            "collectionIndex": 12,
+            "artifactIndex": 13
+          },
+          "point": [
+            646.5,
+            630
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "from": "clients",
+            "to": "infra-store",
+            "label": "Presigned PUT 直传",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "bends": 4,
+          "stretch": 1.238,
+          "directCorridorBlockers": [
+            {
+              "id": "cdn-edge",
+              "label": "边缘 CDN / Nginx",
+              "box": [
+                396.5,
+                358,
+                208,
+                72
+              ]
+            },
+            {
+              "id": "imgproxy",
+              "label": "imgproxy 图像边缘",
+              "box": [
+                420.34999999999997,
+                212,
+                176,
+                60
+              ]
+            },
+            {
+              "id": "go-ctrl",
+              "label": "Go 媒体控制面",
+              "box": [
+                372.5,
+                500,
+                256,
+                72
+              ]
+            }
+          ]
+        }
+      ],
+      "truncated": false
+    },
+    "hints": [
+      "clients → srs-edge crosses ws-edge → go-ctrl: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "clients → infra-store and cdn-edge → infra-store cross next to infra-store: move node clients or cdn-edge so the two reach infra-store from different sides (for example one level with it, one directly above or below it).",
+      "clients → infra-store crosses gateway → go-ctrl: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "cdn-edge → infra-store crosses gateway → go-ctrl: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

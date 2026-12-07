@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+#
+# danmaku-edge 镜像（无状态边缘 WebSocket 长连接网关）
+# 仅依赖 Redis 与中心 danmaku-core HTTP，不连接 MySQL 与 RabbitMQ。
+
+FROM golang:1.25-bookworm AS builder
+
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY} \
+    CGO_ENABLED=0 \
+    GOOS=linux \
+    GOFLAGS=-mod=mod
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN go build -trimpath -ldflags="-s -w" -o /out/danmaku-edge ./cmd/danmaku-edge
+
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata \
+    && adduser -D -u 10001 app
+
+ENV TZ=Asia/Shanghai
+WORKDIR /app
+
+COPY --from=builder /out/danmaku-edge /app/danmaku-edge
+COPY configs/danmaku.yaml /app/configs/config.yaml
+
+USER app
+EXPOSE 9003
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:9003/healthz || exit 1
+
+ENTRYPOINT ["/app/danmaku-edge", "-config", "/app/configs/config.yaml"]

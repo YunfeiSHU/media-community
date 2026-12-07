@@ -2,21 +2,19 @@ import { Link } from 'react-router-dom';
 import type { LiveRoom } from '@/entities/live/types';
 import { formatCount } from '@/shared/lib/datetime';
 import { LIVE_STATUS_TEXT, textOf } from '@/shared/lib/status';
-import { Icon } from '@/shared/ui/Icon';
 import { DefaultCover } from '@/shared/ui/DefaultCover';
+import { Icon } from '@/shared/ui/Icon';
 
 interface Props {
   room: LiveRoom;
   ownerName?: string;
 }
 
+/** B 站风格无框直播卡片：与 VideoCard 保持一致的 6px 封面与底部渐变条。 */
 export function LiveCard({ room, ownerName }: Props) {
   return (
-    <Link
-      to={`/streams/${room.roomId}`}
-      className="group block rounded-md border border-line bg-card p-2 transition-shadow hover:shadow-hover"
-    >
-      <div className="relative aspect-video w-full overflow-hidden rounded-sm bg-subtle">
+    <Link to={`/streams/${room.roomId}`} className="group block">
+      <div className="relative aspect-video w-full overflow-hidden rounded-[6px] bg-subtle">
         <DefaultCover
           seed={String(room.roomId || room.title)}
           kind="live"
@@ -36,27 +34,31 @@ export function LiveCard({ room, ownerName }: Props) {
         )}
 
         {room.status === 'LIVING' ? (
-          <span className="absolute left-2 top-2 flex items-center gap-1 rounded-xs bg-brand px-1.5 py-0.5 text-micro font-medium text-white">
-            <span className="h-1.5 w-1.5 rounded-full bg-white" />
+          <span className="absolute left-2 top-2 flex items-center gap-1 rounded-[4px] bg-brand px-1.5 py-0.5 text-[11px] font-medium text-white shadow-sm">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
             直播中
           </span>
         ) : (
-          <span className="absolute left-2 top-2 rounded-xs bg-black/60 px-1.5 py-0.5 text-micro text-white">
+          <span className="absolute left-2 top-2 rounded-[4px] bg-black/65 px-1.5 py-0.5 text-[11px] text-white">
             {textOf(LIVE_STATUS_TEXT, room.status)}
           </span>
         )}
 
-        <span className="absolute bottom-1.5 left-2 flex items-center gap-1 text-micro text-white/90">
-          <Icon name="eye" size={13} />
-          {formatCount(room.onlineCount)}
-        </span>
+        <div className="bili-cover-mask pointer-events-none absolute inset-x-0 bottom-0 flex h-[36px] items-end justify-between px-2.5 pb-1.5 text-[12px] text-white">
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Icon name="eye" size={13} />
+            {formatCount(room.onlineCount)} 人气
+          </span>
+          <span className="rounded-[4px] bg-black/50 px-1.5 py-0.5 text-[11px]">LIVE</span>
+        </div>
       </div>
 
-      <div className="mt-2.5 space-y-1 px-1 pb-1">
-        <h3 className="line-clamp-1 text-body font-medium text-ink group-hover:text-brand">
+      <div className="mt-2 space-y-1">
+        <h3 className="line-clamp-1 text-[15px] font-medium leading-[21px] text-ink transition-colors group-hover:text-brand">
           {room.title}
         </h3>
-        <p className="flex items-center gap-1.5 text-meta text-ink-tertiary">
+        <p className="flex items-center gap-1.5 text-[13px] leading-[18px] text-ink-tertiary">
+          <Icon name="up-badge" size={16} className="shrink-0" />
           <span className="truncate">{ownerName || `UID ${room.ownerId}`}</span>
           <span>·</span>
           <span className="shrink-0 tabular-nums">{formatCount(room.onlineCount)} 人在线</span>

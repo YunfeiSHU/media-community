@@ -59,7 +59,7 @@ export default function UploadPage() {
       return;
     }
     if (selected.size > MAX_SIZE) {
-      setFormError('文件超过 2GB，前端先拦掉，避免传完才被后端拒绝');
+      setFormError('视频文件不能超过 2GB，请压缩或裁剪后重试');
       return;
     }
     setFile(selected);
@@ -133,7 +133,7 @@ export default function UploadPage() {
                 {speedMb > 0 ? `${speedMb.toFixed(2)} MB/s` : '计算速度中…'}
               </p>
               <p className="text-xs text-ink-tertiary">
-                并发 3 片、失败自动重试 3 次；离开页面前请确认已传完。
+                支持分片断点续传，上传完成前请勿关闭或离开当前页面。
               </p>
             </div>
           )}
@@ -141,7 +141,7 @@ export default function UploadPage() {
           {state.step === 'transcoding' && (
             <div className="space-y-3">
               <div className="flex justify-between text-sm text-ink-secondary">
-                <span>转码中（mock 驱动只会生成占位产物）</span>
+                <span>视频转码中…</span>
                 <span>{state.transcode?.progress ?? 0}%</span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-page">
@@ -151,7 +151,7 @@ export default function UploadPage() {
                 />
               </div>
               <p className="text-xs text-ink-tertiary">
-                {state.transcode?.message || '正在切片与生成 HLS，页面每 2 秒刷新一次'}
+                {state.transcode?.message || '正在生成多清晰度播放流，进度将自动更新'}
               </p>
             </div>
           )}
@@ -168,7 +168,7 @@ export default function UploadPage() {
                   </div>
                 )}
                 <p className="text-xs text-ink-tertiary">
-                  发布后视频会出现在首页；没有封面时列表用标题首字占位。
+                  发布后视频将展示在首页推荐流；未上传封面时将使用系统默认封面。
                 </p>
               </div>
               <button
@@ -266,7 +266,7 @@ export default function UploadPage() {
             检测到未完成的上传：<span className="font-mono text-meta">{persisted.fileName}</span>
           </p>
           <p className="mt-1 text-meta text-ink-tertiary">
-            浏览器拿不到上次选择的文件，请重新选择<strong>同一个文件</strong>后继续，已传分片会自动跳过。
+            请重新选择<strong>同一个原视频文件</strong>以继续续传，已上传部分将自动跳过。
           </p>
           {resumeError && <p className="mt-2 text-meta text-danger">{resumeError}</p>}
           <div className="mt-3 flex items-center gap-3">

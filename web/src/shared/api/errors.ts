@@ -5,12 +5,25 @@ export interface Envelope<T> {
   data: T | null;
 }
 
-/** 分页结构（视频/直播/商品都按这个来，Java 侧由 adapter 归一）。 */
+/** 分页结构（视频/直播/商品都按这个来，兼容旧的 list/size 字段）。 */
 export interface Page<T> {
   items: T[];
   total: number;
   page: number;
   pageSize: number;
+}
+
+export type PageDTO<T> = Partial<Page<T>> & { list?: T[]; size?: number };
+
+/** 统一分页归一：兼容 `{items,pageSize}` 与历史 `{list,size}` 结构。 */
+export function normalizePage<DTO, T>(dto: PageDTO<DTO>, mapItem: (dto: DTO) => T): Page<T> {
+  const rawItems = dto.items ?? dto.list ?? [];
+  return {
+    items: rawItems.map(mapItem),
+    total: dto.total ?? rawItems.length,
+    page: dto.page ?? 1,
+    pageSize: dto.pageSize ?? dto.size ?? rawItems.length,
+  };
 }
 
 /** 业务错误。status 是 HTTP 状态，code 是后端业务码，两者可能语义不同（如 40001 复用）。 */

@@ -25,7 +25,7 @@ export default function SearchPage() {
         )}
       </div>
 
-      {!keyword && <EmptyState title="输入关键词开始搜索" hint="目前只支持按视频标题搜索" />}
+      {!keyword && <EmptyState title="输入关键词开始搜索" hint="输入视频标题或关键词进行搜索" />}
 
       {keyword && videosQuery.isPending && <CardGridSkeleton count={10} />}
 

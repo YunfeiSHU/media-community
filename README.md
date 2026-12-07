@@ -1,6 +1,6 @@
-# 音视频社区（media-platform）
+# GiliGili 音视频社区（media-platform）
 
-一个前后端分离的音视频社区：React 负责页面与播放器，Java 负责账号、交易与权限，Go 负责视频、直播与长连接。覆盖点播上传/转码/播放、直播与弹幕、点赞收藏关注、商城订单和后台管理。
+一个前后端分离的云边协同音视频社区平台：React（GiliGili）负责页面、动效与播放器，Java 负责账号、交易与权限，Go 负责点播转码、直播控制、边缘弹幕网关与长连接。覆盖点播分片直传/ABR 转码/播放、直播推流与实时弹幕、点赞收藏关注、商城订单、管理后台与端到端 QoS 观测。
 
 <img src="web/docs/screenshots/home-light.png" alt="首页" width="100%" />
 
@@ -10,9 +10,9 @@
 
 | 层 | 服务 | 职责 | 边界 |
 | --- | --- | --- | --- |
-| **Web** | React SPA | 路由与页面组合、TanStack Query 缓存、上传编排、HLS / FLV 播放、弹幕渲染、主题与响应式；统一处理 loading / empty / error 状态 | 不判断权限、不计算库存与订单金额，只按后端返回渲染 |
-| **Java** | gateway / auth / user / product / order | JWT 校验与身份注入、注册登录与会话、资料与关注、商品 / SKU / 库存、订单 / 支付、管理接口 | 不接大文件、不转码、不维持 WebSocket 长连接 |
-| **Go** | video / live / danmaku | 分片上传、FFmpeg 转码、HLS、点赞收藏；直播间、开播/结束、心跳与在线人数；弹幕 REST + WebSocket 广播 | 不处理登录、不扣库存、不下单 |
+| **Web** | React SPA（GiliGili） | 秋日森林动效顶栏与主题切换、路由与页面组合、TanStack Query 缓存、Presigned 直传编排、HLS / FLV 播放与 QoS 上报、弹幕渲染与微批消费 | 不判断权限、不计算库存与订单金额，只按后端返回渲染 |
+| **Java** | gateway / auth / user / product / order | JWT（RS256/JWKS）校验与身份注入、限流与防伪造代理校验、注册登录与会话撤销广播、资料与关注、商品 / SKU / 库存、订单 / 支付、管理接口 | 不接大文件、不转码、不维持 WebSocket 长连接 |
+| **Go** | video / transcode-worker / live / danmaku / danmaku-edge | Presigned 直传签发与独立 FFmpeg ABR/GOP 对齐转码、防盗链签名、点播点赞收藏；直播间与 GSLB 多区调度、开播/结束；边缘弹幕 WS Ticket、100ms 合帧广播与在线人数聚合 | 不处理登录、不扣库存、不下单 |
 
 **分工原则**
 
@@ -87,18 +87,22 @@ media-platform/
 │  │  └─ auth/ danmaku/ video-upload/
 │  ├─ src/widgets/                       可复用 UI 组合
 │  │  └─ site-header/ video-card/ live-card/ player/ danmaku-layer/ empty-state/
-│  └─ src/shared/                        api / ws / store / styles / ui / lib
+│  └─ src/shared/                        api / ws / store / styles / ui / lib (cdn, qos)
 │
-└─ media-platform-backend/
-   ├─ gateway-service/                   Spring Cloud Gateway：路由、JWT 校验、身份注入
-   ├─ auth-service/                      注册、登录、刷新、登出、验证码
+├─ docs/
+│  └─ acceptance/                        全流程业务验收视频（H.264 1280×720 @ 30fps）
+│
+└─ backend/
+   ├─ gateway-service/                   Spring Cloud Gateway：路由、JWT/JWKS 校验、限流、身份注入
+   ├─ auth-service/                      注册、登录、RS256 签发与 JWKS、刷新、登出撤销广播、验证码
    ├─ user-service/                      资料、公开 profiles、关注/粉丝、角色
    ├─ product-service/                   商品、SKU、库存
    ├─ order-service/                     订单、模拟支付
-   ├─ cmd/{video,live,danmaku}/         Go 单 module 入口：视频 / 直播 / 弹幕
-   ├─ internal/{video,live,danmaku}/     各服务业务代码；pkg/ 为跨服务共享包
+   ├─ cmd/{video,transcode-worker,live,danmaku,danmaku-edge}/  Go 单 module 各进程入口
+   ├─ internal/{video,live,danmaku}/     各服务业务代码
+   ├─ pkg/                               Go 跨服务共享包：auth / configx / discovery / errs / events / httpx / identity / logx / mediasign / metrics / middleware / response / store / trace
    ├─ platform-contract|api|web/         Java 共享模块：契约 / Dubbo 接口 / servlet 自动装配
-   ├─ deploy/                            Compose、Nginx、SQL、启停脚本
+   ├─ deploy/                            Compose、Nginx（Origin Shield & CDN 模板）、SRS、Observability、SQL、启停脚本
    └─ docs/                              契约、联调与问题记录
 ```
 
@@ -143,9 +147,9 @@ media-platform/
 
 - 首页推荐流、分类筛选、关键词搜索、12 条/页分页
 - 播放页：HLS 播放、点赞/收藏、UP 主卡、简介与标签、点播弹幕
-- 分片上传：5MiB 分片、并发上传、断点续传、失败退避重试、取消
-- FFmpeg 生成 360p / 720p / 1080p 多码率 HLS，前端轮询转码状态后发布
-- 视频管理：我的投稿、编辑标题/简介/分区/标签、下架、删除
+- 分片上传：5MiB 分片、优先 S3 Presigned PUT 直传对象存储（跨域受限时自动回退网关分片上传）、并发上传、断点续传、失败退避重试、取消
+- FFmpeg 一解多编 ABR 转码：独立 `transcode-worker`（或内嵌）生成 `360p / 720p / 1080p` GOP 对齐与版本化目录隔离 HLS，前端轮询转码状态后发布
+- 视频管理：我的投稿、数据概览、状态筛选、编辑标题/简介/分区/标签、下架、删除
 
 ### 4.4 互动
 
@@ -179,8 +183,8 @@ media-platform/
 | 后端 | `danmaku-service`（`cmd/danmaku`）：历史查询、发送、WebSocket 广播 |
 
 - 点播：按视频时间轴回放历史弹幕，发送时绑定当前播放进度
-- 直播：WebSocket 实时收发，进入房间下发 welcome 与最近弹幕
-- 弹幕样式、颜色、滚动轨道；REST 作为 WS 断线时的兜底
+- 直播：支持直连 `danmaku-edge` 无状态长连接网关，通过一次性 WS Ticket 建联、100ms 微批合帧（`danmaku_batch`）与在线人数 `ROOM_STATS` 聚合推送
+- 弹幕样式、颜色、滚动轨道、密度闸门限流；REST 作为 WS 断线时的兜底
 
 ### 4.7 商城与订单
 
@@ -219,13 +223,15 @@ media-platform/
        ├─ /media       → MinIO（HLS 分片、封面）
        └─ /live        → SRS（HLS / HTTP-FLV）
 
-gateway ─┬─ auth-service       (8002) 登录 / 刷新 / 登出 / 验证码
+gateway ─┬─ auth-service       (8002) 登录 / JWKS / 刷新 / 登出 / 验证码
          ├─ user-service       (8001) 资料 / profiles / 关注
          ├─ product-service    (8003) 商品 / SKU / 库存
          ├─ order-service      (8004) 订单 / 支付
-         ├─ cmd/video          (9001) 视频 / 上传 / 转码 / 互动
-         ├─ cmd/live           (9002) 直播间 / 开播 / 心跳
-         └─ cmd/danmaku        (9003) 弹幕 REST + WebSocket
+         ├─ cmd/video          (9001) 视频 / 上传签发 / 互动 / QoS
+         ├─ cmd/transcode-worker (9011) 独立 FFmpeg ABR 转码池
+         ├─ cmd/live           (9002) 直播间 / 开播 / GSLB 调度 / 心跳
+         ├─ cmd/danmaku        (9003) 弹幕 REST + 持久化核心
+         └─ cmd/danmaku-edge   (9004) 无状态边缘 WebSocket 网关
 ```
 
 **接口约定**
@@ -234,7 +240,7 @@ gateway ─┬─ auth-service       (8002) 登录 / 刷新 / 登出 / 验证码
 - 游客可读、登录后读自己的接口使用 `optional-auth`：有令牌则校验并注入，无令牌放行。
 - 默认同源部署（Nginx 反代 `/api`、`/media`、`/live`）；需要前后端不同源时，由网关 CORS 白名单 `GATEWAY_CORS_ALLOWED_ORIGINS` 放行。
 - 统一响应 `{ code, message, data }`；时间使用 RFC3339 `+08:00`；分页、空值、枚举约定见
-  [契约约定.md](media-platform-backend/docs/契约约定.md)。
+  [契约约定.md](backend/docs/契约约定.md)。
 
 ---
 
@@ -253,15 +259,15 @@ pnpm dev          # http://localhost:5173
 ### 后端
 
 ```powershell
-cd media-platform-backend/deploy
+cd backend/deploy
 .\dev-up.ps1      # 起基础设施 + 导表 + 建桶 + 启动 8 个服务
 .\dev-down.ps1    # 停止（-KeepInfra 只停服务）
 ```
 
 首次启动后按
-[deploy/db/README.md](media-platform-backend/deploy/db/README.md)
+[deploy/db/README.md](backend/deploy/db/README.md)
 导入商品/订单表，再执行
-[seed-media.sql](media-platform-backend/deploy/db/seed-media.sql)。
+[seed-media.sql](backend/deploy/db/seed-media.sql)。
 
 ### 前端容器（可选）
 
@@ -272,21 +278,38 @@ docker compose -f compose.yml -f compose.web.yml --profile web up -d --build
 
 ---
 
-## 7. 文档索引
+## 7. 核心功能业务流程验收视频
 
-| 文档 | 内容 |
-| --- | --- |
-| [契约约定.md](media-platform-backend/docs/契约约定.md) | 信封、时间、分页、空值、ID、枚举、鉴权、媒体地址 |
-| [web/README.md](web/README.md) | 前端目录分层与本地开发说明 |
-| [web/docs/UI设计规范.md](web/docs/UI设计规范.md) | 设计 token、组件规则与页面截图 |
-| [media-platform-backend/deploy/README.md](media-platform-backend/deploy/README.md) | Compose、端口、启停与部署 |
-| [本地联调.md](media-platform-backend/docs/本地联调.md) | 本机全栈启动与链路验证步骤 |
-| [开发问题记录.md](开发问题记录.md) | 代码 / 业务逻辑问题的根因与修复 |
-| [开发环境问题.md](开发环境问题.md) | 构建、脚本、编码等环境问题 |
+以下视频均在 **真实全栈环境**（MySQL / Redis / RabbitMQ / MinIO / Nacos / SRS + Java 5 服务 + Go 3 核心服务 + Vite 前端 `VITE_USE_MOCK=0`）下通过 Playwright 自动化操作并调用真实 FFmpeg 转码与 RTMP 推流录制生成，统一规格为 `1280×720`、`H.264`、`30fps`：
+
+| 验收视频 | 文件路径 | 时长 / 大小 | 覆盖完整业务闭环 |
+| :--- | :--- | :--- | :--- |
+| **全链路完整验收（合集）** | [acceptance-full-journey.mp4](docs/acceptance/acceptance-full-journey.mp4) | `102.53s` / `3.07 MiB` | 串联以下四大核心业务流程的一镜到底完整验收 |
+| **01 账号与首页发现** | [acceptance-01-auth-discovery.mp4](docs/acceptance/acceptance-01-auth-discovery.mp4) | `27.67s` / `787 KiB` | 手机号注册验证码回填与自动登录 → 登出切换管理员登录 → 首页 Banner/轮播切换/分类筛选/深浅主题切换 → 关键词搜索 → 个人资料编辑 → 公开主页查看与关注 UP 主 |
+| **02 点播投稿与播放互动** | [acceptance-02-vod-upload-play.mp4](docs/acceptance/acceptance-02-vod-upload-play.mp4) | `29.07s` / `1.13 MiB` | 填写标题简介分区标签 → 上传封面与测试视频 → 分片上传 → FFmpeg 多码率（360p/720p/1080p）真实转码 → 发布跳转播放页 → HLS 起播、点播弹幕发送、点赞收藏 → 刷新回放历史弹幕 → 个人空间「我的收藏/我的投稿」与创作中心视频管理编辑 |
+| **03 直播推流与实时弹幕** | [acceptance-03-live-danmaku.mp4](docs/acceptance/acceptance-03-live-danmaku.mp4) | `23.40s` / `771 KiB` | 直播列表 → 开播管理创建直播间 → 主播控制台「开始直播」获取服务器与串流密钥 → FFmpeg 真实 RTMP 推流至 SRS → 自动流转「直播中」并起播画面 → HLS / FLV 协议切换 → WebSocket 实时弹幕发送与聊天栏同步 →「结束直播」关播 |
+| **04 商城订单与管理后台** | [acceptance-04-shop-order-admin.mp4](docs/acceptance/acceptance-04-shop-order-admin.mp4) | `22.40s` / `434 KiB` | 商品管理创建商品（含默认规格）并上架 → 会员购商城搜索选品、增减数量下单 → 订单详情「模拟支付」与状态自动流转「已完成」→ 订单列表核验 → 管理后台（分类、敏感词重载、按用户编号查询、强制关播、视频下架面板） |
 
 ---
 
-## 8. 运行注意
+## 8. 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [已完成需求设计方案与实际成果.md](已完成需求设计方案与实际成果.md) | 架构演进设计（Phase 1–3）、全栈实测数据与验收汇总 |
+| [契约约定.md](backend/docs/契约约定.md) | 信封、时间、分页、空值、ID、枚举、鉴权、媒体地址 |
+| [web/README.md](web/README.md) | 前端目录分层与本地开发说明 |
+| [web/docs/UI设计规范.md](web/docs/UI设计规范.md) | 设计 token、组件规则与页面截图 |
+| [backend/deploy/README.md](backend/deploy/README.md) | Compose、端口、启停与部署 |
+| [本地联调.md](backend/docs/本地联调.md) | 本机全栈启动与链路验证步骤 |
+| [开发问题记录.md](开发问题记录.md) | 代码 / 业务逻辑问题的根因与修复 |
+| [开发环境问题.md](开发环境问题.md) | 构建、脚本、编码等环境问题 |
+| [边缘架构与媒体链路优化方案.md](边缘架构与媒体链路优化方案.md) | 边缘节点抽离评估、长连接网关/GOP/CDN 演进方案 |
+| [项目优化记录与后续规划.md](项目优化记录与后续规划.md) | 当前已落地去重优化记录与后续待优化清单 |
+
+---
+
+## 9. 运行注意
 
 1. 转码演示需 `VIDEO_TRANSCODER_DRIVER=real`；`mock` 只生成结构正确但没有分片的 m3u8。
 2. Windows 受限终端若 `pnpm build` 报 `spawn EPERM`，把 `TEMP` 指向工作区目录再执行。

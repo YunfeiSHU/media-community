@@ -1,4 +1,4 @@
-import type { Page } from '@/shared/api/errors';
+import type { PageDTO } from '@/shared/api/errors';
 
 export type VideoStatus = 'DRAFT' | 'TRANSCODING' | 'READY' | 'PUBLISHED' | 'OFFLINE' | 'FAILED';
 
@@ -49,7 +49,7 @@ export interface VideoListParams {
   favorite?: boolean;
 }
 
-export type VideoPageDTO = Page<VideoDTO> & { list?: VideoDTO[]; size?: number };
+export type VideoPageDTO = PageDTO<VideoDTO>;
 
 export interface PlayInfo {
   videoId: string;

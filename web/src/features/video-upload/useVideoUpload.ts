@@ -7,8 +7,10 @@ import {
   fetchTranscode,
   fetchUploadStatus,
   initUpload,
+  presignUploadParts,
   publishVideo,
   retryTranscode,
+  uploadChunkDirect,
   uploadPart,
   type CreateVideoInput,
 } from '@/entities/upload/api';
@@ -170,7 +172,23 @@ export function useVideoUpload() {
       };
       publishProgress();
 
+      // 先批量向服务端换取预签名直传地址；若对象存储暂未开通同源代理或 CORS 导致直传失败，自动降级为后端代理分片上传。
+      const presignedUrls = new Map<number, string>();
+      for (let i = 0; i < pending.length; i += 100) {
+        try {
+          const res = await presignUploadParts(videoId, pending.slice(i, i + 100));
+          for (const item of res.parts) {
+            presignedUrls.set(item.partNumber, item.url);
+          }
+        } catch (error) {
+          if ((error as ApiError)?.code === 40404) throw new UploadExpiredError();
+          presignedUrls.clear();
+          break;
+        }
+      }
+
       let cursor = 0;
+      let directDisabled = presignedUrls.size === 0;
 
       async function worker() {
         while (true) {
@@ -187,6 +205,16 @@ export function useVideoUpload() {
           let attempt = 0;
           while (true) {
             try {
+              const directUrl = !directDisabled ? presignedUrls.get(partNumber) : undefined;
+              if (directUrl) {
+                try {
+                  await uploadChunkDirect(directUrl, chunk);
+                  break;
+                } catch {
+                  // 浏览器直传遇 CORS / 签名域名不匹配时，立刻切换至兼容模式走网关上传该分片
+                  directDisabled = true;
+                }
+              }
               await uploadPart(videoId, partNumber, chunk);
               break;
             } catch (error) {

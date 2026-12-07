@@ -13,6 +13,7 @@ export default {
         card: 'var(--bg-card)',
         elevated: 'var(--bg-elevated)',
         subtle: 'var(--bg-subtle)',
+        hover: 'var(--bg-hover)',
         ink: {
           DEFAULT: 'var(--text-primary)',
           secondary: 'var(--text-secondary)',

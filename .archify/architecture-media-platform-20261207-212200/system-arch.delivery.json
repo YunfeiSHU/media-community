@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "8294db89-030f-4428-83bd-c379a629068a",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-media-platform-20261207-212200\\system-arch.html",
+  "specification": {
+    "sha256": "f268acf23ffa105df38c37d4bfa3e3b8b3449f26b2a186d86a4b0fb26c0ee3f1",
+    "bytes": 7268
+  },
+  "artifact": {
+    "sha256": "8367a4bc8f4f6ec02a028d645ceeafe5f61d0b7b64860605deb09a960fcefbe0",
+    "bytes": 965530
+  }
+}

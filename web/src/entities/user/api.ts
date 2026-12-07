@@ -108,24 +108,22 @@ export interface ProfilePage {
   total: number;
 }
 
-export async function fetchFollowers(
+async function fetchFollowList(
   uid: string,
+  kind: 'followers' | 'following',
   page = 1,
   pageSize = 20,
 ): Promise<ProfilePage> {
-  const dto = await get<ProfilePageDTO>(`/users/${uid}/followers`, {
+  const dto = await get<ProfilePageDTO>(`/users/${uid}/${kind}`, {
     params: { page, pageSize },
   });
   return { items: (dto.items ?? []).map(toProfile), total: dto.total ?? 0 };
 }
 
-export async function fetchFollowing(
-  uid: string,
-  page = 1,
-  pageSize = 20,
-): Promise<ProfilePage> {
-  const dto = await get<ProfilePageDTO>(`/users/${uid}/following`, {
-    params: { page, pageSize },
-  });
-  return { items: (dto.items ?? []).map(toProfile), total: dto.total ?? 0 };
+export function fetchFollowers(uid: string, page = 1, pageSize = 20): Promise<ProfilePage> {
+  return fetchFollowList(uid, 'followers', page, pageSize);
+}
+
+export function fetchFollowing(uid: string, page = 1, pageSize = 20): Promise<ProfilePage> {
+  return fetchFollowList(uid, 'following', page, pageSize);
 }

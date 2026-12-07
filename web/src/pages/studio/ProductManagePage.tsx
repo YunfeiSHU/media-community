@@ -247,12 +247,12 @@ export default function ProductManagePage() {
           disabled={creating}
           className="h-9 ui-btn-primary disabled:opacity-60"
         >
-          {creating ? '创建中…' : '创建商品（含默认 SKU）'}
+          {creating ? '创建中…' : '创建商品（含默认规格）'}
         </button>
       </section>
 
       {productsQuery.isPending && <CardGridSkeleton count={4} />}
-      {productsQuery.isError && <EmptyState title="商品加载失败" hint="请确认商品服务已启动" />}
+      {productsQuery.isError && <EmptyState title="商品加载失败" hint="请检查网络状态后重试" />}
       {productsQuery.isSuccess && products.length === 0 && (
         <EmptyState title="还没有商品" hint="在上方创建第一个商品" />
       )}
@@ -267,7 +267,7 @@ export default function ProductManagePage() {
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm text-ink">{product.name}</span>
                 <span className="text-meta text-ink-tertiary">
-                  ¥{yuan(product.minPrice)} · {product.skuCount} 个 SKU
+                  ¥{yuan(product.minPrice)} · {product.skuCount} 个规格
                 </span>
                 <div className="flex gap-2 text-meta">
                   <button
@@ -275,7 +275,7 @@ export default function ProductManagePage() {
                     onClick={() => void toggleDetail(product.productId)}
                     className="ui-btn-ghost h-8 px-3 text-meta text-ink-secondary hover:text-brand"
                   >
-                    {expanded === product.productId ? '收起' : '管理 SKU'}
+                    {expanded === product.productId ? '收起' : '管理规格'}
                   </button>
                   <button
                     type="button"
@@ -298,9 +298,9 @@ export default function ProductManagePage() {
 
               {expanded === product.productId && (
                 <div className="rounded-sm bg-subtle p-3">
-                  {detailLoading && <p className="text-meta text-ink-tertiary">SKU 加载中…</p>}
+                  {detailLoading && <p className="text-meta text-ink-tertiary">规格加载中…</p>}
                   {detail && detail.skus.length === 0 && (
-                    <p className="text-meta text-ink-tertiary">该商品还没有 SKU</p>
+                    <p className="text-meta text-ink-tertiary">该商品还没有配置规格</p>
                   )}
                   {detail && detail.skus.length > 0 && (
                     <ul className="space-y-2">

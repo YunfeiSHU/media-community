@@ -63,18 +63,34 @@
   }
 
   .ui-chip {
-    @apply inline-flex h-7 shrink-0 items-center rounded-full px-3 text-meta text-ink-secondary transition-colors hover:bg-subtle;
+    @apply inline-flex h-7 shrink-0 items-center justify-center rounded-[6px] border border-divider bg-[var(--bg-channel)] px-3 text-[13px] text-ink-secondary transition-colors hover:bg-[var(--bg-hover)] hover:text-ink;
   }
 
   .ui-chip-active {
-    @apply bg-brand text-white hover:bg-brand-hover;
+    @apply border-brand bg-brand text-white hover:bg-brand-hover hover:text-white;
   }
 
-  /* 仅首页顶部使用：两团很淡的粉/蓝光，暗色由 token 自动减弱 */
-  .home-glow {
-    background:
-      radial-gradient(900px 420px at 15% 0%, var(--home-glow-pink), transparent 60%),
-      radial-gradient(800px 420px at 85% 0%, var(--home-glow-blue), transparent 60%);
+  /* B 站封面底部统计遮罩 */
+  .bili-cover-mask {
+    background: linear-gradient(180deg, rgb(0 0 0 / 0%) 0%, rgb(0 0 0 / 78%) 100%);
+  }
+
+  /* B 站顶部 Banner 顶部暗色保护渐变，保证白色导航字清晰可读 */
+  .bili-header-scrim {
+    background: linear-gradient(180deg, rgb(0 0 0 / 52%) 0%, rgb(0 0 0 / 0%) 100%);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .writing-vertical {
+    writing-mode: vertical-rl;
+    letter-spacing: 0.12em;
   }
 }
 

@@ -28,7 +28,15 @@ export type IconName =
   | 'alert'
   | 'clock'
   | 'eye'
-  | 'message';
+  | 'message'
+  | 'tv'
+  | 'play-outline'
+  | 'danmaku-outline'
+  | 'up-badge'
+  | 'refresh'
+  | 'flame'
+  | 'pinwheel'
+  | 'chevron-left';
 
 const PATHS: Record<IconName, string> = {
   home: 'M3 10.5 12 3l9 7.5M5 9.5V21h5v-6h4v6h5V9.5',
@@ -51,6 +59,7 @@ const PATHS: Record<IconName, string> = {
   star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-3-5.5 3 1-6.2L3 9.6l6.2-.9L12 3Z',
   share: 'M14 4h6v6M20 4l-9 9M10 5H5v14h14v-5',
   'chevron-right': 'm9 5 7 7-7 7',
+  'chevron-left': 'm15 5-7 7 7 7',
   plus: 'M12 5v14M5 12h14',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',
   edit: 'M4 20h4L20 8l-4-4L4 16v4ZM14 6l4 4',
@@ -59,6 +68,13 @@ const PATHS: Record<IconName, string> = {
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3 2',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
   message: 'M4 5h16v11H8l-4 4V5Z',
+  tv: 'M8 3l4 4 4-4M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM9 12v3M15 12v3',
+  'play-outline': 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM10 9.5v5l4.5-2.5-4.5-2.5Z',
+  'danmaku-outline': 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 10h6M15 10h2M7 14h3M12 14h5',
+  'up-badge': 'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM6.5 9.5v3a1.8 1.8 0 0 0 3.6 0v-3M13.5 14.5v-5h2a1.5 1.5 0 0 1 0 3h-2',
+  refresh: 'M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4',
+  flame: 'M12 3c.5 3.5-2 5-2 8a4 4 0 0 0 8 0c0-2.5-1.5-4-2-5.5C14.5 7 13 5 12 3ZM8 14a4 4 0 0 0 8 0',
+  pinwheel: 'M12 12V4a4 4 0 0 1 4 4M12 12h8a4 4 0 0 1-4 4M12 12v8a4 4 0 0 1-4-4M12 12H4a4 4 0 0 1 4-4',
 };
 
 interface Props extends Omit<SVGProps<SVGSVGElement>, 'name'> {

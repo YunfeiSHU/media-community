@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "MediaPlatform 云边协同系统架构",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-media-platform-20261207-212200/system-arch.html",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "clients",
+      "type": "external",
+      "label": "浏览器 / OBS 主播端",
+      "sublabel": "React 18 + hls.js / flv.js",
+      "explanation": "观众通过 hls.js（点播）或 flv.js/hls.js（直播）拉流播放，并实时采集首帧时间 TTFF 与卡顿上报；主播使用 OBS 通过 RTMP 推流。"
+    },
+    {
+      "id": "cdn-edge",
+      "type": "cloud",
+      "label": "边缘 CDN / Nginx",
+      "sublabel": "static / vod / img / live-pull",
+      "tag": "mediasign 验签",
+      "explanation": "按域名拆分静态页、点播 HLS 切片、图片与直播拉流，配置 Origin Shield 盘缓存，并通过 auth_request 对接 verify-sign 防止越权盗链。"
+    },
+    {
+      "id": "imgproxy",
+      "type": "cloud",
+      "label": "imgproxy 图像边缘",
+      "sublabel": ":8081 动态裁剪 / WebP",
+      "explanation": "开启 IMAGE_EDGE_ENABLED 时由边缘按 Accept 头动态输出 WebP/AVIF 并裁剪缩略图，释放中央 Go 服务 CPU。"
+    },
+    {
+      "id": "ws-edge",
+      "type": "frontend",
+      "label": "danmaku-edge 弹幕边缘",
+      "sublabel": ":9004 无状态 WS 网关",
+      "tag": "100ms 合批",
+      "explanation": "脱离 Gateway 与 DB/MQ 的无状态长连接网关：通过 WS Ticket 建联、JWKS 本地验签、0->1 按需订阅 Redis 频道并按 100ms 窗口合并 danmaku_batch。"
+    },
+    {
+      "id": "srs-edge",
+      "type": "cloud",
+      "label": "SRS Edge / Origin",
+      "sublabel": "RTMP :1936 / FLV & HLS :8088",
+      "tag": "GOP 缓存",
+      "explanation": "承担直播音视频接入与分发：Edge 节点对同一流单路回源并本地扇出；启用 gop_cache 实现观众进房首屏秒开，生命周期通过 http_hooks 回调 live-service。"
+    },
+    {
+      "id": "gateway",
+      "type": "security",
+      "label": "Spring Cloud Gateway",
+      "sublabel": ":8000 统一入口与网关限流",
+      "tag": "RS256 + 令牌桶",
+      "explanation": "统一承接 /api/v1/** 控制面请求，使用 RedisTokenBucketLimiter（可信代理 IP 校验 + 分路由限流）与 JWKS 公钥本地校验 JWT，并注入 X-User-Id / X-User-Role。"
+    },
+    {
+      "id": "java-domain",
+      "type": "backend",
+      "label": "Java 业务事务域",
+      "sublabel": "Auth / User / Product / Order",
+      "tag": "Dubbo + Nacos",
+      "explanation": "Auth (:8002) 签发 RS256 JWT 并暴露 JWKS 公钥与 Redis jti 撤销广播；User (:8001)、Product (:8003)、Order (:8004) 通过 Dubbo RPC 完成关注、SKU 库存锁定与支付状态机。"
+    },
+    {
+      "id": "go-ctrl",
+      "type": "backend",
+      "label": "Go 媒体控制面",
+      "sublabel": "Video :9001 / Live :9002 / Danmaku :9003",
+      "tag": "GSLB + Prometheus",
+      "explanation": "video-service 管投稿状态与预签名直传；live-service 管开播状态机、SRS 回调及按 Region/CIDR 调度边缘节点的 GSLB；danmaku-core 管敏感词与异步落库。全量暴露 /metrics。"
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "transcode-worker 节点",
+      "sublabel": ":9011 独立 FFmpeg 转码池",
+      "tag": "ABR + GOP 对齐",
+      "explanation": "订阅 RabbitMQ video.uploaded 事件，下载原片并用 -filter_complex split 单解码并行输出 360p/720p/1080p，锁定关键帧间隔（-sc_threshold 0）写入版本化目录 video/hls/{id}/{taskId}/。"
+    },
+    {
+      "id": "infra-bus",
+      "type": "messagebus",
+      "label": "Redis / RabbitMQ / Nacos",
+      "sublabel": "Pub/Sub + 异步队列 + 服务发现",
+      "explanation": "Redis 负责弹幕房间按需 Pub/Sub、JWKS 黑名单广播、限流与在线聚合；RabbitMQ 负责转码任务、弹幕持久化与直播事件解耦；Nacos 负责 Java 与 Go 服务注册发现。"
+    },
+    {
+      "id": "infra-store",
+      "type": "database",
+      "label": "MySQL & MinIO (S3)",
+      "sublabel": ":3307 元数据与订单 / :9000 对象存储",
+      "explanation": "MySQL 存储账号、商品订单及 media_* 元数据；MinIO 存储原始视频、版本化 HLS (.m3u8/.ts) 与封面，支持 Presigned PUT 前端直传。"
+    }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "边缘接入与媒体分发层（数据面下沉）", "wraps": ["cdn-edge", "imgproxy", "ws-edge", "srs-edge"] },
+    { "kind": "security-group", "label": "中央业务控制与持久化层（控制面 + 算力）", "wraps": ["gateway", "java-domain", "go-ctrl", "worker", "infra-bus", "infra-store"] }
+  ],
+  "connections": [
+    { "from": "clients", "to": "cdn-edge", "label": "HLS/静态/封面 HTTPS", "variant": "emphasis" },
+    { "from": "clients", "to": "ws-edge", "label": "WSS + Ticket 直连", "variant": "emphasis" },
+    { "from": "clients", "to": "srs-edge", "label": "RTMP推流 / FLV拉流" },
+    { "from": "clients", "to": "gateway", "label": "/api/v1/** REST", "variant": "security" },
+    { "from": "clients", "to": "infra-store", "label": "Presigned PUT 直传", "variant": "dashed" },
+    { "from": "cdn-edge", "to": "imgproxy", "label": "/img/ 动态转码" },
+    { "from": "cdn-edge", "to": "go-ctrl", "label": "verify-sign 鉴权", "variant": "security" },
+    { "from": "cdn-edge", "to": "infra-store", "label": "回源 S3 分片", "variant": "dashed" },
+    { "from": "srs-edge", "to": "go-ctrl", "label": "http_hooks 回调" },
+    { "from": "ws-edge", "to": "infra-bus", "label": "Pub/Sub + 在线聚合" },
+    { "from": "ws-edge", "to": "go-ctrl", "label": "写入透传 danmaku-core", "variant": "dashed" },
+    { "from": "gateway", "to": "java-domain", "label": "lb:// 路由 + X-User-Id" },
+    { "from": "gateway", "to": "go-ctrl", "label": "控制面代理" },
+    { "from": "java-domain", "to": "infra-store", "label": "事务持久化" },
+    { "from": "go-ctrl", "to": "infra-bus", "label": "MQ 事件 & Redis" },
+    { "from": "go-ctrl", "to": "infra-store", "label": "视频/直播元数据" },
+    { "from": "infra-bus", "to": "worker", "label": "video.uploaded" },
+    { "from": "worker", "to": "infra-store", "label": "上传版本化 HLS", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "为什么控制面与数据面分离？",
+      "items": [
+        "控制面（登录、下单、创建稿件、开关播）请求包小但强一致，放中心 Gateway 与微服务校验。",
+        "数据面（视频分片上传、HLS/FLV 播放、10万级弹幕长连接）带宽和连接极大，下沉边缘节点避免打垮中心。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Java 与 Go 的边界划分",
+      "items": [
+        "Java 生态（Spring Cloud + Dubbo）负责账号 RS256 鉴权、用户关系、商品库存与支付事务。",
+        "Go 生态凭借高并发协程负责大文件预签名、FFmpeg 转码集群、SRS 直播控制面与 WebSocket 网关。"
+      ]
+    }
+  ]
+}

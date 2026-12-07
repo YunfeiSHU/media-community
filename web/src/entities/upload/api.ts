@@ -1,5 +1,5 @@
 import { get, request } from '@/shared/api/http';
-import type { TranscodeInfo, UploadSession, UploadedImage } from './types';
+import type { PresignPartsResult, TranscodeInfo, UploadSession, UploadedImage } from './types';
 
 export interface CreateVideoInput {
   title: string;
@@ -51,6 +51,27 @@ export function uploadPart(videoId: number, partNumber: number, chunk: Blob): Pr
     headers: { 'Content-Type': 'application/octet-stream' },
     timeout: 120_000,
   });
+}
+
+/** 批量向后端申请 S3/MinIO 分片直传预签名 URL。 */
+export function presignUploadParts(videoId: number, partNumbers: number[]): Promise<PresignPartsResult> {
+  return request<PresignPartsResult>({
+    method: 'POST',
+    url: `/videos/${videoId}/upload/presign`,
+    data: { partNumbers },
+  });
+}
+
+/** 直接使用浏览器 PUT 到对象存储预签名 URL，不携带 Authorization 等额外头以匹配 SigV4 签名。 */
+export async function uploadChunkDirect(presignedUrl: string, chunk: Blob, signal?: AbortSignal): Promise<void> {
+  const res = await fetch(presignedUrl, {
+    method: 'PUT',
+    body: chunk,
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`对象存储直传分片失败 (${res.status})`);
+  }
 }
 
 export function completeUpload(videoId: number): Promise<UploadSession> {

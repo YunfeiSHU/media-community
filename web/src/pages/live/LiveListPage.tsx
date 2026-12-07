@@ -30,7 +30,7 @@ export default function LiveListPage() {
       {roomsQuery.isError && (
         <EmptyState
           title="直播列表加载失败"
-          hint="直播服务可能没有启动"
+          hint="请检查网络状态或稍后重试"
           action={
             <button type="button" onClick={() => void roomsQuery.refetch()} className="ui-btn-primary">
               重试

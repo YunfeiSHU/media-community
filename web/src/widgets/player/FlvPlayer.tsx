@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { rewriteMediaUrl } from '@/shared/lib/cdn';
+import { attachPlayerQoS } from '@/shared/lib/qos';
 import { LiveControls } from './LiveControls';
 
 interface Props {
   src: string;
   poster?: string;
+  targetId?: string;
 }
 
 /**
@@ -11,19 +14,21 @@ interface Props {
  *
  * 只在用户主动切到「低延迟」时动态加载 flv.js，默认仍是 HLS（兼容性更好）。
  */
-export function FlvPlayer({ src, poster }: Props) {
+export function FlvPlayer({ src, poster, targetId }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const effectivePoster = poster ? rewriteMediaUrl(poster, 'img') : undefined;
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !src) return;
-    // 显式非空：TS 在嵌套函数里不会保留收窄
+    // 显式非空：TS 在嵌套函数里不会保留对 ref.current 的空值收窄
     const el: HTMLVideoElement = video;
 
     setError(null);
     let disposed = false;
     let player: { destroy: () => void } | null = null;
+    const qos = attachPlayerQoS(el, 'live', 'flv', targetId);
 
     async function attach() {
       // flv.js 是 UMD 包，动态 import 后取 default
@@ -52,6 +57,7 @@ export function FlvPlayer({ src, poster }: Props) {
 
     return () => {
       disposed = true;
+      qos.dispose();
       try {
         player?.destroy();
       } catch {
@@ -60,13 +66,13 @@ export function FlvPlayer({ src, poster }: Props) {
       el.removeAttribute('src');
       el.load();
     };
-  }, [src]);
+  }, [src, targetId]);
 
   return (
     <div className="relative aspect-video w-full overflow-hidden rounded-md bg-black">
       <video
         ref={videoRef}
-        poster={poster}
+        poster={effectivePoster}
         playsInline
         className="h-full w-full"
         onClick={() => {

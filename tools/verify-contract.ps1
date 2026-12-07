@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
-$backend = Join-Path $Root 'media-platform-backend'
+$backend = Join-Path $Root 'backend'
 if (-not (Test-Path $backend)) { Write-Host "backend not found: $backend" -ForegroundColor Red; exit 2 }
 
 $violations = New-Object System.Collections.Generic.List[string]

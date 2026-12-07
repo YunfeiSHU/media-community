@@ -1,0 +1,124 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "直播间状态流转 (RoomStatus & SRS 回调机制)",
+    "locale": "zh-CN",
+    "output": ".archify/lifecycle-live-20261207-212200/live-lifecycle.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["idle", "starting", "living", "ended"],
+  "states": [
+    {
+      "id": "idle",
+      "type": "start",
+      "label": "IDLE 未开播",
+      "sublabel": "房间已创建，未推流",
+      "tag": "CanStart=true",
+      "step": "01",
+      "explanation": "调用 POST /api/v1/live/rooms 创建直播间，生成唯一 streamKey。"
+    },
+    {
+      "id": "starting",
+      "type": "waiting",
+      "label": "STARTING",
+      "sublabel": "已发推流地址，等 OBS",
+      "tag": "60s 超时窗口",
+      "step": "02",
+      "explanation": "主播点击开始直播后只进入 STARTING，同时轮换 streamKey 与 currentSession，防止旧密钥盗推。"
+    },
+    {
+      "id": "living",
+      "type": "success",
+      "label": "LIVING 直播中",
+      "sublabel": "SRS 已接流，观众可看",
+      "tag": "on_publish 置入",
+      "step": "03",
+      "explanation": "只有 SRS 收到 OBS RTMP 推流并回调 /hooks/on-publish 且校验 session 成功，房间才真正变为 LIVING。"
+    },
+    {
+      "id": "ended",
+      "type": "neutral",
+      "label": "ENDED 已关播",
+      "sublabel": "主动关播或断流结束",
+      "tag": "CanStart=true",
+      "step": "04",
+      "explanation": "主播点击结束直播调用 SRS 踢流，或 OBS 停止推流触发 on_unpublish，更新结束时间与历史峰值。"
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "FAILED 超时",
+      "sublabel": "60s 未检测到推流",
+      "tag": "Sweeper 回收",
+      "explanation": "后台 RunTimeoutSweeper 每 30s 扫描超 60s 仍未推流的 STARTING 房间并标为 FAILED，释放状态防止僵死。"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "l1",
+      "from": "idle",
+      "to": "starting",
+      "label": "start"
+    },
+    {
+      "id": "l2",
+      "from": "starting",
+      "to": "living",
+      "label": "on_publish",
+      "variant": "emphasis"
+    },
+    {
+      "id": "l3",
+      "from": "living",
+      "to": "ended",
+      "label": "stop/断流"
+    },
+    {
+      "id": "l4",
+      "from": "starting",
+      "to": "failed",
+      "label": "60s 超时",
+      "variant": "security"
+    },
+    {
+      "id": "l5",
+      "from": "starting",
+      "to": "ended",
+      "label": "取消开播",
+      "variant": "dashed"
+    },
+    {
+      "id": "l6",
+      "from": "ended",
+      "to": "starting",
+      "label": "再次开播",
+      "variant": "dashed"
+    },
+    {
+      "id": "l7",
+      "from": "failed",
+      "to": "starting",
+      "label": "重新开播",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "为什么多一个 STARTING 过渡状态？",
+      "items": [
+        "start 接口仅签发新 streamKey + ?session=xxx 并不直接置为 LIVING，防止主播还没推流首页就显示开播导致黑屏。",
+        "由 SRS 真实收到音视频帧后触发 on_publish 回调校验 sessionId，才把房间置入 LIVING。"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "附：电商订单状态机 (OrderStatus)",
+      "items": [
+        "WAIT_PAY (待支付，Dubbo 锁定库存) --[支付回调]--> PAID (已支付) --[权益发放]--> COMPLETED (已完成)",
+        "WAIT_PAY --[用户取消或定时超时关单]--> CANCELLED (已取消，释放锁定库存)"
+      ]
+    }
+  ]
+}

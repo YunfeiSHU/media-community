@@ -14,6 +14,7 @@ import { DanmakuLayer } from '@/widgets/danmaku-layer/DanmakuLayer';
 import { EmptyState } from '@/widgets/empty-state/EmptyState';
 import { VideoPlayer } from '@/widgets/player/VideoPlayer';
 import { FlvPlayer } from '@/widgets/player/FlvPlayer';
+import { Avatar } from '@/shared/ui/Avatar';
 
 type Protocol = 'hls' | 'flv';
 
@@ -26,7 +27,6 @@ export default function LiveRoomPage() {
   const queryClient = useQueryClient();
   const roomQuery = useLiveRoom(id);
   const playQuery = useLivePlay(id);
-  const onlineQuery = useOnline(id);
   const room = roomQuery.data;
   const isLiving = room?.status === 'LIVING';
   const isOwner = authStatus === 'authed' && Boolean(user?.uid) && user?.uid === room?.ownerId;
@@ -35,6 +35,9 @@ export default function LiveRoomPage() {
   const owner = profilesQuery.data?.[0];
 
   const danmaku = useDanmaku({ roomId: id }, Boolean(isLiving));
+  // 边缘 WSS 活跃时由 danmaku-edge 聚合上报与推送 ROOM_STATS，仅在断连/未开播时回落 HTTP 轮询
+  const wsManaged = Boolean(isLiving && danmaku.status === 'open');
+  const onlineQuery = useOnline(id, !wsManaged);
 
   const [draft, setDraft] = useState('');
   const [cooldown, setCooldown] = useState(0);
@@ -55,9 +58,9 @@ export default function LiveRoomPage() {
     return () => window.clearInterval(timer);
   }, [room?.status, id, queryClient]);
 
-  // 观众心跳：登录用户靠网关注入身份，游客靠 sessionId；房间未开播就停止
+  // 观众心跳：边缘 WSS 建联期间由 danmaku-edge 聚合上报替代；仅在未建联时回落 HTTP 心跳兜底
   useEffect(() => {
-    if (!isLiving) return;
+    if (!isLiving || wsManaged) return;
     let stopped = false;
 
     async function tick() {
@@ -79,7 +82,7 @@ export default function LiveRoomPage() {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [id, isLiving, authStatus]);
+  }, [id, isLiving, wsManaged, authStatus]);
 
   // 发送限流：后端通过 retryAfterMs 告诉前端等多久
   useEffect(() => {
@@ -117,8 +120,8 @@ export default function LiveRoomPage() {
       setStream(result);
       setOwnerMessage(
         result.srsAvailable
-          ? '已生成推流地址，等待收到 SRS 回调后才会变成「直播中」'
-          : 'SRS 不可用：开播已记录，但实际推流会失败',
+          ? '已生成推流地址，推流画面接入后将自动切换为「直播中」'
+          : '推流服务暂不可用：已记录开播请求，但推流可能失败',
       );
       await queryClient.invalidateQueries({ queryKey: ['live-room', id] });
     } catch (error) {
@@ -133,7 +136,7 @@ export default function LiveRoomPage() {
     setOwnerMessage(null);
     try {
       const result = await stopLive(id);
-      setOwnerMessage(result.streamKicked ? '已关播并通知 SRS 断流' : '已关播（SRS 未连上，重连会因密钥失效被拒）');
+      setOwnerMessage(result.streamKicked ? '已结束直播并断开推流' : '已结束直播（推流密钥已失效）');
       setStream(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['live-room', id] }),
@@ -195,7 +198,7 @@ export default function LiveRoomPage() {
   const flvUrl = playQuery.data?.playUrls?.httpFlv ?? '';
   const effectiveProtocol: Protocol = protocol === 'flv' && flvUrl ? 'flv' : 'hls';
   const playError = playQuery.error instanceof ApiError ? playQuery.error : null;
-  const online = onlineQuery.data?.onlineCount ?? room.onlineCount;
+  const online = danmaku.onlineCount ?? onlineQuery.data?.onlineCount ?? room.onlineCount;
   const pushParts = stream ? splitPushUrl(stream.pushUrl) : null;
 
   return (
@@ -204,9 +207,9 @@ export default function LiveRoomPage() {
         <div className="space-y-3">
           <div className="relative overflow-hidden rounded-lg bg-black">
             {effectiveProtocol === 'flv' ? (
-              <FlvPlayer src={isLiving ? flvUrl : ''} poster={room.coverUrl || undefined} />
+              <FlvPlayer src={isLiving ? flvUrl : ''} poster={room.coverUrl || undefined} targetId={id} />
             ) : (
-              <VideoPlayer src={isLiving ? hlsUrl : ''} poster={room.coverUrl || undefined} live />
+              <VideoPlayer src={isLiving ? hlsUrl : ''} poster={room.coverUrl || undefined} targetId={id} live />
             )}
             {isLiving && <DanmakuLayer items={danmaku.items} />}
 
@@ -214,7 +217,7 @@ export default function LiveRoomPage() {
               <div className="absolute inset-0 grid place-items-center bg-black/70 text-sm text-white">
                 <div className="text-center">
                   <p className="text-base font-medium">{textOf(LIVE_STATUS_TEXT, room.status)}</p>
-                  <p className="mt-1 text-xs text-white/70">主播开播后这里会自动可以观看</p>
+                  <p className="mt-1 text-xs text-white/70">主播开播后将自动开始播放</p>
                 </div>
               </div>
             )}
@@ -226,36 +229,45 @@ export default function LiveRoomPage() {
             )}
           </div>
 
-          <div className="space-y-1">
-            <h1 className="text-h1 font-semibold text-ink">{room.title}</h1>
-            <div className="flex flex-wrap items-center gap-3 text-meta text-ink-tertiary">
-              <span
-                className={`rounded-xs px-1.5 py-0.5 ${
-                  isLiving ? 'bg-brand text-white' : 'bg-subtle text-ink-secondary'
-                }`}
-              >
-                {textOf(LIVE_STATUS_TEXT, room.status)}
-              </span>
-              <span className="tabular-nums">{formatCount(online)} 人在线</span>
-              <span className="tabular-nums">
-                累计 {formatCount(onlineQuery.data?.viewerTotal ?? room.viewerTotal)} 看过
-              </span>
-              <span>
-                主播{' '}
-                <Link to={`/user/${room.ownerId}`} className="text-ink-secondary hover:text-brand">
-                  {owner?.nickname ?? `UID ${room.ownerId}`}
-                </Link>
-              </span>
+          <div className="ui-card flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar
+                src={owner?.avatar}
+                alt={owner?.nickname ?? '主播'}
+                className="h-11 w-11 shrink-0"
+              />
+              <div className="min-w-0 space-y-1">
+                <h1 className="truncate text-h1 font-semibold text-ink">{room.title}</h1>
+                <div className="flex flex-wrap items-center gap-2.5 text-meta text-ink-tertiary">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-xs font-medium ${
+                      isLiving ? 'bg-brand text-white' : 'bg-subtle text-ink-secondary'
+                    }`}
+                  >
+                    {isLiving && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                    {textOf(LIVE_STATUS_TEXT, room.status)}
+                  </span>
+                  <Link to={`/user/${room.ownerId}`} className="font-medium text-ink-secondary hover:text-brand">
+                    {owner?.nickname ?? `UID ${room.ownerId}`}
+                  </Link>
+                  <span>·</span>
+                  <span className="tabular-nums">{formatCount(online)} 人在线</span>
+                  <span>·</span>
+                  <span className="tabular-nums">
+                    累计 {formatCount(onlineQuery.data?.viewerTotal ?? room.viewerTotal)} 看过
+                  </span>
+                </div>
+                {room.notice && <p className="text-meta text-ink-secondary">{room.notice}</p>}
+              </div>
             </div>
-            {room.notice && <p className="text-meta text-ink-secondary">{room.notice}</p>}
 
             {isLiving && flvUrl && (
-              <div className="flex items-center gap-2 pt-1 text-meta text-ink-tertiary">
+              <div className="flex items-center gap-1.5 text-meta text-ink-tertiary">
                 <span>画质</span>
                 <button
                   type="button"
                   onClick={() => setProtocol('hls')}
-                  className={`rounded-full px-2.5 py-1 transition-colors ${
+                  className={`rounded-[6px] px-2.5 py-1 transition-colors ${
                     effectiveProtocol === 'hls'
                       ? 'bg-brand text-white'
                       : 'bg-subtle text-ink-secondary hover:text-ink'
@@ -266,7 +278,7 @@ export default function LiveRoomPage() {
                 <button
                   type="button"
                   onClick={() => setProtocol('flv')}
-                  className={`rounded-full px-2.5 py-1 transition-colors ${
+                  className={`rounded-[6px] px-2.5 py-1 transition-colors ${
                     effectiveProtocol === 'flv'
                       ? 'bg-brand text-white'
                       : 'bg-subtle text-ink-secondary hover:text-ink'
@@ -309,8 +321,8 @@ export default function LiveRoomPage() {
 
               {room.status === 'FAILED' && (
                 <p className="rounded-sm bg-subtle p-2 text-meta text-ink-secondary">
-                  上次开播在 60s 内没有收到 SRS 的推流回调，已自动标记为失败。
-                  重新点「开始直播」拿新的服务器/串流密钥，并确认 OBS 两栏是分开填的。
+                  上次开播 60 秒内未检测到推流画面，已自动结束。
+                  请重新点击「开始直播」获取新的服务器与串流密钥，并确认两者已分别填写。
                 </p>
               )}
 
@@ -360,15 +372,14 @@ export default function LiveRoomPage() {
                       </details>
 
                       <p className="text-meta text-ink-tertiary">
-                        注意：不要把串流密钥粘到「服务器」栏，服务器只填到 <code>/live</code>；
-                        否则 SRS 会把 app 识别成 <code>live/&lt;streamKey&gt;</code>，
-                        on_publish 校验失败（app 不匹配），表现为 OBS 推流被拒。
-                        收到 SRS <code>on_publish</code> 后状态才会变「直播中」。
+                        注意：不要把串流密钥粘到「服务器」栏，服务器地址请仅保留到 <code>/live</code>；
+                        否则推流服务无法识别路径，导致推流鉴权失败。
+                        成功推流后房间状态将自动切换为「直播中」。
                       </p>
                     </>
                   ) : (
                     <p className="text-xs text-ink-tertiary">
-                      推流地址已生成但页面刷新丢失——每次开播都会换密钥，重新点「开始直播」可再次获取（幂等，不换密钥）。
+                      推流地址仅在当前页面会话展示，刷新后请重新点击「开始直播」获取当前推流信息。
                     </p>
                   )}
                 </div>
@@ -435,9 +446,14 @@ export default function LiveRoomPage() {
         </aside>
       </div>
 
-      <p className="text-meta text-ink-tertiary">
-        弹幕连接关闭码：1000 正常 / 4001 同账号连接过多 / 1003 协议异常。在线人数每 8 秒轮询一次。
-      </p>
+      <details className="text-meta text-ink-tertiary">
+        <summary className="inline-flex cursor-pointer items-center gap-1.5 rounded-[6px] bg-subtle px-2.5 py-1 text-xs">
+          连接状态：{wsManaged ? '实时弹幕已连接' : '普通模式'}（查看连接说明）
+        </summary>
+        <p className="mt-1.5 pl-1">
+          若同一账号在多个标签页同时观看，旧页面的弹幕连接会自动断开；连接异常时将自动切换为定时刷新在线人数。
+        </p>
+      </details>
     </div>
   );
 }
