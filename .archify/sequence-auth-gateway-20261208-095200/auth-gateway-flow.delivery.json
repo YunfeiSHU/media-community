@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "30c351c2-2512-4f0b-8689-41aa64272d2d",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\auth-gateway-flow.html",
+  "specification": {
+    "sha256": "6327fa0de7791407befe8981983420f0d458df6df885d3a59c2d7ed8d188a85d",
+    "bytes": 3867
+  },
+  "artifact": {
+    "sha256": "e1821ec2b7a5438833384b32493ef240f65359fc17b2c61f7ef8bfff09680808",
+    "bytes": 937526
+  }
+}

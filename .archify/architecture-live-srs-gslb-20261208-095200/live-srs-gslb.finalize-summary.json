@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\candidate.json",
+    "sha256": "4ad61d229ea65e47d12bda373710f0226b2a8f774270830bbb0731ff70c86676",
+    "bytes": 4436
+  },
+  "artifact": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\live-srs-gslb.html",
+    "sha256": "29c8fe8798ee86cc1c22e8975c91efab30102219e82d2ba582c49f8a2697538d",
+    "bytes": 946063
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\live-srs-gslb.finalize.json",
+    "summaryReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\live-srs-gslb.finalize-summary.json",
+    "browserCheckReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\live-srs-gslb.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-08T01:50:37.766Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 19794,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 3
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "from": "srs-edge-east",
+            "to": "srs-origin",
+            "label": "单路回源拉流",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "from": "cdn-live",
+            "to": "live-svc",
+            "label": "verify-sign 鉴权",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "point": [
+            227.5,
+            371
+          ]
+        },
+        {
+          "left": {
+            "from": "srs-edge-east",
+            "to": "srs-origin",
+            "label": "单路回源拉流",
+            "collectionIndex": 2,
+            "artifactIndex": 3
+          },
+          "right": {
+            "from": "cdn-live",
+            "to": "srs-edge-south",
+            "label": "跨区代理",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "point": [
+            319.5,
+            371
+          ]
+        },
+        {
+          "left": {
+            "from": "srs-edge-south",
+            "to": "srs-origin",
+            "label": "单路回源拉流",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "right": {
+            "from": "cdn-live",
+            "to": "live-svc",
+            "label": "verify-sign 鉴权",
+            "collectionIndex": 5,
+            "artifactIndex": 6
+          },
+          "point": [
+            245.5,
+            552
+          ]
+        }
+      ],
+      "detours": [],
+      "truncated": false
+    },
+    "hints": [
+      "srs-edge-east → srs-origin crosses cdn-live → live-svc: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "srs-edge-east → srs-origin crosses cdn-live → srs-edge-south: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor.",
+      "srs-edge-south → srs-origin crosses cdn-live → live-svc: move the node of whichever is a branch, return, or second entrance to the other side of the main path, so that relationship runs through an empty corridor."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

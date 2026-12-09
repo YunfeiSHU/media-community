@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "82e3942e-8d5d-4a9b-8531-2d2c0e48ed0b",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-live-srs-gslb-20261208-095200\\live-srs-gslb.html",
+  "specification": {
+    "sha256": "4ad61d229ea65e47d12bda373710f0226b2a8f774270830bbb0731ff70c86676",
+    "bytes": 4436
+  },
+  "artifact": {
+    "sha256": "29c8fe8798ee86cc1c22e8975c91efab30102219e82d2ba582c49f8a2697538d",
+    "bytes": 946063
+  }
+}

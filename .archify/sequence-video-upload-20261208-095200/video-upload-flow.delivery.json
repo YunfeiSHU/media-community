@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "fa2c082c-4fca-4f27-8120-85a1294392ca",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-video-upload-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-video-upload-20261208-095200\\video-upload-flow.html",
+  "specification": {
+    "sha256": "f5d9a01b9f7af0886f85521d44abbca1e67cd62b404052a73487ba1979413a88",
+    "bytes": 3506
+  },
+  "artifact": {
+    "sha256": "3660ff8bc1e61d814939c464c4c27c27a60abf6b4e82a7501467b84b5fc1c7c8",
+    "bytes": 935525
+  }
+}

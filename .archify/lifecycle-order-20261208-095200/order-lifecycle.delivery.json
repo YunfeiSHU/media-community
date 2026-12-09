@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "cbb18e94-de79-488a-baaa-183afdd79ae9",
+  "status": "current",
+  "command": "deliver",
+  "type": "lifecycle",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\lifecycle-order-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\lifecycle-order-20261208-095200\\order-lifecycle.html",
+  "specification": {
+    "sha256": "47d83a35a57ea5bf08f2e91c351328a0ebd60fdf73cb3cb854fc86520e0ca991",
+    "bytes": 2849
+  },
+  "artifact": {
+    "sha256": "279573606af98233a02ae63947483c9d6a44098d6e83600d17a7cb96d4e5bb10",
+    "bytes": 929401
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "模块六：电商订单与库存状态流转 (OrderStatus)",
+    "locale": "zh-CN",
+    "output": ".archify/lifecycle-order-20261208-095200/order-lifecycle.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["wait_pay", "paid", "completed"],
+  "states": [
+    {
+      "id": "wait_pay",
+      "type": "start",
+      "label": "WAIT_PAY (0)",
+      "sublabel": "待支付：Dubbo已锁库存",
+      "tag": "设定 expire_at",
+      "step": "01",
+      "explanation": "POST /orders 通过 Dubbo RPC 查服务端价格写入 order_item 快照并预占可用库存，生成初始待支付订单。"
+    },
+    {
+      "id": "paid",
+      "type": "active",
+      "label": "PAID (1)",
+      "sublabel": "已支付：等待履约发货",
+      "tag": "条件更新防并发",
+      "step": "02",
+      "explanation": "收到支付回调或模拟支付后，执行 WHERE status=0 的原子更新并记录 PaymentRecord 流水。"
+    },
+    {
+      "id": "completed",
+      "type": "success",
+      "label": "COMPLETED (2)",
+      "sublabel": "已完成：确认扣减库存",
+      "tag": "终态",
+      "step": "03",
+      "explanation": "权益发放或履约确认完成，订单进入终态。"
+    },
+    {
+      "id": "cancelled",
+      "type": "failure",
+      "label": "CANCELLED (3)",
+      "sublabel": "已取消：释放锁定库存",
+      "tag": "afterCommit 释放",
+      "explanation": "用户主动取消或定时任务扫描过期未支付订单，条件更新成功后在事务提交后通过 Dubbo 释放锁定库存。"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "o1",
+      "from": "wait_pay",
+      "to": "paid",
+      "label": "支付成功",
+      "variant": "emphasis"
+    },
+    {
+      "id": "o2",
+      "from": "paid",
+      "to": "completed",
+      "label": "权益确认",
+      "variant": "emphasis"
+    },
+    {
+      "id": "o3",
+      "from": "wait_pay",
+      "to": "cancelled",
+      "label": "取消/超时",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "订单核心一致性设计",
+      "items": [
+        "价格只信服务端：createOrder 通过 Dubbo 实时拉取 SkuDTO 售价写入快照，忽略前端传价。",
+        "条件状态更新：所有变更执行 WHERE status = 原状态，受影响行数为 0 即拒，防止支付回调与超时取消并发冲突。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "远程库存释放的事务边界",
+      "items": [
+        "预占失败会在当前流程显式补偿释放已锁部分，防止库存泄漏。",
+        "取消关单时通过 TransactionSynchronization#afterCommit 在本地 DB 事务提交后再发 Dubbo 释放库存，避免 DB 回滚导致库存错放。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "模块四：SRS 边源协同集群与 GSLB 区域边缘调度",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-live-srs-gslb-20261208-095200/live-srs-gslb.html",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "obs",
+      "type": "external",
+      "label": "主播推流端 (OBS)",
+      "sublabel": "RTMP + ?session=xxx",
+      "explanation": "主播拿到 /start 签发的临时 streamKey 与 sessionId 后，就近推流至 SRS。"
+    },
+    {
+      "id": "srs-origin",
+      "type": "cloud",
+      "label": "SRS Origin 源站集群",
+      "sublabel": ":1936 汇聚推流 + gop_cache",
+      "tag": "http_hooks 回源",
+      "explanation": "开启 origin_cluster 与 min_latency，接收推流并通过 on_publish / on_unpublish 驱动 live-service 状态机。"
+    },
+    {
+      "id": "live-svc",
+      "type": "backend",
+      "label": "live-service (:9002)",
+      "sublabel": "RoomStatus + EdgeScheduler",
+      "tag": "GSLB + verify-sign",
+      "explanation": "控制面负责房间状态机、GSLB 选路（Region -> CIDR -> Weight）以及媒体前缀签名 verify-sign。"
+    },
+    {
+      "id": "srs-edge-east",
+      "type": "cloud",
+      "label": "SRS Edge 华东节点",
+      "sublabel": "edge-cn-east-1 (:8088)",
+      "tag": "单路回源扇出",
+      "explanation": "cluster mode remote 只向 Origin 拉 1 路流，本地内存扇出给华东观众并缓存最新 GOP。"
+    },
+    {
+      "id": "srs-edge-south",
+      "type": "cloud",
+      "label": "SRS Edge 华南节点",
+      "sublabel": "edge-cn-south-1",
+      "tag": "单路回源扇出",
+      "explanation": "cluster mode remote 承接华南用户就近拉流，减少跨网跨区带宽回源。"
+    },
+    {
+      "id": "cdn-live",
+      "type": "security",
+      "label": "边缘 Nginx 缓存与防盗链",
+      "sublabel": "m3u8 1s / ts 30s / flv 透传",
+      "explanation": "auth_request 校验 live/verify-sign，阻止跨流或过期 URL 盗链。"
+    },
+    {
+      "id": "viewers",
+      "type": "frontend",
+      "label": "跨地区观众浏览器",
+      "sublabel": "flv.js (2s) / hls.js (6s)",
+      "explanation": "先调用 /play?region=... 获取 GSLB 分配的边缘域名与签名，再直连边缘拉流并上报 QoS TTFF。"
+    }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "直播边缘分发 POP 群", "wraps": ["srs-edge-east", "srs-edge-south", "cdn-live"] },
+    { "kind": "security-group", "label": "中心直播源站与控制面", "wraps": ["srs-origin", "live-svc"] }
+  ],
+  "connections": [
+    { "from": "obs", "to": "srs-origin", "label": "RTMP 推流", "variant": "emphasis" },
+    { "from": "srs-origin", "to": "live-svc", "label": "on_publish 状态同步", "variant": "security" },
+    { "from": "srs-edge-east", "to": "srs-origin", "label": "单路回源拉流", "variant": "dashed" },
+    { "from": "srs-edge-south", "to": "srs-origin", "label": "单路回源拉流", "variant": "dashed" },
+    { "from": "viewers", "to": "live-svc", "label": "GET /play 选路", "variant": "default" },
+    { "from": "cdn-live", "to": "live-svc", "label": "verify-sign 鉴权", "variant": "security" },
+    { "from": "cdn-live", "to": "srs-edge-east", "label": "就近代理", "variant": "default" },
+    { "from": "cdn-live", "to": "srs-edge-south", "label": "跨区代理", "variant": "dashed" },
+    { "from": "viewers", "to": "cdn-live", "label": "HTTP-FLV / HLS 拉流", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "EdgeScheduler 三级调度优先级",
+      "items": [
+        "1. 显式区域提示（query ?region / X-Geo-Region / CF-IPCountry）优先命中同区边缘节点。",
+        "2. 否则解析客户端真实 IP 匹配各边缘节点的 CIDR 网段。",
+        "3. 兜底在健康节点（healthy=true）间按 weight 加权轮询，并输出 media_live_gslb_selections_total 指标。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "为什么直播流也要用 Nginx 微缓存？",
+      "items": [
+        "直播 m3u8 每 2 秒变一次，设置 1s 微缓存 + proxy_cache_lock 可把万人并发刷新合并成每秒 1 次回源。",
+        "HTTP-FLV 是持续长流，必须 proxy_buffering off 防止 Nginx 攒包拖高实时延迟。"
+      ]
+    }
+  ]
+}

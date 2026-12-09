@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "74a1205c-224f-4314-8376-efab4dd20971",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-danmaku-edge-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-danmaku-edge-20261208-095200\\danmaku-edge-flow.html",
+  "specification": {
+    "sha256": "45062c6273a1721bab4476468ff608b4a8eb761abdd2825c3ce282db68ca5c9e",
+    "bytes": 3892
+  },
+  "artifact": {
+    "sha256": "2911b73c699cd9a8f818dea6f47139e56470fbf73c8dbfe3a3ed2de1c8c87ed4",
+    "bytes": 937152
+  }
+}

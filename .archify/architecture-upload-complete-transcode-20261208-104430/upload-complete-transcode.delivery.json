@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "96b4b162-b619-4464-bd4b-a039cac36d56",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-upload-complete-transcode-20261208-104430\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\architecture-upload-complete-transcode-20261208-104430\\upload-complete-transcode.html",
+  "specification": {
+    "sha256": "182fc2f3e1f20115aa8eafdda4736cc42dba4399eb6b878be64c249d5c807d56",
+    "bytes": 11648
+  },
+  "artifact": {
+    "sha256": "2e96f566f128780022c9cc1d5357ba8238d962b760b13dd5e7bdb0bccb01ff38",
+    "bytes": 971050
+  }
+}

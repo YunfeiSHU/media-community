@@ -1,0 +1,54 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "模块二(B)：独立 transcode-worker FFmpeg 单解多编 ABR 与 GOP 对齐流水线",
+    "locale": "zh-CN",
+    "output": ".archify/workflow-transcode-abr-20261208-095200/transcode-abr-pipeline.html",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "mq", "label": "事件总线与容错", "variant": "exception" },
+    { "id": "worker", "label": "transcode-worker (:9011)" },
+    { "id": "ffmpeg", "label": "FFmpeg 单解码 ABR 引擎" },
+    { "id": "store", "label": "MinIO & MySQL 落盘" }
+  ],
+  "mainPath": ["sub", "dl", "probe", "split", "encode", "upload", "done"],
+  "nodes": [
+    { "id": "sub", "lane": "mq", "col": 0, "type": "messagebus", "label": "消费 video.uploaded", "sublabel": "幂等+最多3次重试" },
+    { "id": "dl", "lane": "worker", "col": 0, "type": "backend", "label": "下载原片", "sublabel": "video/original/{id}" },
+    { "id": "probe", "lane": "ffmpeg", "col": 1, "type": "backend", "label": "探测帧率与音轨", "sublabel": "probeSourceInfo" },
+    { "id": "split", "lane": "ffmpeg", "col": 2, "type": "backend", "label": "filter_complex split", "sublabel": "1次解码拆3路画面" },
+    { "id": "encode", "lane": "ffmpeg", "col": 3, "type": "backend", "label": "3档并行与GOP对齐", "sublabel": "360p / 720p / 1080p" },
+    { "id": "upload", "lane": "store", "col": 4, "type": "database", "label": "版本化上传 HLS", "sublabel": "video/hls/{id}/{taskId}/" },
+    { "id": "done", "lane": "store", "col": 5, "type": "database", "label": "更新 READY + 指标", "sublabel": "media_transcode_*" },
+    { "id": "dlq", "lane": "mq", "col": 3, "type": "security", "label": "死信队列 & FAILED", "sublabel": "重试耗尽保护" }
+  ],
+  "edges": [
+    { "id": "e1", "from": "sub", "to": "dl", "label": "拉取原片", "variant": "default" },
+    { "id": "e2", "from": "dl", "to": "probe", "label": "本地临时盘", "variant": "default" },
+    { "id": "e3", "from": "probe", "to": "split", "label": "算GOP帧数", "variant": "emphasis" },
+    { "id": "e4", "from": "split", "to": "encode", "label": "2s I帧+4s切片", "variant": "emphasis" },
+    { "id": "e5", "from": "encode", "to": "upload", "label": "master+.ts", "variant": "emphasis" },
+    { "id": "e6", "from": "upload", "to": "done", "label": "回写播放地址", "variant": "default" },
+    { "id": "e7", "from": "encode", "to": "dlq", "label": "失败超3次", "variant": "security", "role": "error" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "为什么改用单解码 + 锁定 GOP？",
+      "items": [
+        "传统写法对 360p/720p/1080p 循环解码 3 次；filter_complex split 只解码 1 次，省掉 2 次解码 CPU。",
+        "设置 -sc_threshold 0 -force_key_frames expr:gte(t,n_forced*2) -hls_flags independent_segments，确保各档位切片在同一秒对齐起止，ABR 切换不花屏。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "为什么路径里带 {taskId} 版本号？",
+      "items": [
+        "CDN 对点播切片通常配 1 年强缓存（immutable）；若重试转码仍写同一路径，观众端会命中旧切片导致报错或花屏。",
+        "每次转码生成新 taskId（如 video/hls/9017/6/），天然隔离新旧产物，淘汰旧缓存零成本。"
+      ]
+    }
+  ]
+}

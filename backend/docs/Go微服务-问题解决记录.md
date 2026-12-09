@@ -480,13 +480,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/db/verify-schema.ps1
 
 | # | 类别 | 问题 | 位置 |
 | --- | --- | --- | --- |
-| 1 | MQ | 队列名跨服务撞车 → 启动失败 | `internal/infra/events/bus.go` |
-| 2 | MQ | 订阅绑到自己的交换机 → 静默收不到 | `internal/infra/events/event.go` `rabbit.go` |
+| 1 | MQ | 队列名跨服务撞车 → 启动失败 | 历史路径 `internal/infra/events/bus.go`（现已收敛至 `pkg/events/bus.go`） |
+| 2 | MQ | 订阅绑到自己的交换机 → 静默收不到 | 历史路径 `internal/infra/events/event.go` `rabbit.go`（现 `pkg/events/`） |
 | 3 | MQ | 载荷 `roomId` 类型不一致 → 进 DLQ | `internal/<svc>/dto/dto.go` |
-| 4 | MQ | 凭据错误 → 静默降级 LocalBus | 3 × `configs/config.yaml` / compose / `.env.example` |
+| 4 | MQ | 凭据错误 → 静默降级 LocalBus | `configs/{video,live,danmaku}.yaml` / compose / `.env.example` |
 | 5 | 配置 | 数值占位符加引号 → 服务起不来 | `configs/live.yaml` |
-| 6 | WS | 关闭码被后到者覆盖（1003→1000）；`time.Now()` 排序使"踢最旧"退化随机 | `internal/infra/hub/client.go` `room.go` |
-| 7 | 业务 | 关播删键 → 状态"未知"被放行 | `internal/service/live_bridge.go` |
+| 6 | WS | 关闭码被后到者覆盖（1003→1000）；`time.Now()` 排序使"踢最旧"退化随机 | `internal/danmaku/infra/hub/client.go` `room.go` |
+| 7 | 业务 | 关播删键 → 状态"未知"被放行 | `internal/danmaku/service/live_bridge.go` |
 | 8 | DB | 手工 DDL 与 AutoMigrate 三类漂移；GORM 自动索引名约束 | `deploy/db/go/media-tables.sql` |
 
 ## 附录 B：相关文档

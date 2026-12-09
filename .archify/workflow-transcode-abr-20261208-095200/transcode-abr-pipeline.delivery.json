@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "392ed187-a634-4e21-8496-16bc52971aaa",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\workflow-transcode-abr-20261208-095200\\candidate.json",
+  "output": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\workflow-transcode-abr-20261208-095200\\transcode-abr-pipeline.html",
+  "specification": {
+    "sha256": "7007fd0f4dfe056d14fd7793dc36a494ca4edb94ded894eaa4f0112d5105eae4",
+    "bytes": 3378
+  },
+  "artifact": {
+    "sha256": "f4812c55845488050a19cafc99e2ea702816403b35d7f7272644a68678fc0dbd",
+    "bytes": 940150
+  }
+}

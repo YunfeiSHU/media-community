@@ -9,49 +9,54 @@
 > 踩坑与排查清单见 [`Go微服务-问题解决记录.md`](Go微服务-问题解决记录.md) §9；部署与端口总表见
 > [`deploy/README.md`](../deploy/README.md)，整体架构见[根 README](../README.md) §1。
 
-## 1. 三服务一览
+## 1. 服务一览与演进架构
 
-| 服务 | 端口 | 核心职责 | Go 侧 MySQL 表 |
+| 服务 / 进程 | 端口 | 核心职责 | Go 侧 MySQL 表 |
 | --- | --- | --- | --- |
-| `video-service-go` | **9001** | 视频上传（MinIO，含分片续传）、异步转码、HLS 播放地址、发布/下架 | `media_video`、`media_video_category`、`media_video_tag`、`media_transcode_task`、`media_upload_session` |
-| `live-service-go` | **9002** | 直播间 CRUD、开播/关播状态机、推拉流地址、在线人数、SRS 回调 | `media_live_room`、`media_live_record` |
-| `danmaku-service-go` | **9003** | 弹幕 WebSocket 广播、历史冷热分离、敏感词、双层限流、异步落库 | `media_danmaku`、`media_sensitive_word` |
+| `video-service-go` | **9001** | 点播上传（MinIO，含分片断点续传与 S3 Presign 直传）、异步转码触发、`imgproxy`/本地缩略图、防盗链验签、QoS 上报 | `media_video`、`media_video_category`、`media_video_tag`、`media_transcode_task`、`media_upload_session`、`media_video_like`、`media_video_favorite` |
+| `transcode-worker` | **9011**（探针） | 独立 FFmpeg 多码率转码 Worker（`--profile worker` 或 `VIDEO_SEPARATE_WORKER=true` 剥离 CPU/IO） | 共用 `media_transcode_task` / `media_video` |
+| `live-service-go` | **9002** | 直播间 CRUD、开播/关播状态机、GSLB 多区边缘调度、防盗链签名与验签、在线人数（ZSet + 边缘 WSS 聚合）、SRS 回调、QoS | `media_live_room`、`media_live_record` |
+| `danmaku-service-go` | **9003** | 弹幕核心 API（发送/撤回/历史冷热分离/敏感词/双层限流/MQ 异步落库）、WS 票据签发（`ws-ticket`）与单机/分布式广播 | `media_danmaku`、`media_sensitive_word` |
+| `danmaku-edge` | **9004** | 无状态边缘 WebSocket 弹幕网关（不连 MySQL/MQ；JWKS/HS256 + 一次性 Ticket 鉴权、Redis Pub/Sub 按需订阅、100ms `danmaku_batch` 合帧、转发发送至 core、聚合推送 `ROOM_STATS`） | 无（纯内存 + Redis + Core HTTP） |
 
 详细文档见 [video](go/video/) · [live](go/live/) · [danmaku](go/danmaku/)
 下的 `设计文档.md` / `接口文档.md`。
 
-服务间通信**只有** RabbitMQ topic 事件（`go.media.video` / `go.media.live` / `go.media.danmaku`）：没有 gRPC、没有同步 RPC。
-网关对三个服务是 3 条**直连 `uri`** 路由（`VIDEO_SERVICE_URI` / `LIVE_SERVICE_URI` / `DANMAKU_SERVICE_URI`，
-默认 `localhost:9001~9003`），Go 未接入 Nacos，写 `lb://` 会因「无可用实例」直接 503。
+服务间通信**只有** RabbitMQ topic 事件（`go.media.video` / `go.media.live` / `go.media.danmaku`）以及 `danmaku-edge` 到 `danmaku-core` 的写转发 HTTP 调用；Go 核心服务之间没有 gRPC、没有同步 RPC。
+网关对三个核心 HTTP 服务默认提供直连 `uri` 路由（`VIDEO_SERVICE_URI` / `LIVE_SERVICE_URI` / `DANMAKU_SERVICE_URI`，默认 `localhost:9001~9003`），同时代码已内置轻量 **Nacos HTTP 注册（`pkg/discovery`）**，设置 `NACOS_REGISTER_ENABLED=true` 即可向 Nacos 8848 注册并配合网关 `lb://` 扩展多实例。
 
-端口纪律：只有 HTTP 端口要避开 Java 的 8000（网关）/ 8001 / 8002 / 8003（+Dubbo 20880）/ 8004，Go 用 9001 / 9002 / 9003；数据层不偏移，因为与 Java **是同一个实例**。
-MinIO 控制台是 **9090** 而不是 9001——9001 被 video-service 占用，容器里也显式写了 `--console-address :9090`（`deploy/compose.infra.yml:104-116`）。
+端口纪律：HTTP 服务端口避开 Java 的 8000（网关）/ 8001 / 8002 / 8003（+Dubbo 20880）/ 8004，Go 核心使用 9001 / 9002 / 9003，`danmaku-edge` 使用 9004，`transcode-worker` 探针使用 9011；`deploy/dev-up.ps1` 中将 SRS WebRTC 映射端口固定改为 `8100` 以避开 `user-service` 8001。
+MinIO 控制台是 **9090** 而不是 9001——9001 被 video-service 占用，容器里也显式写了 `--console-address :9090`（`deploy/compose.infra.yml`）。
 
 ```mermaid
 graph LR
-    C["客户端"] -->|"HTTP / WebSocket"| GW["gateway :8000<br/>直连 uri · 注入 X-User-*"]
-    GW -->|"直连"| V["video :9001"]
-    GW -->|"直连"| L["live :9002"]
-    GW -->|"直连"| D["danmaku :9003"]
+    C["客户端 / CDN 边缘"] -->|"HTTP / API"| GW["gateway :8000<br/>RS256(JWKS)/HS256 · 注入 X-User-*"]
+    C -->|"WSS /ws/danmaku"| DE["danmaku-edge :9004<br/>Ticket/JWKS · 100ms 合帧"]
+    GW -->|"直连 / 可选 Nacos lb://"| V["video :9001"]
+    GW -->|"直连 / 可选 Nacos lb://"| L["live :9002"]
+    GW -->|"直连 / 可选 Nacos lb://"| D["danmaku :9003"]
+    DE -->|"发送转发 HTTP / 读状态"| D
+    DE <-->|"Redis Pub/Sub"| DATA["MySQL media_* · Redis db0 · MinIO"]
     V --> MQ["RabbitMQ go.media.*"]
     L --> MQ
     D --> MQ
-    V --> DATA["MySQL media_* 表 · Redis db0 · MinIO"]
+    MQ -->|"video.uploaded"| W["transcode-worker :9011<br/>FFmpeg ABR 4s切片"]
+    W --> DATA
+    V --> DATA
     L --> DATA
     D --> DATA
-    L <-->|"http_hooks 回调 / HTTP API"| SRS["SRS<br/>RTMP 收流 → HLS / HTTP-FLV"]
-    V -.->|"转码任务（driver 默认 mock）"| FF["FFmpeg"]
-    C -.->|"RTMP 推流 / HLS 拉流"| SRS
+    L <-->|"http_hooks 回调 / HTTP API"| SRS["SRS Origin + Edge<br/>RTMP → HLS / HTTP-FLV / WebRTC"]
+    C -.->|"RTMP 推流 / 多区 GSLB 拉流"| SRS
 ```
 
 ## 2. 共用数据层与命名空间
 
-与 Java 体系**同一个 MySQL 实例、同一个库 `auth_service`、同一个 Redis db 0**。
-收益是部署成本低、Go 直接复用 Java 侧已有的账号与 JWT 身份；代价是表名与 key 必须自带命名空间——
+与 Java 体系默认**共用同一个 MySQL 实例、同一个库 `auth_service`、同一个 Redis db 0**；同时 `deploy/compose.go.yml` 已预留 `MEDIA_MYSQL_*` / `MEDIA_REDIS_*` 环境变量覆盖，生产可无缝拆分为独立媒体库与独立 Redis 实例。
+共库模式下 Go 直接复用 Java 侧账号与会话生态，代价是表名与 key 必须自带命名空间——
 `media_` 前缀和 `video:` / `live:` / `danmaku:` 前缀**不是风格偏好，而是硬约束**。
 
 - 建表：启动时 GORM `AutoMigrate` 自动创建（只增不删），或手工执行 `deploy/db/go/media-tables.sql`（幂等）；两者一致性用 `deploy/db/verify-schema.ps1` 校验。18 张表的归属与顺序见 [`deploy/db/README.md`](../deploy/db/README.md)。
-- Java 已占用、Go **不得使用**的表名：`account` / `user` / `product` / `sku` / `inventory` / `order` / `order_item` / `payment_order` / `payment_record`；`AutoMigrate` 只注册上面那 9 张，不会触碰 Java 的 9 张表。
+- Java 已占用、Go **不得使用**的表名：`account` / `user` / `product` / `sku` / `inventory` / `order` / `order_item` / `payment_order` / `payment_record`；`AutoMigrate` 只注册媒体侧的 9 张 `media_*` 表，不会触碰 Java 的 9 张表。
 
 ### 2.1 Redis key 全表
 
@@ -71,6 +76,7 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 | `live:mine:{ownerId}` | String | 持久 | live | 「一人一房间」快速路径，MySQL 是权威兜底 |
 | `live:detail:{roomId}` | String(JSON) | 30s | live | 详情缓存；不存在的房间写 `__nil__` 60s |
 | `live:stats:started` / `live:stats:stopped` | String | 持久 | live | 自消费 `live.*` 事件的计数 |
+| `live:ws:nodes:{roomId}` | Hash | 60s | danmaku-edge / live | 边缘节点在线人数上报（`field=nodeId`, `val="count:unixTs"`），`live/online` 优先聚合展示 |
 | `danmaku:room:{roomId}:recent` | List | 2h | danmaku | 直播热数据，`LPUSH` + `LTRIM 500` |
 | `danmaku:video:{videoId}:recent` | List | 2h | danmaku | 点播热数据，同上 |
 | `danmaku:rate:u:{uid}` | String(计数) | 1s | danmaku | 用户级固定窗口 |
@@ -79,6 +85,10 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 | `danmaku:idem:{eventId}` | String | 1h | danmaku | 落库消费幂等 |
 | `danmaku:pending:persist` | List | 持久 | danmaku | MQ 不可用时的补发队列，上限 10 万条 |
 | `danmaku:live:{roomId}` | String(`1`/`0`) | 持久 | danmaku | 是否直播中，由 `live.*` 事件维护（关播写 `0`，不删键） |
+| `danmaku:ws_ticket:{ticket}` | String(JSON) | 30s | danmaku / edge | 一次性 WS 握手票据（`GETDEL` 原子消费，替代 URL 明文传 JWT） |
+| `danmaku:conn:{uid}:{subject}` | ZSet | 动态清理 | danmaku-edge | 分布式 WS 会话登记（成员 `nodeId:clientId`），支撑跨节点 `4001` 踢旧 |
+| `danmaku:room:{subject}` / `danmaku:ctrl:{nodeId}` | Pub/Sub 频道 | — | danmaku / edge | 分布式弹幕跨节点按需订阅广播与节点踢人控制信令 |
+| `auth:blacklist:revoke` | Pub/Sub 频道 | — | auth / pkg/auth | Java 撤销令牌事件推送，边缘 Go 进程维护进程内黑名单缓存避免每次握手查 Redis |
 | `mq:idem:{eventId}` | String | 1h | video / live | 事件消费幂等（danmaku 用 `danmaku:idem:`，见 §7） |
 
 - 热数据用 **List + `LPUSH`/`LTRIM`** 而不是 ZSet：只需「最新 N 条、按时间倒序」，O(1) 且天然有界；ZSet 还要维护 member 唯一性，而弹幕内容可重复。
@@ -91,39 +101,46 @@ Key 形态 `<域>:<实体>:<ID>`。Java 已占用前缀：`auth:verification:*`�
 
 ```text
 backend/
-├── go.mod                          # 单 module：video / live / danmaku 共用
+├── go.mod                          # 单 module：video / live / danmaku / edge / worker 共用
 ├── configs/{video,live,danmaku}.yaml   # 各服务默认配置（支持 ${ENV:-default} 占位）
 ├── cmd/
-│   ├── video/main.go               # 进程入口：装配依赖 → 启动 → 优雅退出
-│   ├── live/main.go
-│   ├── danmaku/main.go
-│   └── bootstrap-minio/main.go
+│   ├── video/main.go               # 点播 API 进程（:9001）
+│   ├── transcode-worker/main.go    # 独立 FFmpeg 转码消费进程（:9011 探针）
+│   ├── live/main.go                # 直播控制面与 GSLB 进程（:9002）
+│   ├── danmaku/main.go             # 弹幕核心/单机混合进程（:9003）
+│   ├── danmaku-edge/main.go        # 无状态边缘 WebSocket 网关进程（:9004）
+│   └── bootstrap-minio/main.go     # 对象存储桶与策略初始化工具
 ├── pkg/                            # 平台基础设施，与业务无关、可复用
-│   ├── configx/                    # 公共配置结构体、YAML + ${ENV:-default} 加载与公共校验
+│   ├── auth/verifier.go            # JWKS(RS256)/HS256 本地 JWT 验签 + jti 黑名单订阅
+│   ├── configx/                    # 公共配置结构体（含 NacosConfig）、YAML + ${ENV:-default} 加载与校验
+│   ├── discovery/nacos.go          # 轻量 Nacos HTTP OpenAPI 注册与心跳保活
 │   ├── errs/errs.go                # 通用 ErrorCode + BizError（含 WithData / ExtraData）
 │   ├── events/                     # 统一事件信封 + RabbitMQ / LocalBus 总线与路由键
 │   ├── httpx/                      # 通用 HTTP 参数绑定与 /healthz /readyz 探针
 │   ├── identity/identity.go        # CurrentUser + 归属判断 + 请求头解析
-│   ├── logx/  trace/               # 日志 / 链路 ID
-│   ├── middleware/                 # RequestID / Recovery / Logger / CORS / Auth / AdminOnly / ErrorHandler
+│   ├── logx/  trace/               # 日志 / X-Request-Id 与 W3C traceparent 链路传播
+│   ├── mediasign/sign.go           # 目录前缀级 HMAC-SHA256 媒体防盗链签名与校验
+│   ├── metrics/metrics.go          # Prometheus 文本导出（HTTP / QoS / WS / 转码 / GSLB 指标）
+│   ├── middleware/                 # RequestID(traceparent) / Recovery / Logger / CORS / Auth / AdminOnly / ErrorHandler
 │   ├── response/response.go        # 统一响应体、分页体与渲染函数
 │   └── store/                      # 通用 MySQL（GORM）与 Redis 连接初始化
 ├── internal/                       # 本服务实现，禁止被外部导入
 │   ├── <svc>/dto/                  # 对外请求 / 响应契约
-│   ├── <svc>/handler/              # HTTP 出入口（只做参数绑定 + 调 service）
-│   ├── <svc>/service/              # 业务逻辑
+│   ├── <svc>/handler/              # HTTP / WS 出入口（只做参数绑定 + 调 service）
+│   ├── <svc>/service/              # 业务逻辑（live 含 GSLB，danmaku 含 core 协议与持久化）
 │   ├── <svc>/repository/  model/   # 数据访问 + GORM 实体
 │   ├── <svc>/config/               # 领域配置结构、默认值与校验
 │   ├── <svc>/migrate/              # AutoMigrate（依赖各服务 model 表集合）
 │   ├── <svc>/errcode/codes.go      # 本服务域错误码（只能落在自己的号段）
-│   └── <svc>/infra/                # 领域基础设施适配器：cache / router / media / storage / hub / filter / ratelimit
+│   ├── danmaku/edge/               # danmaku-edge 专属：CoreBridge 转发与 OnlineReporter 上报
+│   └── <svc>/infra/                # 领域基础设施：cache / router / media / storage / hub / filter / ratelimit
 ├── docs/go/<svc>/                  # 设计文档.md / 接口文档.md / README.md
-└── Dockerfile.<svc> · deploy/ · tools/go/<svc>/
+└── Dockerfile.* · deploy/ · tools/
 ```
 
-`internal/<svc>/migrate` **不共享**（依赖各服务自己的 `model` 表集合）；其余横切基础设施（`configx`、`store`、`events`、`middleware`、`httpx`）统一收敛在 `pkg/`。
+`internal/<svc>/migrate` **不共享**（依赖各服务自己的 `model` 表集合）；其余横切基础设施（`auth`、`configx`、`discovery`、`events`、`httpx`、`mediasign`、`metrics`、`middleware`、`store`、`trace`）统一收敛在 `pkg/`。
 
-各服务多出的 infra 包：`danmaku` 的 `infra/hub`（WebSocket 连接与房间广播）、`infra/filter`（敏感词前缀树）、`infra/ratelimit`（Redis Lua 固定窗口）；`live` 的 `infra/media`（SRS 适配器，mock / srs 驱动）；`video` 的 `infra/media`（转码）与 `infra/storage`（MinIO multipart）。
+各服务多出的专属包：`danmaku` 的 `infra/hub`（含 `RedisBackend` 跨节点 Pub/Sub 与 100ms 批量合帧）、`infra/filter`（敏感词前缀树）、`infra/ratelimit`（Redis Lua 固定窗口）与 `danmaku/edge`；`live` 的 `infra/media`（SRS 适配器与 `EdgeScheduler` 多区 GSLB）；`video` 的 `infra/media`（单解码 ABR 多码率 FFmpeg 转码）与 `infra/storage`（MinIO 分片与 SigV4 预签名直传）。
 
 建表 DDL 不在服务目录内，而是仓库 `deploy/db/go/media-tables.sql`（三个服务共库）。
 **分层纪律**：`handler` 不写业务、不碰 GORM；`service` 不感知 `*gin.Context`；`repository` 只做数据存取；
@@ -178,20 +195,21 @@ backend/
 
 ## 5. 身份传递与中间件
 
-身份只有两个头，Go 服务**不解析 JWT、不持有密钥**：
+REST API 场景下身份由网关统一鉴权后通过请求头下传，核心业务接口**不解析 JWT**：
 
 | 头 | 语义 | 来源 |
 | --- | --- | --- |
 | `X-User-Id` | 当前用户 ID（字符串） | JWT 的 `sub`，网关**先清后写**，客户端伪造无效 |
 | `X-User-Role` | `ADMIN` / `user`，缺失按 `user` | JWT 的 `role` claim |
 
-令牌生命周期由 auth-service 独占：access **1800s**（30 分钟）/ refresh **604800s**（7 天）
-（`auth-service/src/main/resources/application.yml:69-70`），Go 侧不参与签发与续期。
-直连调试（绕过网关）必须手工补 `X-User-Id`，否则一律 `401 / 40101`。
+直连边缘 WebSocket 节点（`danmaku-edge :9004` 或 `/ws/danmaku`）时，优先采用 **`POST /api/v1/danmaku/ws-ticket` 换取 30s 一次性票据**（`?ticket=...`），避免在 URL 中暴露长期 JWT；同时也支持 `pkg/auth.Verifier` 基于 **JWKS（RS256 公钥缓存）/ HS256 + `auth:blacklist:revoke` 增量黑名单** 本地验签直连令牌（`?access_token=...`）。
 
-| 中间件 | 行为 |
+令牌生命周期由 auth-service 独占：access **1800s**（30 分钟）/ refresh **604800s**（7 天），Go 侧不参与签发与续期。直连 REST 接口调试（绕过网关）需手工补 `X-User-Id`，否则一律 `401 / 40101`。
+
+| 中间件 / 公共挂载 | 行为 |
 | --- | --- |
-| `RequestID` | 读 `X-Request-Id`（缺失/空白则生成 UUID），回写响应头，同时注入 gin.Context 与 request context（发 MQ 事件时带 `traceId`） |
+| `RequestID` | 解析或生成 W3C `traceparent` 与 `X-Request-Id`，回写响应头并注入 `context.Context`（发 MQ 事件时携带 `traceId`） |
+| `metrics.HTTPMiddleware` | 自动统计 `http_requests_total` 与 `http_request_duration_seconds`（按 `c.FullPath` 防基数爆炸），由 `GET /metrics` 暴露 |
 | `Recovery` | 捕获 panic → 日志 + `500 / 50000` |
 | `Logger` | method / path / status / 耗时 / requestId / uid |
 | `CORS` | 允许跨域，HLS 播放与 WebSocket 握手需要 |
@@ -246,12 +264,12 @@ DLX  = <消费方 exchange>.dlx                # go.media.danmaku.dlx
 ```
 
 `live.started` 同时被 live 与 danmaku 订阅。若队列名只由 routing key 推导（`live.started.q`），两个服务会争抢同一个队列；而各自的 DLX 按自己的 exchange 命名，后启动者直接拿到 `406 PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange'` 而启动失败。
-自产自消同样带前缀：video 订阅自己的 `video.uploaded` → `go.media.video.video.uploaded.q`（`internal/infra/events/bus.go:31`）。
+自产自消同样带前缀：video 订阅自己的 `video.uploaded` → `go.media.video.video.uploaded.q`（`pkg/events/bus.go`）。
 
 ### 8.2 绑定要绑到「生产方」的交换机
 
 `ExchangeFor(routingKey)` 取路由键第一段（`live.started` → `go.media.live`）作为绑定目标
-（`internal/infra/events/event.go:44`）。danmaku 订阅 `live.started` 时若绑到自己的 `go.media.danmaku`，
+（`pkg/events/event.go:33`）。danmaku 订阅 `live.started` 时若绑到自己的 `go.media.danmaku`，
 **队列有消费者、绑定显示成功、零报错，但永远收不到消息**：
 
 ```
@@ -263,7 +281,7 @@ go.media.danmaku → go.media.danmaku.live.started.q                            
 
 ### 8.3 载荷：信封固定，ID 一律字符串
 
-消息体为 JSON，外层信封固定 `eventId`（幂等键）/ `eventType` / `occurredAt` / `traceId` / `payload`（`internal/infra/events/event.go:55-61`）。
+消息体为 JSON，外层信封固定 `eventId`（幂等键）/ `eventType` / `occurredAt` / `traceId` / `payload`（`pkg/events/event.go:44-50`）。
 `roomId`、`videoId`、`uid`、`sessionId` 在载荷里**一律字符串**（`"roomId":"5"`，不是 `5`）。发布方塞 `uint64` 时消费方会得到
 
 ```
@@ -276,20 +294,22 @@ json: cannot unmarshal number into Go struct field LiveStartedPayload.roomId of 
 
 ## 9. 配置加载
 
-`configs/config.yaml` 支持 `${VAR:-default}` 占位，由 `internal/config` 在解析前展开；不引入
-viper / mapstructure，结构体字段用 `yaml` tag 与文件键名一一对应，环境变量在加载后覆盖。
+`configs/{video,live,danmaku}.yaml` 支持 `${VAR:-default}` 占位，由 `pkg/configx` 在解析前展开；不引入 viper，结构体字段用 `yaml` tag 与文件键名一一对应，环境变量（以及部分专用注入，如 `LIVE_SRS_EDGES_JSON` / `MEDIA_MYSQL_*` / `MEDIA_REDIS_*`）在加载与 compose 展开阶段覆盖。
 
 ```yaml
 mysql:
   dsn: "${VIDEO_MYSQL_DSN:-root:<password>@tcp(127.0.0.1:3306)/auth_service?charset=utf8mb4&parseTime=True&loc=Local}"
 redis:
-  # 与 Java 共用：同一个实例、同一个 db 0
   addr: "${VIDEO_REDIS_ADDR:-127.0.0.1:6379}"
   password: "${VIDEO_REDIS_PASSWORD:-}"
   db: 0
 events:
   driver: "${VIDEO_EVENTS_DRIVER:-rabbitmq}"   # rabbitmq | local（仅开发）
   exchange: "${VIDEO_EVENTS_EXCHANGE:-go.media.video}"
+nacos:
+  enabled: ${NACOS_REGISTER_ENABLED:-false}
+media_sign:
+  enabled: ${MEDIA_SIGN_ENABLED:-false}
 ```
 
 - 环境变量命名 `<SERVICE>_<SECTION>_<KEY>`（如 `VIDEO_MINIO_ENDPOINT`、`LIVE_RABBITMQ_URL`）；生产只用环境变量覆盖，密钥不进仓库。
@@ -310,23 +330,20 @@ yaml: unmarshal errors: line 47: cannot unmarshal !!str '1936' into int
 
 | 能力 | 实现 | 关键数字 / 取舍 |
 | --- | --- | --- |
-| 视频分片上传 | MinIO multipart：`init → parts/{n} → status → complete → abort` | 上限 **2GB**、单片下限 **5MiB**、片数上限 **10000**（超了就逐次翻倍片大小：100GiB → 20MiB/片 → 5120 片）；**进度只信 `ListParts`**，库里只落 `uploadId`——在别处再存一份必然漂移 |
-| 转码 | `transcoder.driver`（`mock` / `real`），`timeout=30m`、`concurrency=2` | Go 配置默认 `mock`（无 FFmpeg 兜底）；部署默认 `real`（compose / `.env.example`，镜像内置 ffmpeg），`real` 产物为真转码 |
-| 弹幕热/冷分离 | 热：Redis List；冷：MySQL | 热数据只服务第 1 页（500 条 / 2h）。点播历史按 `idx_video_time(video_id, time_ms)` 升序取——列序不能反，否则时间轴过滤退化成全表扫 |
-| 直播在线人数 | `live:online:{roomId}` ZSet | 心跳即写、查询即清理，`peak` / `viewers` 只在关播落库；20s 一次心跳写库就是持续写放大 |
+| 视频分片上传 | MinIO multipart：`init → presign(直传) / parts/{n} → status → complete → abort` | 上限 **2GB**、单片下限 **5MiB**、片数上限 **10000**；支持 `POST /upload/presign` 签发 S3 PUT URL 让浏览器直传对象存储（失败回退服务端中转）；**进度只信 `ListParts`** |
+| 转码与边缘加速 | `transcoder.driver`（`mock` / `real`），`VIDEO_SEPARATE_WORKER` 可拆到 `cmd/transcode-worker`（`:9011`） | FFmpeg `-filter_complex split` 单次解码输出多档位 **4s HLS 切片 / 2s GOP** + 版本化路径 `video/hls/{id}/{taskId}/master.m3u8`；`IMAGE_EDGE_ENABLED=true` 接入 `imgproxy` 按需 WebP |
+| 媒体防盗链 | `pkg/mediasign` + `/api/v1/media/verify-sign` / `/api/v1/live/verify-sign` | 目录前缀级 HMAC-SHA256 签名（`?prefix=&exp=&sign=`，默认 TTL `2h`，`MEDIA_SIGN_ENABLED=true` 开启），配合 Nginx `auth_request` 本地鉴权切片 |
+| 直播多区调度 | `EdgeScheduler`（`Region`/`X-Geo-Region`/`CF-IPCountry` → CIDR → 加权轮询）+ SRS Origin/Edge | 配置 `LIVE_SRS_EDGES_JSON` 即可按区域调度拉流边缘；`danmaku-edge` 上报 `live:ws:nodes:{roomId}` 聚合全站实时在线人数并推送 `ROOM_STATS` |
+| 弹幕分布式广播与热冷分离 | 热：Redis List；冷：MySQL；跨节点：`RedisBackend` + `danmaku-edge :9004` | `DANMAKU_WS_PUBSUB_ENABLED=true` 或 `danmaku-edge` 下按房间 `0→1` 订阅 Redis Pub/Sub；`100ms` 时间窗合并 `danmaku_batch` 广播帧 |
 | 限流 | 网关令牌桶（全局 + IP）、danmaku 固定窗口双层（用户 + 房间） | 固定窗口 1 key + 1 次 INCR；滑动窗口 ZSet 在 5k msg/s 下内存与 CPU 高一个量级。被房间级拒绝**不回滚**用户级计数 |
 | Lua 脚本 | 共 5 段，只用于原子操作：gateway 全局令牌桶、gateway IP 令牌桶、auth Refresh Token 轮换、danmaku 双层限流、video 播放量「读 + 删」 | **库存扣减不是 Lua**：product-service 走 MySQL 条件更新（`UPDATE ... WHERE available_stock >= ?`），仓库里没有 Redis 扣库存实现 |
+| 观测与 QoS | `pkg/metrics` `/metrics`（Prometheus 文本格式）+ `/api/v1/{videos,live}/qos` + W3C `traceparent` | 自动导出 HTTP QPS/延迟直方图、转码、WS 活跃连接/丢帧、GSLB 选中计数，以及客户端实测 TTFF / Rebuffer / Stall 指标 |
 | 事件总线降级 | `events.driver=rabbitmq`，连不上则退 `local`（进程内，不持久不跨进程） | MQ 凭据错误会静默降级，只有 `/readyz` 暴露；表现是「事件发了没反应」，见问题解决记录 §1.4 |
 
-## 11. 未实现能力（不要当成已实现）
+## 11. 仍未实现 / 故意留白的能力（不要当成已实现）
 
 | 能力 | 当前真实状态 | 误判后果 |
 | --- | --- | --- |
-| **gRPC**（video 供 live 关联回放） | 无 `.proto`，三个服务的 `go.mod` 都没有 grpc 依赖；服务间只有 MQ 事件 | 「Go 服务间走 gRPC」不成立，跨服务能力只能靠事件扩展 |
-| **OpenTelemetry / Prometheus** | 全仓库无 OTel、无 Prometheus 客户端，只有 `X-Request-Id` 日志串联。auth 的 actuator 写了 `prometheus` 但 pom 无 micrometer 注册表，端点实际不可用；K8s 的 `prometheus.io/*` 指向 9901 `/stats/prometheus`，那是 **Envoy sidecar** 的指标（`deploy/k8s/base/auth-deployment.yaml:97-99`） | 没有链路追踪、没有 QPS/延迟面板，只能靠 requestId 串日志 |
-| **多实例广播（Redis Pub/Sub）** | danmaku Hub 的 `Backend` 只有 `memoryBackend`（`internal/danmaku/infra/hub/hub.go:13`），跨节点广播只留了接口 | 多副本部署时各副本只广播自己收到的弹幕，观众会丢一半消息 |
-| **真实 FFmpeg 多码率** | Go 配置默认 `mock`；部署（compose / `.env.example` / dev-up）默认 `real` | 未设置 `VIDEO_TRANSCODER_DRIVER` 且本机无 FFmpeg 时，产物不可播；演示环境请用部署默认值 |
-| **WebRTC 连麦** | SRS 配了 `rtc_server`、live 会生成 `webrtc://` 播放地址，连麦（多路合流、信令）没有实现 | 单主播推拉流可用；「连麦」不可用 |
-
-> 旧版文档按「阶段一~四」描述进度，**不要再引用那张路线表**：其中标「待启动」的撤回、峰值统计、开播超时兜底、转码重试、死信与重试其实都已实现，
-> 真正缺的只有上表这 5 项。另：实时通道只有 WebSocket（`/ws/danmaku`），**没有 SSE**；本仓库也**没有** notification / recommendation / statistics 服务。
+| **gRPC**（video 供 live 关联回放） | 无 `.proto`，Go `go.mod` 无 grpc 依赖；核心服务间只有 MQ 事件（另 `danmaku-edge` 通过内部 HTTP 转发写请求至 core） | 「Go 核心服务间走 gRPC」不成立，跨服务解耦仍以 MQ 事件为准 |
+| **完整分布式链路追踪 Collector（OTel SDK / Jaeger）** | Go 侧已实现 `GET /metrics`（Prometheus 文本导出）、`POST /api/v1/{videos,live}/qos` 与 W3C `traceparent` 请求头传播，但**未接 OpenTelemetry Exporter / Jaeger 后端**，全链路 span 仍需结合日志 `requestId`/`traceparent` 串联 | 不要把 `traceparent` 传递误判为已有 Jaeger Trace 检索面板 |
+| **WebRTC 多人连麦** | SRS 配了 `rtc_server`、live 会生成 `webrtc://` 播放地址，多人连麦（多路混流 / MCU / 房间信令协商）没有实现 | 单主播推拉流可用；「连麦」不可用 |

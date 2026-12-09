@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "分片合并校验与异步转码投递代码架构",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-upload-complete-transcode-20261208-104430/upload-complete-transcode.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/YunfeiSHU/media-community.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "4a407319b3afac4dcbdfee3ff5171e47061fe456"
+    },
+    "views": [
+      {
+        "id": "main-flow",
+        "label": "主调用链路",
+        "focus": [
+          "client",
+          "upload-handler",
+          "video-service",
+          "storage-adapter",
+          "minio",
+          "event-bus",
+          "rabbitmq",
+          "transcode-worker"
+        ],
+        "note": "POST /upload/complete -> ListParts 校验 -> CompleteMultipart -> submitTranscode -> RabbitMQ"
+      },
+      {
+        "id": "reliability-gaps",
+        "label": "投递可靠性缺口",
+        "focus": [
+          "video-service",
+          "video-repo",
+          "mysql",
+          "event-bus",
+          "rabbitmq"
+        ],
+        "note": "先写 DB 再 Publish（无 Outbox），且 Publish 未开 Confirm/mandatory，失败后可能卡在 TRANSCODING"
+      },
+      {
+        "id": "worker-execution",
+        "label": "消费与转码落盘",
+        "focus": [
+          "rabbitmq",
+          "transcode-worker",
+          "redis",
+          "mysql",
+          "transcoder",
+          "minio"
+        ],
+        "note": "手动 ACK + x-retry/DLQ + Redis SETNX 幂等 + MySQL 事务终态写入"
+      }
+    ]
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "上传客户端",
+      "sublabel": "POST /upload/complete",
+      "pos": [40, 40],
+      "explanation": "前端或调用方在分片上传完毕后发起合并与触发转码请求，携带 JWT。"
+    },
+    {
+      "id": "upload-handler",
+      "type": "backend",
+      "label": "Router & UploadHandler",
+      "sublabel": "JWT 鉴权 / 参数绑定",
+      "tag": "HTTP 入口",
+      "pos": [40, 175],
+      "explanation": "router.go 注册 /:id/upload/complete 并挂载 middleware.Auth()；UploadHandler.Complete 解析用户身份与 videoID 后调用 VideoService。",
+      "sources": [
+        { "path": "backend/internal/video/infra/router/router.go", "line": 81, "end_line": 99 },
+        { "path": "backend/internal/video/handler/upload.go", "line": 139, "end_line": 158 }
+      ]
+    },
+    {
+      "id": "video-service",
+      "type": "backend",
+      "label": "VideoService",
+      "sublabel": "CompleteChunkedUpload / submitTranscode",
+      "tag": "无 Outbox",
+      "pos": [380, 175],
+      "explanation": "核心编排层：1) checkPartsComplete 核对 1..TotalParts 无重复且总大小一致；2) CompleteMultipart 与 StatSize；3) submitTranscode 依次建任务、改视频状态、发 video.uploaded 事件。",
+      "sources": [
+        { "path": "backend/internal/video/service/upload.go", "line": 265, "end_line": 313 },
+        { "path": "backend/internal/video/service/upload.go", "line": 478, "end_line": 532 },
+        { "path": "backend/internal/video/service/upload.go", "line": 615, "end_line": 642 }
+      ]
+    },
+    {
+      "id": "event-bus",
+      "type": "backend",
+      "label": "pkg/events Bus",
+      "sublabel": "RabbitBus / LocalBus 降级",
+      "tag": "无 Confirm",
+      "pos": [760, 175],
+      "explanation": "BuildBus 优先连接 RabbitMQ；PublishWithContext 使用 Persistent 消息但未开启 Confirm、mandatory 及自动重连；RabbitMQ 不可用时静默降级为内存 LocalBus。",
+      "sources": [
+        { "path": "backend/pkg/events/bus.go", "line": 38, "end_line": 57 },
+        { "path": "backend/pkg/events/rabbit.go", "line": 84, "end_line": 107 },
+        { "path": "backend/pkg/events/local.go", "line": 27, "end_line": 49 }
+      ]
+    },
+    {
+      "id": "storage-adapter",
+      "type": "backend",
+      "label": "storage.Storage",
+      "sublabel": "ListParts / CompleteMultipart",
+      "pos": [100, 325],
+      "explanation": "封装 MinIO S3 分片原语：分页拉取 ListObjectParts、按序提交 CompleteMultipartUpload、StatObject 读取合并后真实大小。",
+      "sources": [
+        { "path": "backend/internal/video/infra/storage/multipart.go", "line": 95, "end_line": 141 },
+        { "path": "backend/internal/video/infra/storage/multipart.go", "line": 154, "end_line": 160 }
+      ]
+    },
+    {
+      "id": "video-repo",
+      "type": "backend",
+      "label": "Repository & VideoCache",
+      "sublabel": "GORM 仓储 + 缓存失效",
+      "pos": [420, 325],
+      "explanation": "维护 upload_session / media_video / video_transcode_task 表写入及视频详情缓存失效；RetryTranscode 目前仅允许 FAILED 状态。",
+      "sources": [
+        { "path": "backend/internal/video/repository/transcode.go", "line": 90, "end_line": 120 },
+        { "path": "backend/internal/video/service/video.go", "line": 312, "end_line": 358 },
+        { "path": "backend/cmd/video/main.go", "line": 101, "end_line": 110 }
+      ]
+    },
+    {
+      "id": "minio",
+      "type": "cloud",
+      "label": "MinIO 对象存储",
+      "sublabel": "S3 Multipart & HLS 产物",
+      "pos": [80, 485],
+      "explanation": "存储上传分片、合并后的原片对象以及转码输出的 HLS 切片。"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "详情缓存 + mq:idem:{eventId}",
+      "pos": [320, 485],
+      "explanation": "用于详情缓存失效及 TranscodeWorker 消费去重（SETNX 抢占，失败释放以允许重试）。"
+    },
+    {
+      "id": "mysql",
+      "type": "database",
+      "label": "MySQL",
+      "sublabel": "session / video / transcode_task",
+      "pos": [540, 485],
+      "explanation": "持久化上传会话(COMPLETED)、视频状态(TRANSCODING/READY/FAILED)与转码任务(PENDING/RUNNING/SUCCESS)。"
+    },
+    {
+      "id": "rabbitmq",
+      "type": "messagebus",
+      "label": "RabbitMQ Broker",
+      "sublabel": "go.media.video -> .q / .dlq",
+      "tag": "Topic + DLX",
+      "pos": [760, 480],
+      "explanation": "持久化 topic exchange、队列与死信队列；消费端手动 ACK，失败按 x-retry 重投，超限进入 .dlq。",
+      "sources": [
+        { "path": "backend/pkg/events/event.go", "line": 14, "end_line": 39 },
+        { "path": "backend/pkg/events/rabbit.go", "line": 64, "end_line": 71 },
+        { "path": "backend/pkg/events/rabbit.go", "line": 122, "end_line": 149 }
+      ]
+    },
+    {
+      "id": "transcoder",
+      "type": "backend",
+      "label": "Media Transcoder",
+      "sublabel": "FFmpeg / Mock 转码器",
+      "pos": [180, 645],
+      "explanation": "执行转码并上报进度，完成后由 TranscodeWorker 事务更新终态并发送 video.transcoded。",
+      "sources": [
+        { "path": "backend/internal/video/service/transcode_worker.go", "line": 164, "end_line": 195 }
+      ]
+    },
+    {
+      "id": "transcode-worker",
+      "type": "backend",
+      "label": "TranscodeWorker",
+      "sublabel": "消费 video.uploaded / 并发闸门",
+      "tag": "内嵌或独立进程",
+      "pos": [540, 640],
+      "explanation": "SeparateWorker=false 时内嵌于 cmd/video；否则由 cmd/transcode-worker 独立运行。通过 sem 限制 FFmpeg 并发。",
+      "sources": [
+        { "path": "backend/internal/video/service/transcode_worker.go", "line": 76, "end_line": 149 },
+        { "path": "backend/cmd/video/main.go", "line": 112, "end_line": 121 },
+        { "path": "backend/cmd/transcode-worker/main.go", "line": 86, "end_line": 93 }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "cmd/video 进程 (internal/video + pkg/events)",
+      "wraps": [
+        "upload-handler",
+        "video-service",
+        "event-bus",
+        "storage-adapter",
+        "video-repo"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "转码消费边界 (内嵌或独立 cmd/transcode-worker)",
+      "wraps": [
+        "transcoder",
+        "transcode-worker"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "c-client-handler",
+      "from": "client",
+      "to": "upload-handler",
+      "label": "POST /upload/complete",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c-handler-service",
+      "from": "upload-handler",
+      "to": "video-service",
+      "label": "CompleteChunkedUpload"
+    },
+    {
+      "id": "c-service-storage",
+      "from": "video-service",
+      "to": "storage-adapter",
+      "label": "1. ListParts + Merge"
+    },
+    {
+      "id": "c-storage-minio",
+      "from": "storage-adapter",
+      "to": "minio",
+      "label": "S3 ListParts / Complete"
+    },
+    {
+      "id": "c-service-repo",
+      "from": "video-service",
+      "to": "video-repo",
+      "label": "2. 落库写任务/状态"
+    },
+    {
+      "id": "c-repo-redis",
+      "from": "video-repo",
+      "to": "redis",
+      "label": "DelDetail 清缓存",
+      "variant": "dashed"
+    },
+    {
+      "id": "c-repo-mysql",
+      "from": "video-repo",
+      "to": "mysql",
+      "label": "GORM 写库"
+    },
+    {
+      "id": "c-service-bus",
+      "from": "video-service",
+      "to": "event-bus",
+      "label": "3. Publish video.uploaded",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c-bus-rabbit",
+      "from": "event-bus",
+      "to": "rabbitmq",
+      "label": "无 Confirm / mandatory",
+      "variant": "dashed"
+    },
+    {
+      "id": "c-rabbit-worker",
+      "from": "rabbitmq",
+      "to": "transcode-worker",
+      "label": "手动 ACK + x-retry / DLQ",
+      "variant": "dashed"
+    },
+    {
+      "id": "c-worker-redis",
+      "from": "transcode-worker",
+      "to": "redis",
+      "label": "ClaimEvent 幂等",
+      "variant": "dashed"
+    },
+    {
+      "id": "c-worker-mysql",
+      "from": "transcode-worker",
+      "to": "mysql",
+      "label": "Complete 事务落库"
+    },
+    {
+      "id": "c-worker-transcoder",
+      "from": "transcode-worker",
+      "to": "transcoder",
+      "label": "Transcode(SourceObject)"
+    },
+    {
+      "id": "c-transcoder-minio",
+      "from": "transcoder",
+      "to": "minio",
+      "label": "拉原片 / 传 HLS",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "代码分层 (internal/video + pkg/events)",
+      "items": [
+        "Router/UploadHandler：JWT 鉴权后调用 VideoService.CompleteChunkedUpload",
+        "VideoService：先 ListParts 校验序号 1..TotalParts 与总大小，再合并并调用 submitTranscode",
+        "Storage/Repository/VideoCache：分别封装 MinIO S3、MySQL GORM 与 Redis 缓存"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "投递可靠性现状与缺口",
+      "items": [
+        "已具备：Exchange/Queue/DLQ 持久化、Persistent 消息、消费端手动 ACK 与 Redis 幂等",
+        "生产缺口：Publish 未开 Confirm 与 mandatory，DB 更新与 Publish 之间无 Outbox 事务表",
+        "卡死风险：Publish 失败后视频已成 TRANSCODING，而 RetryTranscode 仅允许 FAILED 状态重试"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "消费侧运行形态",
+      "items": [
+        "SeparateWorker=false 时在 cmd/video 内嵌消费；为 true 时由 cmd/transcode-worker 独立运行",
+        "RabbitMQ 不可用时 BuildBus 降级为进程内 LocalBus（不持久化、不跨进程）"
+      ]
+    }
+  ]
+}

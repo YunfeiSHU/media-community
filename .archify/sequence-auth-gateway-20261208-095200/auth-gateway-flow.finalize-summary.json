@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "sequence",
+  "quality": "showcase",
+  "specification": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\candidate.json",
+    "sha256": "6327fa0de7791407befe8981983420f0d458df6df885d3a59c2d7ed8d188a85d",
+    "bytes": 3867
+  },
+  "artifact": {
+    "path": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\auth-gateway-flow.html",
+    "sha256": "e1821ec2b7a5438833384b32493ef240f65359fc17b2c61f7ef8bfff09680808",
+    "bytes": 937526
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\auth-gateway-flow.finalize.json",
+    "summaryReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\auth-gateway-flow.finalize-summary.json",
+    "browserCheckReceipt": "C:\\Users\\79042\\Desktop\\作品集\\media-platform\\.archify\\sequence-auth-gateway-20261208-095200\\auth-gateway-flow.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.3.5",
+    "availableVersion": "3.3.5",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-08T01:50:37.766Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 4451,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

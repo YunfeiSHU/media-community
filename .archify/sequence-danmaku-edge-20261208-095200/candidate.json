@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "模块五：无状态 danmaku-edge 边缘长连接、100ms 合批与跨节点踢重",
+    "locale": "zh-CN",
+    "output": ".archify/sequence-danmaku-edge-20261208-095200/danmaku-edge-flow.html",
+    "column_fit": "spread",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "viewer", "type": "frontend", "label": "观众浏览器", "sublabel": "DanmakuSocket" },
+    { "id": "core", "type": "backend", "label": "danmaku-core", "sublabel": ":9003 滤词/落库" },
+    { "id": "edge", "type": "security", "label": "danmaku-edge", "sublabel": ":9004 无状态边缘" },
+    { "id": "redis", "type": "database", "label": "Redis Pub/Sub", "sublabel": "房间订阅+会话路由" },
+    { "id": "mq", "type": "messagebus", "label": "RabbitMQ + MySQL", "sublabel": "异步持久化" }
+  ],
+  "segments": [
+    { "from": 150, "to": 350, "label": "1. WS Ticket 换取、0->1 按需订阅与跨节点踢重" },
+    { "from": 365, "to": 545, "label": "2. 弹幕发送、敏感词过滤与 100ms 微批合帧" },
+    { "from": 560, "to": 665, "label": "3. 在线人数边缘聚合（替代 20s HTTP 心跳）" }
+  ],
+  "messages": [
+    { "id": "d1", "from": "viewer", "to": "core", "y": 175, "label": "POST /danmaku/ws-ticket 换30s一次性票据", "variant": "security" },
+    { "id": "d2", "from": "viewer", "to": "edge", "y": 212, "label": "直连 ws://edge:9004/ws/danmaku?ticket=...", "variant": "emphasis" },
+    { "id": "d3", "from": "edge", "to": "redis", "y": 248, "label": "0->1 本地首个观众入房时 SUBSCRIBE 频道", "variant": "default" },
+    { "id": "d4", "from": "edge", "to": "redis", "y": 286, "label": "登记 conn 路由；超限向旧节点发 4001 踢旧", "variant": "security" },
+    { "id": "d5", "from": "edge", "to": "viewer", "y": 324, "label": "下发 welcome 握手帧", "variant": "return" },
+
+    { "id": "d6", "from": "viewer", "to": "edge", "y": 390, "label": "WS 发送弹幕 (clientMsgId 去重)", "variant": "default" },
+    { "id": "d7", "from": "edge", "to": "core", "y": 426, "label": "透传 core：Trie 敏感词过滤 + 限流", "variant": "default" },
+    { "id": "d8", "from": "core", "to": "mq", "y": 462, "label": "投递 MQ 异步批量落盘 MySQL", "variant": "dashed" },
+    { "id": "d9", "from": "core", "to": "redis", "y": 494, "label": "Publish 广播至所有订阅该房的边缘节点", "variant": "emphasis" },
+    { "id": "d10", "from": "edge", "to": "viewer", "y": 530, "label": "100ms 批窗合并为 danmaku_batch 下发", "variant": "return" },
+
+    { "id": "d11", "from": "edge", "to": "redis", "y": 590, "label": "周期上报 live:ws:nodes:{roomId} 节点人数", "variant": "dashed" },
+    { "id": "d12", "from": "edge", "to": "viewer", "y": 632, "label": "推送 ROOM_STATS 帧（停用 20s HTTP 心跳）", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "edge", "from": 210, "to": 640, "type": "security" },
+    { "participant": "core", "from": 420, "to": 500, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "为什么拆出无状态 danmaku-edge？",
+      "items": [
+        "WS 是长连接，挂在中央 Java Gateway 会消耗大量线程与句柄；拆成独立边缘网关可按连接数水平扩容。",
+        "边缘节点不直连 MySQL/MQ，仅通过 Redis Pub/Sub 收发房间广播并在房间无人后自动 UNSUBSCRIBE。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "100ms 微批合帧与慢客户端保护",
+      "items": [
+        "热门直播间每秒数百条弹幕，按 100ms 聚合成一帧 danmaku_batch，减少 ~80% WS 帧头与前端 DOM 重绘次数。",
+        "每个连接独立缓冲队列 + 非阻塞 select 投递，网络卡顿的慢观众直接丢帧（Hub.Dropped），绝不拖垮整房。"
+      ]
+    }
+  ]
+}

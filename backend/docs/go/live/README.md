@@ -6,11 +6,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| 端口 | 9002 |
-| 数据库 | 与 Java 共用 `auth_service` 库（表：`media_live_room` / `media_live_record`，靠 `media_` 前缀隔离） |
-| Redis | 与 Java 共用 `127.0.0.1:6379` db 0（key 前缀 `live:`） |
-| 依赖 | MySQL · Redis · RabbitMQ · SRS（可选，`media.driver=mock` 时不需要） |
-| 技术栈 | Go · Gin · GORM · go-redis · amqp091-go |
+| 端口 | **9002**（API `/api/v1`，探针 `/healthz`、`/readyz`，Prometheus `/metrics`） |
+| 数据库 | 与 Java 共用 `auth_service` 库（或 `MEDIA_MYSQL_*` 独立库；表：`media_live_room` / `media_live_record`，靠 `media_` 前缀隔离） |
+| Redis | 与 Java 共用 `127.0.0.1:6379` db 0（或 `MEDIA_REDIS_*` 独立实例；key 前缀 `live:`） |
+| 依赖 | MySQL · Redis · RabbitMQ · SRS Origin / Edge（可选，`media.driver=mock` 时不需要） |
+| 技术栈 | Go · Gin · GORM · go-redis · amqp091-go · `pkg/mediasign` · `pkg/metrics` · `pkg/discovery` |
 
 ## 文档
 
@@ -28,15 +28,18 @@ go run ./cmd/live
 curl.exe http://localhost:9002/readyz
 ```
 
-需要真实推流时叠加 SRS：`docker compose -f ../deploy/compose.go.yml --profile media up -d`。
+需要真实推流时叠加 SRS：`docker compose -f ../deploy/compose.go.yml --profile media up -d`；多边缘分发可再叠加 `--profile edge-media`。
 
 ## 关键开关
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `LIVE_MYSQL_DSN` | `root:...@tcp(127.0.0.1:3306)/auth_service...` | 与 Java 同库（共库，靠 `media_` 表前缀隔离） |
-| `LIVE_REDIS_ADDR` | `127.0.0.1:6379` | 与 Java 同实例、同 db 0（靠 `live:` key 前缀隔离） |
+| `LIVE_MYSQL_DSN` | `root:...@tcp(127.0.0.1:3306)/auth_service...` | 与 Java 同库（或通过 `MEDIA_MYSQL_*` 切换独立库） |
+| `LIVE_REDIS_ADDR` | `127.0.0.1:6379` | 与 Java 同实例、同 db 0（或通过 `MEDIA_REDIS_*` 切换） |
 | `LIVE_MEDIA_DRIVER` | `mock` | `mock` 无需 SRS（用 `/dev/publish` 模拟回调）；`srs` 调真实 SRS HTTP API |
+| `LIVE_SRS_EDGES_JSON` | 空（单节点） | 多区 SRS 边缘节点 JSON 数组（驱动 `EdgeScheduler` GSLB 按 Region / CIDR / 权重调度） |
+| `MEDIA_SIGN_ENABLED` | `false` | 开启后为 `playUrls` 签发前缀级防盗链签名，并通过 `GET /api/v1/live/verify-sign` 供边缘 Nginx 鉴权 |
+| `NACOS_REGISTER_ENABLED` | `false` | 开启后向 Nacos 注册实例（`pkg/discovery`） |
 | `LIVE_EVENTS_DRIVER` | `rabbitmq` | MQ 不可用时自动降级为进程内总线（仅开发） |
 
 完整配置项见 [设计文档 §11](设计文档.md)。
@@ -61,7 +64,8 @@ ENDED（或 STARTING 超时 60s → FAILED）
 curl.exe -X POST "http://localhost:9002/api/v1/live/dev/publish/{streamKey}?session={sessionId}"
 ```
 
-## 已知限制
+## 当前架构与已知边界
 
-- 与 video / danmaku 之间只有 RabbitMQ 事件，**没有 gRPC 或任何同步 RPC**；网关直连本服务，未接 Nacos、无负载均衡。
-- **没有接入 OpenTelemetry / Jaeger / Prometheus 应用指标**；链路追踪与业务指标均为规划中、未实现。
+- **多区边缘调度与防盗链已实现**：支持 `srs.origin` + `srs-edge` 源边分离部署、`EdgeScheduler` GSLB 就近调度、前缀级 `mediasign` 签名与 `/live/verify-sign` 校验，以及整合 `danmaku-edge` 上报 `live:ws:nodes:{roomId}` 的在线人数聚合。
+- **服务间解耦**：与 video / danmaku 之间只有 RabbitMQ 事件，**没有 gRPC 或同步 RPC**；网关默认直连本服务，开启 `NACOS_REGISTER_ENABLED=true` 后可接入 Nacos `lb://`。
+- **可观测与边界**：已提供 `GET /metrics`（Prometheus 文本指标含 `media_live_gslb_selections_total` 与 `/api/v1/live/qos` 播放器指标）及 W3C `traceparent` 传播；**完整 OTel/Jaeger Collector** 与 **WebRTC 多人连麦** 仍未实现。

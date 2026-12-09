@@ -90,7 +90,9 @@ media-platform/
 │  └─ src/shared/                        api / ws / store / styles / ui / lib (cdn, qos)
 │
 ├─ docs/
-│  └─ acceptance/                        全流程业务验收视频（H.264 1280×720 @ 30fps）
+│  ├─ acceptance/                        全流程业务验收视频（H.264 1280×720 @ 30fps）
+│  ├─ diagrams/                          系统架构图、核心链路流程图与状态机图（PNG）
+│  └─ 后端架构全链路代码审查与演进规划.md  分布式五关治理、云边/MQ/写降维代码审查与演进路线
 │
 └─ backend/
    ├─ gateway-service/                   Spring Cloud Gateway：路由、JWT/JWKS 校验、限流、身份注入
@@ -214,12 +216,16 @@ media-platform/
 
 ## 5. 架构与接口约定
 
+<img src="docs/diagrams/01-system-arch.png" alt="系统全景架构图" width="100%" />
+
+> 完整架构图、核心流程时序图与状态机图（`docs/diagrams/` 共 10 张）及模块原理拆解见 [系统全景设计、核心模块方案与技术选型详解.md](系统全景设计、核心模块方案与技术选型详解.md)。
+
 ```text
 浏览器
   └─ Nginx（同源入口）
        ├─ /            → web（React SPA）
        ├─ /api         → gateway:8000（JWT 校验 → 注入 X-User-Id / X-User-Role）
-       ├─ /ws          → gateway → danmaku-service（WebSocket）
+       ├─ /ws          → gateway → danmaku-service / danmaku-edge（WebSocket）
        ├─ /media       → MinIO（HLS 分片、封面）
        └─ /live        → SRS（HLS / HTTP-FLV）
 
@@ -296,16 +302,14 @@ docker compose -f compose.yml -f compose.web.yml --profile web up -d --build
 
 | 文档 | 内容 |
 | --- | --- |
-| [已完成需求设计方案与实际成果.md](已完成需求设计方案与实际成果.md) | 架构演进设计（Phase 1–3）、全栈实测数据与验收汇总 |
+| [系统全景设计、核心模块方案与技术选型详解.md](系统全景设计、核心模块方案与技术选型详解.md) | 云边协同系统全景、术语扫盲、技术选型对比与六大模块图解实现 |
+| [后端架构全链路代码审查与演进规划.md](docs/后端架构全链路代码审查与演进规划.md) | 对照分布式五关治理、MQ 有序性与写降维的逐模块代码审查与演进路线 |
 | [契约约定.md](backend/docs/契约约定.md) | 信封、时间、分页、空值、ID、枚举、鉴权、媒体地址 |
+| [本地联调.md](backend/docs/本地联调.md) | 本机全栈启动与链路验证步骤 |
 | [web/README.md](web/README.md) | 前端目录分层与本地开发说明 |
 | [web/docs/UI设计规范.md](web/docs/UI设计规范.md) | 设计 token、组件规则与页面截图 |
 | [backend/deploy/README.md](backend/deploy/README.md) | Compose、端口、启停与部署 |
-| [本地联调.md](backend/docs/本地联调.md) | 本机全栈启动与链路验证步骤 |
 | [开发问题记录.md](开发问题记录.md) | 代码 / 业务逻辑问题的根因与修复 |
-| [开发环境问题.md](开发环境问题.md) | 构建、脚本、编码等环境问题 |
-| [边缘架构与媒体链路优化方案.md](边缘架构与媒体链路优化方案.md) | 边缘节点抽离评估、长连接网关/GOP/CDN 演进方案 |
-| [项目优化记录与后续规划.md](项目优化记录与后续规划.md) | 当前已落地去重优化记录与后续待优化清单 |
 
 ---
 

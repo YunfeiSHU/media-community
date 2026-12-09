@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "模块二(A)：S3 预签名分片直传、断点续传与兼容降级",
+    "locale": "zh-CN",
+    "output": ".archify/sequence-video-upload-20261208-095200/video-upload-flow.html",
+    "column_fit": "spread",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "web", "type": "frontend", "label": "前端投稿页", "sublabel": "useVideoUpload" },
+    { "id": "video", "type": "backend", "label": "video-service", "sublabel": ":9001 状态控制" },
+    { "id": "minio", "type": "database", "label": "MinIO (S3)", "sublabel": ":9000 分片存储" },
+    { "id": "db", "type": "database", "label": "MySQL / MQ", "sublabel": "会话与异步触发" }
+  ],
+  "segments": [
+    { "from": 150, "to": 310, "label": "1. 创建草稿与断点续传检查" },
+    { "from": 325, "to": 480, "label": "2. S3 预签名分片直传（及兼容降级）" },
+    { "from": 495, "to": 635, "label": "3. ListParts 权威核验与合并转码" }
+  ],
+  "messages": [
+    { "id": "u1", "from": "web", "to": "video", "y": 175, "label": "POST /videos 创建 DRAFT 草稿", "variant": "default" },
+    { "id": "u2", "from": "web", "to": "video", "y": 212, "label": "POST /upload/init (filename, fileSize)", "variant": "default" },
+    { "id": "u3", "from": "video", "to": "minio", "y": 248, "label": "NewMultipartUpload 获取 uploadId", "variant": "default" },
+    { "id": "u4", "from": "video", "to": "minio", "y": 284, "label": "ListParts 查已传分片 (支持刷新续传)", "variant": "return" },
+
+    { "id": "u5", "from": "web", "to": "video", "y": 350, "label": "POST /upload/presign (batch partNumbers)", "variant": "emphasis" },
+    { "id": "u6", "from": "video", "to": "web", "y": 386, "label": "返回 SigV4 PUT 直传 URL 列表", "variant": "return" },
+    { "id": "u7", "from": "web", "to": "minio", "y": 424, "label": "浏览器直接 PUT 分片 (不经 Gateway)", "variant": "emphasis" },
+    { "id": "u8", "from": "web", "to": "video", "y": 460, "label": "[异常降级] 直传失败自动改走 /upload/parts/:n", "variant": "dashed" },
+
+    { "id": "u9", "from": "web", "to": "video", "y": 522, "label": "POST /upload/complete 请求合并", "variant": "default" },
+    { "id": "u10", "from": "video", "to": "minio", "y": 558, "label": "再次 ListParts 验全并 CompleteMultipart", "variant": "security" },
+    { "id": "u11", "from": "video", "to": "db", "y": 598, "label": "置状态 TRANSCODING 并发 MQ video.uploaded", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "web", "from": 175, "to": 528, "type": "frontend" },
+    { "participant": "video", "from": 210, "to": 605, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "分片规格与断点续传依据",
+      "items": [
+        "遵守 S3 协议下限 min_part_size_mb=5（非末片不得小于 5MiB），默认按 8MiB 分片、最多 10000 片。",
+        "后端不轻信前端汇报进度，每次 init / status / complete 都以 MinIO ListParts 返回为唯一权威源。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "为什么保留服务端中转降级？",
+      "items": [
+        "正常环境走 presign 直传 MinIO，彻底释放 Gateway 和 video-service 内存与 300s 代理窗口。",
+        "若遇到企业内网或浏览器 CORS 限制直传失败，前端自动降级回 PUT /upload/parts/:partNumber，保证上传可用性。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "模块一：网关令牌桶限流与 RS256/JWKS 无状态鉴权时序",
+    "locale": "zh-CN",
+    "output": ".archify/sequence-auth-gateway-20261208-095200/auth-gateway-flow.html",
+    "column_fit": "spread",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "client", "type": "external", "label": "客户端/代理", "sublabel": "Browser / Nginx" },
+    { "id": "gw", "type": "security", "label": "Spring Gateway", "sublabel": ":8000 限流+验签" },
+    { "id": "redis", "type": "database", "label": "Redis", "sublabel": "令牌桶 & jti黑名单" },
+    { "id": "auth", "type": "backend", "label": "auth-service", "sublabel": ":8002 RS256签发" },
+    { "id": "edge", "type": "frontend", "label": "边缘节点/Go", "sublabel": "danmaku-edge等" }
+  ],
+  "segments": [
+    { "from": 150, "to": 335, "label": "阶段 1：登录签发与公钥分发" },
+    { "from": 350, "to": 555, "label": "阶段 2：请求限流与本地零 RPC 验签" },
+    { "from": 570, "to": 710, "label": "阶段 3：登出/封禁实时全网撤销" }
+  ],
+  "messages": [
+    { "id": "a1", "from": "client", "to": "gw", "y": 175, "label": "POST /api/v1/auth/login (免JWT白名单)", "variant": "default" },
+    { "id": "a2", "from": "gw", "to": "auth", "y": 212, "label": "lb://auth-service 校验账号密码", "variant": "default" },
+    { "id": "a3", "from": "auth", "to": "client", "y": 248, "label": "私钥签发 RS256 Access+Refresh Token", "variant": "return" },
+    { "id": "a4", "from": "gw", "to": "auth", "y": 286, "label": "启动/周期拉取 /.well-known/jwks.json", "variant": "dashed" },
+    { "id": "a5", "from": "edge", "to": "auth", "y": 324, "label": "边缘节点本地缓存 RSA 公钥", "variant": "dashed" },
+
+    { "id": "a6", "from": "client", "to": "gw", "y": 375, "label": "携带 Bearer JWT 请求业务 API", "variant": "emphasis" },
+    { "id": "a7", "from": "gw", "to": "redis", "y": 412, "label": "Lua 令牌桶 (可信代理校验真实IP + 路由配额)", "variant": "security" },
+    { "id": "a8", "from": "redis", "to": "gw", "y": 448, "label": "放行 (超限返回 429)", "variant": "return" },
+    { "id": "a9", "from": "gw", "to": "redis", "y": 486, "label": "本地公钥验签 + 查 jti 黑名单", "variant": "security" },
+    { "id": "a10", "from": "gw", "to": "edge", "y": 524, "label": "清洗伪造头，注入 X-User-Id 路由下游", "variant": "emphasis" },
+
+    { "id": "a11", "from": "client", "to": "auth", "y": 595, "label": "POST /auth/logout 或管理员封禁", "variant": "default" },
+    { "id": "a12", "from": "auth", "to": "redis", "y": 632, "label": "写入 jti 黑名单并 Pub/Sub 广播撤销", "variant": "security" },
+    { "id": "a13", "from": "redis", "to": "edge", "y": 670, "label": "秒级推送至 Gateway 与边缘内存拦截", "variant": "dashed" }
+  ],
+  "activations": [
+    { "participant": "gw", "from": 370, "to": 530, "type": "security" },
+    { "participant": "auth", "from": 205, "to": 255, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "安全防伪造设计",
+      "items": [
+        "IpRateLimitFilter 仅当 remoteAddress 命中 trusted-proxies 白名单时采信 X-Forwarded-For，防止伪造请求头绕过限流。",
+        "JwtAuthenticationFilter 剥离外部伪造的 X-User-Id / X-User-Role，重新按 JWT 声明注入。"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "为什么从 HS256 升级为 RS256 + JWKS？",
+      "items": [
+        "对称密钥 HS256 一旦下发边缘节点就相当于交出签发权；非对称 RS256 仅 auth-service 持有私钥，边缘只拿公钥只读验签。",
+        "配合 Redis jti 撤销广播，兼顾「边缘无状态零 RPC 验签」与「毫秒级踢下线」。"
+      ]
+    }
+  ]
+}
