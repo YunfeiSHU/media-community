@@ -1,0 +1,15 @@
+{
+  "name": "media-platform-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Web packages for the media platform, including the unified player SDK.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test --test-isolation=none packages/player-sdk/test/player-sdk.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

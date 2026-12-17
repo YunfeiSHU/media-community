@@ -24,13 +24,13 @@
 | **REQ-1.2** | PostgreSQL 核心 Schema 与版本化迁移 + sqlc | ✅ 已验收 | [REQ-1.2](phase-1/REQ-1.2-postgres-schema.md) | `migrations/`、`sqlc.yaml`、`pkg/db/` | `feat(req-1.2)` |
 | **REQ-1.3** | 点播核心闭环（`media-vod` + `transcode-worker`） | ✅ 已验收 | [REQ-1.3](phase-1/REQ-1.3-vod-pipeline.md) | `app/media-vod`、`app/transcode-worker` | `feat(req-1.3)` |
 | **REQ-1.4** | 常规直播与聚合层（`live-ctrl` + `bff-web`） | ✅ 已验收 | [REQ-1.4](phase-1/REQ-1.4-live-bff.md) | `app/live-ctrl`、`app/bff-web` | `feat(req-1.4)` |
-| **REQ-1.5** | Web 统一播放器 SDK（Shaka / mpegts.js / hls.js） | ⏳ 进行中 | [REQ-1.5](phase-1/REQ-1.5-web-player-sdk.md) | `web/packages/player-sdk` | - |
+| **REQ-1.5** | Web 统一播放器 SDK（Shaka / mpegts.js / hls.js） | ✅ 已验收 | [REQ-1.5](phase-1/REQ-1.5-web-player-sdk.md) | `web/packages/player-sdk` | `feat(req-1.5)` |
 
 ### 阶段 2：超低延迟连麦 + 高并发弹幕与礼物系统
 
 | 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **REQ-2.1** | `live-ctrl` 集成 LiveKit 连麦管理与 Egress 混流 | ⏳ 待开始 | [REQ-2.1](phase-2/REQ-2.1-livekit-egress.md) | `pkg/media/livekit`、`app/live-ctrl` | - |
+| **REQ-2.1** | `live-ctrl` 集成 LiveKit 连麦管理与 Egress 混流 | ⏳ 进行中 | [REQ-2.1](phase-2/REQ-2.1-livekit-egress.md) | `pkg/media/livekit`、`app/live-ctrl` | - |
 | **REQ-2.2** | Web 端 CDN ↔ LiveKit 连麦平滑切换 | ⏳ 待开始 | [REQ-2.2](phase-2/REQ-2.2-web-rtc-switch.md) | `web/packages/player-sdk` | - |
 | **REQ-2.3** | `interact` 互动服务（礼物 Lua 扣款 + 弹幕聚合 + Centrifugo） | ⏳ 待开始 | [REQ-2.3](phase-2/REQ-2.3-interact-service.md) | `app/interact`、`pkg/media/centrifugo` | - |
 | **REQ-2.4** | Web 前端 Canvas 高性能弹幕引擎与礼物特效队列 | ⏳ 待开始 | [REQ-2.4](phase-2/REQ-2.4-danmaku-gift-ui.md) | `web/packages/danmaku-engine` | - |

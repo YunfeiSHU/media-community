@@ -1,0 +1,8 @@
+# Dependencies and local npm cache
+node_modules/
+.npm-tmp/
+
+# The repository root .gitignore ignores *.ts for temporary media segments.
+# Re-include the SDK TypeScript sources and tests.
+!*.ts
+!**/*.ts
