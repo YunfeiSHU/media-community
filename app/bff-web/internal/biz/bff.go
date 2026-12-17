@@ -3,6 +3,7 @@ package biz
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,6 +127,92 @@ func (uc *BffUsecase) ListVodVideos(ctx context.Context, req *bffwebv1.ListVodVi
 		Videos: resp.GetVideos(),
 		Page:   resp.GetPage(),
 	}, nil
+}
+
+// RecordVodWatchHistory forwards a watch progress snapshot for the caller.
+func (uc *BffUsecase) RecordVodWatchHistory(ctx context.Context, req *bffwebv1.RecordVodWatchHistoryRequest) (*bffwebv1.RecordVodWatchHistoryResponse, error) {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.RecordWatchHistory(ctx, &vodv1.RecordWatchHistoryRequest{
+		UserUid:     uid,
+		VideoId:     videoID,
+		Episode:     req.GetEpisode(),
+		PositionSec: req.GetPositionSec(),
+		DurationSec: req.GetDurationSec(),
+		Title:       req.GetTitle(),
+		CoverPath:   req.GetCoverPath(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.RecordVodWatchHistoryResponse{Item: resp.GetItem()}, nil
+}
+
+// ListVodWatchHistory forwards a paginated history query for the caller.
+func (uc *BffUsecase) ListVodWatchHistory(ctx context.Context, req *bffwebv1.ListVodWatchHistoryRequest) (*bffwebv1.ListVodWatchHistoryResponse, error) {
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.ListWatchHistory(ctx, &vodv1.ListWatchHistoryRequest{
+		UserUid:        uid,
+		Page:           req.GetPage(),
+		OnlyUnfinished: req.GetOnlyUnfinished(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ListVodWatchHistoryResponse{
+		Items: resp.GetItems(),
+		Page:  resp.GetPage(),
+	}, nil
+}
+
+// DeleteVodWatchHistory deletes one history entry for the caller.
+func (uc *BffUsecase) DeleteVodWatchHistory(ctx context.Context, req *bffwebv1.DeleteVodWatchHistoryRequest) (*bffwebv1.DeleteVodWatchHistoryResponse, error) {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.DeleteWatchHistoryItem(ctx, &vodv1.DeleteWatchHistoryItemRequest{
+		UserUid: uid,
+		VideoId: videoID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.DeleteVodWatchHistoryResponse{Deleted: resp.GetDeleted()}, nil
+}
+
+// ClearVodWatchHistory clears every history entry for the caller.
+func (uc *BffUsecase) ClearVodWatchHistory(ctx context.Context, req *bffwebv1.ClearVodWatchHistoryRequest) (*bffwebv1.ClearVodWatchHistoryResponse, error) {
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.ClearWatchHistory(ctx, &vodv1.ClearWatchHistoryRequest{UserUid: uid})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ClearVodWatchHistoryResponse{DeletedCount: resp.GetDeletedCount()}, nil
 }
 
 // GetVodPlayback aggregates video metadata, GSLB DASH/HLS lines, and DRM PlayToken concurrently.

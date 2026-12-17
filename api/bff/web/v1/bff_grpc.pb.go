@@ -19,15 +19,19 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BffWebService_CreateVodUpload_FullMethodName   = "/bff.web.v1.BffWebService/CreateVodUpload"
-	BffWebService_CompleteVodUpload_FullMethodName = "/bff.web.v1.BffWebService/CompleteVodUpload"
-	BffWebService_GetVodPlayback_FullMethodName    = "/bff.web.v1.BffWebService/GetVodPlayback"
-	BffWebService_ListVodVideos_FullMethodName     = "/bff.web.v1.BffWebService/ListVodVideos"
-	BffWebService_CreateLiveRoom_FullMethodName    = "/bff.web.v1.BffWebService/CreateLiveRoom"
-	BffWebService_EnterLiveRoom_FullMethodName     = "/bff.web.v1.BffWebService/EnterLiveRoom"
-	BffWebService_JoinLinkMic_FullMethodName       = "/bff.web.v1.BffWebService/JoinLinkMic"
-	BffWebService_SendDanmaku_FullMethodName       = "/bff.web.v1.BffWebService/SendDanmaku"
-	BffWebService_SendGift_FullMethodName          = "/bff.web.v1.BffWebService/SendGift"
+	BffWebService_CreateVodUpload_FullMethodName       = "/bff.web.v1.BffWebService/CreateVodUpload"
+	BffWebService_CompleteVodUpload_FullMethodName     = "/bff.web.v1.BffWebService/CompleteVodUpload"
+	BffWebService_GetVodPlayback_FullMethodName        = "/bff.web.v1.BffWebService/GetVodPlayback"
+	BffWebService_ListVodVideos_FullMethodName         = "/bff.web.v1.BffWebService/ListVodVideos"
+	BffWebService_RecordVodWatchHistory_FullMethodName = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
+	BffWebService_ListVodWatchHistory_FullMethodName   = "/bff.web.v1.BffWebService/ListVodWatchHistory"
+	BffWebService_DeleteVodWatchHistory_FullMethodName = "/bff.web.v1.BffWebService/DeleteVodWatchHistory"
+	BffWebService_ClearVodWatchHistory_FullMethodName  = "/bff.web.v1.BffWebService/ClearVodWatchHistory"
+	BffWebService_CreateLiveRoom_FullMethodName        = "/bff.web.v1.BffWebService/CreateLiveRoom"
+	BffWebService_EnterLiveRoom_FullMethodName         = "/bff.web.v1.BffWebService/EnterLiveRoom"
+	BffWebService_JoinLinkMic_FullMethodName           = "/bff.web.v1.BffWebService/JoinLinkMic"
+	BffWebService_SendDanmaku_FullMethodName           = "/bff.web.v1.BffWebService/SendDanmaku"
+	BffWebService_SendGift_FullMethodName              = "/bff.web.v1.BffWebService/SendGift"
 )
 
 // BffWebServiceClient is the client API for BffWebService service.
@@ -38,6 +42,10 @@ type BffWebServiceClient interface {
 	CompleteVodUpload(ctx context.Context, in *CompleteVodUploadRequest, opts ...grpc.CallOption) (*CompleteVodUploadResponse, error)
 	GetVodPlayback(ctx context.Context, in *GetVodPlaybackRequest, opts ...grpc.CallOption) (*GetVodPlaybackResponse, error)
 	ListVodVideos(ctx context.Context, in *ListVodVideosRequest, opts ...grpc.CallOption) (*ListVodVideosResponse, error)
+	RecordVodWatchHistory(ctx context.Context, in *RecordVodWatchHistoryRequest, opts ...grpc.CallOption) (*RecordVodWatchHistoryResponse, error)
+	ListVodWatchHistory(ctx context.Context, in *ListVodWatchHistoryRequest, opts ...grpc.CallOption) (*ListVodWatchHistoryResponse, error)
+	DeleteVodWatchHistory(ctx context.Context, in *DeleteVodWatchHistoryRequest, opts ...grpc.CallOption) (*DeleteVodWatchHistoryResponse, error)
+	ClearVodWatchHistory(ctx context.Context, in *ClearVodWatchHistoryRequest, opts ...grpc.CallOption) (*ClearVodWatchHistoryResponse, error)
 	CreateLiveRoom(ctx context.Context, in *CreateLiveRoomRequest, opts ...grpc.CallOption) (*CreateLiveRoomResponse, error)
 	EnterLiveRoom(ctx context.Context, in *EnterLiveRoomRequest, opts ...grpc.CallOption) (*EnterLiveRoomResponse, error)
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
@@ -87,6 +95,46 @@ func (c *bffWebServiceClient) ListVodVideos(ctx context.Context, in *ListVodVide
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListVodVideosResponse)
 	err := c.cc.Invoke(ctx, BffWebService_ListVodVideos_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) RecordVodWatchHistory(ctx context.Context, in *RecordVodWatchHistoryRequest, opts ...grpc.CallOption) (*RecordVodWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecordVodWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, BffWebService_RecordVodWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ListVodWatchHistory(ctx context.Context, in *ListVodWatchHistoryRequest, opts ...grpc.CallOption) (*ListVodWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListVodWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ListVodWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) DeleteVodWatchHistory(ctx context.Context, in *DeleteVodWatchHistoryRequest, opts ...grpc.CallOption) (*DeleteVodWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteVodWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, BffWebService_DeleteVodWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ClearVodWatchHistory(ctx context.Context, in *ClearVodWatchHistoryRequest, opts ...grpc.CallOption) (*ClearVodWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClearVodWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ClearVodWatchHistory_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +199,10 @@ type BffWebServiceServer interface {
 	CompleteVodUpload(context.Context, *CompleteVodUploadRequest) (*CompleteVodUploadResponse, error)
 	GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error)
 	ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error)
+	RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error)
+	ListVodWatchHistory(context.Context, *ListVodWatchHistoryRequest) (*ListVodWatchHistoryResponse, error)
+	DeleteVodWatchHistory(context.Context, *DeleteVodWatchHistoryRequest) (*DeleteVodWatchHistoryResponse, error)
+	ClearVodWatchHistory(context.Context, *ClearVodWatchHistoryRequest) (*ClearVodWatchHistoryResponse, error)
 	CreateLiveRoom(context.Context, *CreateLiveRoomRequest) (*CreateLiveRoomResponse, error)
 	EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
@@ -177,6 +229,18 @@ func (UnimplementedBffWebServiceServer) GetVodPlayback(context.Context, *GetVodP
 }
 func (UnimplementedBffWebServiceServer) ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListVodVideos not implemented")
+}
+func (UnimplementedBffWebServiceServer) RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RecordVodWatchHistory not implemented")
+}
+func (UnimplementedBffWebServiceServer) ListVodWatchHistory(context.Context, *ListVodWatchHistoryRequest) (*ListVodWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListVodWatchHistory not implemented")
+}
+func (UnimplementedBffWebServiceServer) DeleteVodWatchHistory(context.Context, *DeleteVodWatchHistoryRequest) (*DeleteVodWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteVodWatchHistory not implemented")
+}
+func (UnimplementedBffWebServiceServer) ClearVodWatchHistory(context.Context, *ClearVodWatchHistoryRequest) (*ClearVodWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ClearVodWatchHistory not implemented")
 }
 func (UnimplementedBffWebServiceServer) CreateLiveRoom(context.Context, *CreateLiveRoomRequest) (*CreateLiveRoomResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateLiveRoom not implemented")
@@ -282,6 +346,78 @@ func _BffWebService_ListVodVideos_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BffWebServiceServer).ListVodVideos(ctx, req.(*ListVodVideosRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_RecordVodWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecordVodWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).RecordVodWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_RecordVodWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).RecordVodWatchHistory(ctx, req.(*RecordVodWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ListVodWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListVodWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ListVodWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ListVodWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ListVodWatchHistory(ctx, req.(*ListVodWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_DeleteVodWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteVodWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).DeleteVodWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_DeleteVodWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).DeleteVodWatchHistory(ctx, req.(*DeleteVodWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ClearVodWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClearVodWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ClearVodWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ClearVodWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ClearVodWatchHistory(ctx, req.(*ClearVodWatchHistoryRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -398,6 +534,22 @@ var BffWebService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListVodVideos",
 			Handler:    _BffWebService_ListVodVideos_Handler,
+		},
+		{
+			MethodName: "RecordVodWatchHistory",
+			Handler:    _BffWebService_RecordVodWatchHistory_Handler,
+		},
+		{
+			MethodName: "ListVodWatchHistory",
+			Handler:    _BffWebService_ListVodWatchHistory_Handler,
+		},
+		{
+			MethodName: "DeleteVodWatchHistory",
+			Handler:    _BffWebService_DeleteVodWatchHistory_Handler,
+		},
+		{
+			MethodName: "ClearVodWatchHistory",
+			Handler:    _BffWebService_ClearVodWatchHistory_Handler,
 		},
 		{
 			MethodName: "CreateLiveRoom",

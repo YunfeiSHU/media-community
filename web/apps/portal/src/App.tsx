@@ -10,6 +10,7 @@ import { VodPlayerPage } from './pages/VodPlayerPage.tsx';
 import { VodUploadStudioPage } from './pages/VodUploadStudioPage.tsx';
 import { LiveAnchorStudioPage } from './pages/LiveAnchorStudioPage.tsx';
 import { QoeMonitorPage } from './pages/QoeMonitorPage.tsx';
+import { WatchHistoryPage } from './pages/WatchHistoryPage.tsx';
 
 interface LocationState {
   pathname: string;
@@ -29,6 +30,7 @@ const PAGE_TITLES: Record<string, string> = {
   liveRoom: 'LIVE STREAM · 直播间',
   vod: 'CINEVAULT · 4K 点播影院',
   vodDetail: 'CINEVAULT · 播放',
+  history: 'CINEVAULT · 观看历史',
   upload: 'STREAMING 创作中心 · 上传工作台',
   liveStudio: 'STREAMING 开播控台',
   qoe: 'STREAMING 质量与调度中心',
@@ -86,6 +88,8 @@ export default function App() {
       case 'vod':
       case 'vodDetail':
         return <VodPlayerPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;
+      case 'history':
+        return <WatchHistoryPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;
       case 'upload':
         return <VodUploadStudioPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;
       case 'liveStudio':

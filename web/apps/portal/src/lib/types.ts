@@ -115,6 +115,49 @@ export interface RawListVodVideosResponse {
   };
 }
 
+export interface RawWatchHistoryItem {
+  userUid?: string;
+  user_uid?: string;
+  videoId?: string;
+  video_id?: string;
+  episode?: number | string;
+  positionSec?: number | string;
+  position_sec?: number | string;
+  durationSec?: number | string;
+  duration_sec?: number | string;
+  progressPercent?: number | string;
+  progress_percent?: number | string;
+  completed?: boolean;
+  title?: string;
+  coverPath?: string;
+  cover_path?: string;
+  watchedAtUnix?: Int64Like;
+  watched_at_unix?: Int64Like;
+}
+
+export interface RawRecordVodWatchHistoryResponse {
+  item?: RawWatchHistoryItem;
+}
+
+export interface RawListVodWatchHistoryResponse {
+  items?: RawWatchHistoryItem[];
+  page?: {
+    page?: number | string;
+    pageSize?: number | string;
+    page_size?: number | string;
+    total?: Int64Like;
+  };
+}
+
+export interface RawDeleteVodWatchHistoryResponse {
+  deleted?: boolean;
+}
+
+export interface RawClearVodWatchHistoryResponse {
+  deletedCount?: Int64Like;
+  deleted_count?: Int64Like;
+}
+
 export interface RawCreateVodUploadResponse {
   videoId?: string;
   instantHit?: boolean;
@@ -253,6 +296,42 @@ export interface VodPlaybackSession {
   hevcEnabled: boolean;
   degradedModules: string[];
   source: 'backend' | 'demo';
+}
+
+export interface WatchHistoryItem {
+  userUid: string;
+  videoId: string;
+  episode: number;
+  positionSec: number;
+  durationSec: number;
+  progressPercent: number;
+  completed: boolean;
+  title: string;
+  coverPath: string;
+  watchedAtUnix: number;
+}
+
+export interface WatchHistoryPage {
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+export interface ListWatchHistoryResponse {
+  items: WatchHistoryItem[];
+  page: WatchHistoryPage;
+}
+
+export interface RecordWatchHistoryResult {
+  item: WatchHistoryItem | null;
+}
+
+export interface DeleteWatchHistoryResult {
+  deleted: boolean;
+}
+
+export interface ClearWatchHistoryResult {
+  deletedCount: number;
 }
 
 export interface UploadSession {

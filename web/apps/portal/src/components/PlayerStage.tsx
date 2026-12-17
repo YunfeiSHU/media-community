@@ -111,6 +111,12 @@ export interface PlayerStageProps {
   onStreamError?: (msg: string) => void;
   /** Stable media identity (videoId/episode or roomId) used to preserve currentTime across source reloads. */
   resumeKey?: string;
+  /** Initial resume position (seconds) applied once after metadata is ready. */
+  initialPositionSec?: number;
+  /** Called once after the initial resume seek is applied. */
+  onInitialPositionApplied?: (seconds: number) => void;
+  /** Called after a manual progress-bar drag or seek finishes. */
+  onSeekEnd?: (seconds: number) => void;
   /** Called when hls.js parses variant levels from the master playlist. */
   onHlsLevelsChange?: (levels: HlsLevelInfo[]) => void;
   /** Called when hls.js switches its active level (auto ABR or manual). */
@@ -181,6 +187,9 @@ export function PlayerStage(props: PlayerStageProps) {
     onOfflineAction,
     onStreamError,
     resumeKey = '',
+    initialPositionSec = 0,
+    onInitialPositionApplied,
+    onSeekEnd,
     onHlsLevelsChange,
     onActiveLevelChange,
     onVideoDuration,
@@ -207,6 +216,14 @@ export function PlayerStage(props: PlayerStageProps) {
   onActiveLevelChangeRef.current = onActiveLevelChange;
   const onVideoTimeUpdateRef = useRef(onVideoTimeUpdate);
   onVideoTimeUpdateRef.current = onVideoTimeUpdate;
+  const onInitialPositionAppliedRef = useRef(onInitialPositionApplied);
+  onInitialPositionAppliedRef.current = onInitialPositionApplied;
+  const onSeekEndRef = useRef(onSeekEnd);
+  onSeekEndRef.current = onSeekEnd;
+  const initialPositionRef = useRef(initialPositionSec);
+  initialPositionRef.current = initialPositionSec;
+  const initialSeekKeyRef = useRef('');
+  const seekTargetRef = useRef(0);
   const hlsInstanceRef = useRef<Hls | null>(null);
   const hlsLevelsRef = useRef<HlsLevelInfo[]>([]);
   const activeQualityIdRef = useRef(activeQualityId);
@@ -312,18 +329,18 @@ export function PlayerStage(props: PlayerStageProps) {
   }, []);
 
   const restorePendingTime = useCallback(
-    (video: HTMLVideoElement): void => {
+    (video: HTMLVideoElement): boolean => {
       const pending = pendingResumeRef.current;
       if (!pending || pending.key !== resumeKeyRef.current) {
-        return;
+        return false;
       }
       pendingResumeRef.current = null;
       if (!Number.isFinite(pending.time) || pending.time <= 0) {
-        return;
+        return false;
       }
       const mediaDuration = video.duration;
       if (mode === 'live' && !(Number.isFinite(mediaDuration) && mediaDuration > 0)) {
-        return;
+        return false;
       }
       const maxTime =
         Number.isFinite(mediaDuration) && mediaDuration > 0
@@ -337,8 +354,45 @@ export function PlayerStage(props: PlayerStageProps) {
       } catch {
         // Ignore seek errors before metadata is ready.
       }
+      return true;
     },
     [mode],
+  );
+
+  const applyInitialPosition = useCallback(
+    (video: HTMLVideoElement): boolean => {
+      if (normalizedVideoSrc === '') {
+        return false;
+      }
+      const target = initialPositionRef.current;
+      if (!Number.isFinite(target) || target <= 0) {
+        return false;
+      }
+      const key = resumeKeyRef.current;
+      if (initialSeekKeyRef.current === key) {
+        return false;
+      }
+      initialSeekKeyRef.current = key;
+      const mediaDuration = video.duration;
+      const maxTime =
+        Number.isFinite(mediaDuration) && mediaDuration > 0
+          ? Math.max(0, mediaDuration - 0.25)
+          : target;
+      const resolved = Math.min(target, maxTime);
+      if (resolved <= 0) {
+        return false;
+      }
+      try {
+        video.currentTime = resolved;
+        lastTimeRef.current = resolved;
+        onVideoTimeUpdateRef.current?.(resolved);
+      } catch {
+        // Ignore seek errors before metadata is ready.
+      }
+      onInitialPositionAppliedRef.current?.(resolved);
+      return true;
+    },
+    [normalizedVideoSrc],
   );
 
   // Create / destroy the real playback kernel (mpegts.js for FLV, hls.js or
@@ -377,7 +431,10 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     prevSourceRef.current = { src, resumeKey: currentResumeKey };
     const handleLoadedMetadata = (): void => {
-      restorePendingTime(video);
+      const restored = restorePendingTime(video);
+      if (!restored) {
+        applyInitialPosition(video);
+      }
     };
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
 
@@ -632,7 +689,7 @@ export function PlayerStage(props: PlayerStageProps) {
         }
       }
     };
-  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef, restorePendingTime]);
+  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef, restorePendingTime, applyInitialPosition]);
 
   // Apply quality changes directly onto the active hls.js instance without
   // recreating the player or resetting playback position.
@@ -750,6 +807,11 @@ export function PlayerStage(props: PlayerStageProps) {
 
   const seekTo = useCallback(
     (seconds: number) => {
+      if (!Number.isFinite(seconds)) {
+        return;
+      }
+      const upper = Number.isFinite(duration) && duration > 0 ? duration : Math.max(0, seconds);
+      seekTargetRef.current = clamp(seconds, 0, upper);
       const video = videoRef.current;
       if (normalizedVideoSrc && video) {
         try {
@@ -758,6 +820,7 @@ export function PlayerStage(props: PlayerStageProps) {
           const target = clamp(seconds, 0, maxDuration);
           video.currentTime = target;
           lastTimeRef.current = target;
+          seekTargetRef.current = target;
         } catch {
           // Ignore seek errors before metadata is ready.
         }
@@ -765,6 +828,15 @@ export function PlayerStage(props: PlayerStageProps) {
       onSeek(seconds);
     },
     [normalizedVideoSrc, duration, onSeek, videoRef],
+  );
+
+  const seekBy = useCallback(
+    (delta: number) => {
+      const target = clamp(currentTime + delta, 0, duration);
+      seekTo(target);
+      onSeekEndRef.current?.(target);
+    },
+    [currentTime, duration, seekTo],
   );
 
   const handleMuteButton = (): void => {
@@ -842,9 +914,13 @@ export function PlayerStage(props: PlayerStageProps) {
     if (mode !== 'vod') {
       return;
     }
+    const wasDragging = draggingRef.current;
     draggingRef.current = false;
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (wasDragging) {
+      onSeekEndRef.current?.(seekTargetRef.current);
     }
   };
 
@@ -854,11 +930,11 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      seekTo(clamp(currentTime - 5, 0, duration));
+      seekBy(-5);
       showControls();
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      seekTo(clamp(currentTime + 5, 0, duration));
+      seekBy(5);
       showControls();
     }
   };
@@ -904,7 +980,10 @@ export function PlayerStage(props: PlayerStageProps) {
           muted={normalizedVideoSrc ? effectiveMuted : true}
           preload={normalizedVideoSrc ? 'metadata' : undefined}
           onLoadedMetadata={(event) => {
-            restorePendingTime(event.currentTarget);
+            const restored = restorePendingTime(event.currentTarget);
+            if (!restored) {
+              applyInitialPosition(event.currentTarget);
+            }
             if (normalizedVideoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
               onVideoDuration?.(event.currentTarget.duration);
             }
@@ -1137,7 +1216,7 @@ export function PlayerStage(props: PlayerStageProps) {
                     type="button"
                     className="control-btn control-skip-btn"
                     aria-label="后退 10 秒"
-                    onClick={() => seekTo(clamp(currentTime - 10, 0, duration))}
+                    onClick={() => seekBy(-10)}
                   >
                     <RotateCcw size={17} aria-hidden="true" />
                     <span className="skip-num tabular-nums">10</span>
@@ -1146,7 +1225,7 @@ export function PlayerStage(props: PlayerStageProps) {
                     type="button"
                     className="control-btn control-skip-btn"
                     aria-label="前进 10 秒"
-                    onClick={() => seekTo(clamp(currentTime + 10, 0, duration))}
+                    onClick={() => seekBy(10)}
                   >
                     <RotateCw size={17} aria-hidden="true" />
                     <span className="skip-num tabular-nums">10</span>

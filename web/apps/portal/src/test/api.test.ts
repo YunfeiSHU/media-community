@@ -123,6 +123,56 @@ test('PortalApiClient calls all BFF and QoE endpoints with expected payloads', a
   assert.deepEqual(JSON.parse(String(calls[9]?.init?.body)), { events });
 });
 
+test('PortalApiClient calls all four watch history endpoints', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({ ok: true });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  await client.recordVodWatchHistory('vod/1', {
+    episode: 2,
+    positionSec: 120,
+    durationSec: 600,
+    title: '影片',
+    coverPath: '/vod-media/cover.jpg',
+  });
+  assert.equal(calls[0]?.url, 'http://bff.test/api/v1/vod/history/vod%2F1');
+  assert.equal(calls[0]?.init?.method, 'PUT');
+  assert.equal(new Headers(calls[0]?.init?.headers).get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+    episode: 2,
+    positionSec: 120,
+    durationSec: 600,
+    title: '影片',
+    coverPath: '/vod-media/cover.jpg',
+  });
+
+  await client.listVodWatchHistory({ page: 2, pageSize: 50, onlyUnfinished: true });
+  assert.equal(
+    calls[1]?.url,
+    'http://bff.test/api/v1/vod/history?page.page=2&page.pageSize=50&onlyUnfinished=true',
+  );
+  assert.equal(calls[1]?.init?.method, undefined);
+
+  await client.listVodWatchHistory();
+  assert.equal(
+    calls[2]?.url,
+    'http://bff.test/api/v1/vod/history?page.page=1&page.pageSize=100',
+  );
+
+  await client.deleteVodWatchHistory('vod/1');
+  assert.equal(calls[3]?.url, 'http://bff.test/api/v1/vod/history/vod%2F1');
+  assert.equal(calls[3]?.init?.method, 'DELETE');
+  assert.equal(calls[3]?.init?.body, undefined);
+  assert.equal(new Headers(calls[3]?.init?.headers).get('content-type'), null);
+
+  await client.clearVodWatchHistory();
+  assert.equal(calls[4]?.url, 'http://bff.test/api/v1/vod/history');
+  assert.equal(calls[4]?.init?.method, 'DELETE');
+});
+
 test('PortalApiClient surfaces structured HTTP errors', async () => {
   const client = new PortalApiClient({
     fetchImpl: async () =>

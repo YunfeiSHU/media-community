@@ -19,12 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	VodService_CreateUploadSession_FullMethodName   = "/vod.v1.VodService/CreateUploadSession"
-	VodService_CompleteUpload_FullMethodName        = "/vod.v1.VodService/CompleteUpload"
-	VodService_GetVideo_FullMethodName              = "/vod.v1.VodService/GetVideo"
-	VodService_ListVideos_FullMethodName            = "/vod.v1.VodService/ListVideos"
-	VodService_UpdateTranscodeResult_FullMethodName = "/vod.v1.VodService/UpdateTranscodeResult"
-	VodService_ApplyModerationResult_FullMethodName = "/vod.v1.VodService/ApplyModerationResult"
+	VodService_CreateUploadSession_FullMethodName    = "/vod.v1.VodService/CreateUploadSession"
+	VodService_CompleteUpload_FullMethodName         = "/vod.v1.VodService/CompleteUpload"
+	VodService_GetVideo_FullMethodName               = "/vod.v1.VodService/GetVideo"
+	VodService_ListVideos_FullMethodName             = "/vod.v1.VodService/ListVideos"
+	VodService_UpdateTranscodeResult_FullMethodName  = "/vod.v1.VodService/UpdateTranscodeResult"
+	VodService_ApplyModerationResult_FullMethodName  = "/vod.v1.VodService/ApplyModerationResult"
+	VodService_RecordWatchHistory_FullMethodName     = "/vod.v1.VodService/RecordWatchHistory"
+	VodService_ListWatchHistory_FullMethodName       = "/vod.v1.VodService/ListWatchHistory"
+	VodService_DeleteWatchHistoryItem_FullMethodName = "/vod.v1.VodService/DeleteWatchHistoryItem"
+	VodService_ClearWatchHistory_FullMethodName      = "/vod.v1.VodService/ClearWatchHistory"
 )
 
 // VodServiceClient is the client API for VodService service.
@@ -37,6 +41,10 @@ type VodServiceClient interface {
 	ListVideos(ctx context.Context, in *ListVideosRequest, opts ...grpc.CallOption) (*ListVideosResponse, error)
 	UpdateTranscodeResult(ctx context.Context, in *UpdateTranscodeResultRequest, opts ...grpc.CallOption) (*UpdateTranscodeResultResponse, error)
 	ApplyModerationResult(ctx context.Context, in *ApplyModerationResultRequest, opts ...grpc.CallOption) (*ApplyModerationResultResponse, error)
+	RecordWatchHistory(ctx context.Context, in *RecordWatchHistoryRequest, opts ...grpc.CallOption) (*RecordWatchHistoryResponse, error)
+	ListWatchHistory(ctx context.Context, in *ListWatchHistoryRequest, opts ...grpc.CallOption) (*ListWatchHistoryResponse, error)
+	DeleteWatchHistoryItem(ctx context.Context, in *DeleteWatchHistoryItemRequest, opts ...grpc.CallOption) (*DeleteWatchHistoryItemResponse, error)
+	ClearWatchHistory(ctx context.Context, in *ClearWatchHistoryRequest, opts ...grpc.CallOption) (*ClearWatchHistoryResponse, error)
 }
 
 type vodServiceClient struct {
@@ -107,6 +115,46 @@ func (c *vodServiceClient) ApplyModerationResult(ctx context.Context, in *ApplyM
 	return out, nil
 }
 
+func (c *vodServiceClient) RecordWatchHistory(ctx context.Context, in *RecordWatchHistoryRequest, opts ...grpc.CallOption) (*RecordWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RecordWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, VodService_RecordWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) ListWatchHistory(ctx context.Context, in *ListWatchHistoryRequest, opts ...grpc.CallOption) (*ListWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, VodService_ListWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) DeleteWatchHistoryItem(ctx context.Context, in *DeleteWatchHistoryItemRequest, opts ...grpc.CallOption) (*DeleteWatchHistoryItemResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteWatchHistoryItemResponse)
+	err := c.cc.Invoke(ctx, VodService_DeleteWatchHistoryItem_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) ClearWatchHistory(ctx context.Context, in *ClearWatchHistoryRequest, opts ...grpc.CallOption) (*ClearWatchHistoryResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClearWatchHistoryResponse)
+	err := c.cc.Invoke(ctx, VodService_ClearWatchHistory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // VodServiceServer is the server API for VodService service.
 // All implementations must embed UnimplementedVodServiceServer
 // for forward compatibility.
@@ -117,6 +165,10 @@ type VodServiceServer interface {
 	ListVideos(context.Context, *ListVideosRequest) (*ListVideosResponse, error)
 	UpdateTranscodeResult(context.Context, *UpdateTranscodeResultRequest) (*UpdateTranscodeResultResponse, error)
 	ApplyModerationResult(context.Context, *ApplyModerationResultRequest) (*ApplyModerationResultResponse, error)
+	RecordWatchHistory(context.Context, *RecordWatchHistoryRequest) (*RecordWatchHistoryResponse, error)
+	ListWatchHistory(context.Context, *ListWatchHistoryRequest) (*ListWatchHistoryResponse, error)
+	DeleteWatchHistoryItem(context.Context, *DeleteWatchHistoryItemRequest) (*DeleteWatchHistoryItemResponse, error)
+	ClearWatchHistory(context.Context, *ClearWatchHistoryRequest) (*ClearWatchHistoryResponse, error)
 	mustEmbedUnimplementedVodServiceServer()
 }
 
@@ -144,6 +196,18 @@ func (UnimplementedVodServiceServer) UpdateTranscodeResult(context.Context, *Upd
 }
 func (UnimplementedVodServiceServer) ApplyModerationResult(context.Context, *ApplyModerationResultRequest) (*ApplyModerationResultResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyModerationResult not implemented")
+}
+func (UnimplementedVodServiceServer) RecordWatchHistory(context.Context, *RecordWatchHistoryRequest) (*RecordWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RecordWatchHistory not implemented")
+}
+func (UnimplementedVodServiceServer) ListWatchHistory(context.Context, *ListWatchHistoryRequest) (*ListWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListWatchHistory not implemented")
+}
+func (UnimplementedVodServiceServer) DeleteWatchHistoryItem(context.Context, *DeleteWatchHistoryItemRequest) (*DeleteWatchHistoryItemResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteWatchHistoryItem not implemented")
+}
+func (UnimplementedVodServiceServer) ClearWatchHistory(context.Context, *ClearWatchHistoryRequest) (*ClearWatchHistoryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ClearWatchHistory not implemented")
 }
 func (UnimplementedVodServiceServer) mustEmbedUnimplementedVodServiceServer() {}
 func (UnimplementedVodServiceServer) testEmbeddedByValue()                    {}
@@ -274,6 +338,78 @@ func _VodService_ApplyModerationResult_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VodService_RecordWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RecordWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).RecordWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_RecordWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).RecordWatchHistory(ctx, req.(*RecordWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_ListWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).ListWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_ListWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).ListWatchHistory(ctx, req.(*ListWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_DeleteWatchHistoryItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteWatchHistoryItemRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).DeleteWatchHistoryItem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_DeleteWatchHistoryItem_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).DeleteWatchHistoryItem(ctx, req.(*DeleteWatchHistoryItemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_ClearWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClearWatchHistoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).ClearWatchHistory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_ClearWatchHistory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).ClearWatchHistory(ctx, req.(*ClearWatchHistoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // VodService_ServiceDesc is the grpc.ServiceDesc for VodService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -304,6 +440,22 @@ var VodService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyModerationResult",
 			Handler:    _VodService_ApplyModerationResult_Handler,
+		},
+		{
+			MethodName: "RecordWatchHistory",
+			Handler:    _VodService_RecordWatchHistory_Handler,
+		},
+		{
+			MethodName: "ListWatchHistory",
+			Handler:    _VodService_ListWatchHistory_Handler,
+		},
+		{
+			MethodName: "DeleteWatchHistoryItem",
+			Handler:    _VodService_DeleteWatchHistoryItem_Handler,
+		},
+		{
+			MethodName: "ClearWatchHistory",
+			Handler:    _VodService_ClearWatchHistory_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

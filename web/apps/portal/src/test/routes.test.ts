@@ -50,6 +50,10 @@ test('matchRoute resolves static and dynamic routes', () => {
   assert.equal(vodDetail.query.ep, '4');
   assert.equal(vodDetail.search, '?ep=4');
 
+  const history = matchRoute('/history');
+  assert.equal(history.name, 'history');
+  assert.deepEqual(history.params, {});
+
   assert.equal(matchRoute('/studio/upload').name, 'upload');
   assert.equal(matchRoute('/studio/live').name, 'liveStudio');
   assert.equal(matchRoute('/monitor/qoe').name, 'qoe');
@@ -74,6 +78,23 @@ test('buildLivePath and buildVodPath generate stable URLs', () => {
   assert.equal(buildVodPath('vod_demo_star_03', 4), '/vod/vod_demo_star_03?ep=4');
   assert.equal(buildVodPath('vod_demo_star_03', 0), '/vod/vod_demo_star_03');
   assert.equal(buildVodPath('vod_demo_star_03', Number.NaN), '/vod/vod_demo_star_03');
+  // Third parameter appends &t= preserving 2-argument backward compatibility.
+  assert.equal(
+    buildVodPath('vod_demo_star_03', 4, 125.9),
+    '/vod/vod_demo_star_03?ep=4&t=125',
+  );
+  assert.equal(
+    buildVodPath('vod_demo_star_03', undefined, 90.8),
+    '/vod/vod_demo_star_03?t=90',
+  );
+  assert.equal(
+    buildVodPath('vod_demo_star_03', 0, 0),
+    '/vod/vod_demo_star_03',
+  );
+  assert.equal(
+    buildVodPath('vod_demo_star_03', Number.NaN, Number.NaN),
+    '/vod/vod_demo_star_03',
+  );
 });
 
 test('resolveNavSection maps routes to navigation sections', () => {
@@ -82,6 +103,7 @@ test('resolveNavSection maps routes to navigation sections', () => {
   assert.equal(resolveNavSection('liveRoom'), 'live');
   assert.equal(resolveNavSection('vod'), 'vod');
   assert.equal(resolveNavSection('vodDetail'), 'vod');
+  assert.equal(resolveNavSection('history'), 'history');
   assert.equal(resolveNavSection('upload'), 'upload');
   assert.equal(resolveNavSection('liveStudio'), 'liveStudio');
   assert.equal(resolveNavSection('qoe'), 'qoe');
@@ -89,19 +111,33 @@ test('resolveNavSection maps routes to navigation sections', () => {
 });
 
 test('NAV_ITEMS and isNavItemActive cover all sections', () => {
-  assert.equal(NAV_ITEMS.length, 6);
+  assert.equal(NAV_ITEMS.length, 7);
   assert.deepEqual(
     NAV_ITEMS.map((item) => item.section),
-    ['home', 'live', 'vod', 'upload', 'liveStudio', 'qoe'],
+    ['home', 'live', 'vod', 'history', 'upload', 'liveStudio', 'qoe'],
   );
+  const vodIndex = NAV_ITEMS.findIndex((item) => item.section === 'vod');
+  const historyIndex = NAV_ITEMS.findIndex((item) => item.section === 'history');
+  const uploadIndex = NAV_ITEMS.findIndex((item) => item.section === 'upload');
+  assert.ok(vodIndex >= 0 && historyIndex === vodIndex + 1 && uploadIndex === historyIndex + 1);
+  assert.equal(NAV_ITEMS[historyIndex]?.label, '历史');
+  assert.equal(NAV_ITEMS[historyIndex]?.to, '/history');
+
   const liveRoomRoute = matchRoute('/live/room_1');
   const activeLabels = NAV_ITEMS.filter((item) => isNavItemActive(item, liveRoomRoute)).map(
     (item) => item.label,
   );
   assert.deepEqual(activeLabels, ['直播']);
 
+  const historyRoute = matchRoute('/history');
+  assert.equal(isNavItemActive(NAV_ITEMS[historyIndex]!, historyRoute), true);
+  assert.equal(
+    NAV_ITEMS.filter((item) => isNavItemActive(item, historyRoute)).map((item) => item.label).join(','),
+    '历史',
+  );
+
   const uploadRoute = matchRoute('/studio/upload');
-  assert.equal(isNavItemActive(NAV_ITEMS[3]!, uploadRoute), true);
+  assert.equal(isNavItemActive(NAV_ITEMS[uploadIndex]!, uploadRoute), true);
   assert.equal(isNavItemActive(NAV_ITEMS[0]!, uploadRoute), false);
   assert.equal(isNavItemActive(NAV_ITEMS[0]!, matchRoute('/missing')), false);
 });

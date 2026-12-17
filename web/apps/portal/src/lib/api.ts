@@ -5,14 +5,18 @@
 
 import type {
   ApiErrorBody,
+  RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
   RawCreateLiveRoomResponse,
   RawCreateVodUploadResponse,
+  RawDeleteVodWatchHistoryResponse,
   RawEnterLiveRoomResponse,
   RawGetVodPlaybackResponse,
   RawJoinLinkMicResponse,
+  RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawQoeReportResponse,
+  RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
 } from './types.ts';
@@ -73,6 +77,20 @@ export interface ListVodVideosParams {
   pageSize?: number;
   ownerUid?: string;
   onlyReady?: boolean;
+}
+
+export interface ListVodWatchHistoryParams {
+  page?: number;
+  pageSize?: number;
+  onlyUnfinished?: boolean;
+}
+
+export interface RecordVodWatchHistoryBody {
+  episode?: number;
+  positionSec?: number;
+  durationSec?: number;
+  title?: string;
+  coverPath?: string;
 }
 
 export interface StreamParams {
@@ -234,6 +252,43 @@ export class PortalApiClient {
     return this.request<RawGetVodPlaybackResponse>(
       `/api/v1/vod/videos/${encodeURIComponent(videoId)}/playback${query}`,
     );
+  }
+
+  async recordVodWatchHistory(
+    videoId: string,
+    body: RecordVodWatchHistoryBody,
+  ): Promise<RawRecordVodWatchHistoryResponse> {
+    return this.request<RawRecordVodWatchHistoryResponse>(
+      `/api/v1/vod/history/${encodeURIComponent(videoId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async listVodWatchHistory(
+    params: ListVodWatchHistoryParams = {},
+  ): Promise<RawListVodWatchHistoryResponse> {
+    const query = buildQuery({
+      'page.page': params.page ?? 1,
+      'page.pageSize': params.pageSize ?? 100,
+      onlyUnfinished: params.onlyUnfinished,
+    });
+    return this.request<RawListVodWatchHistoryResponse>(`/api/v1/vod/history${query}`);
+  }
+
+  async deleteVodWatchHistory(videoId: string): Promise<RawDeleteVodWatchHistoryResponse> {
+    return this.request<RawDeleteVodWatchHistoryResponse>(
+      `/api/v1/vod/history/${encodeURIComponent(videoId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async clearVodWatchHistory(): Promise<RawClearVodWatchHistoryResponse> {
+    return this.request<RawClearVodWatchHistoryResponse>('/api/v1/vod/history', {
+      method: 'DELETE',
+    });
   }
 
   async createVodUpload(body: CreateVodUploadBody): Promise<RawCreateVodUploadResponse> {

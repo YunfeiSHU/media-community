@@ -983,6 +983,554 @@ func (x *ApplyModerationResultResponse) GetStatus() VideoStatus {
 	return VideoStatus_VIDEO_STATUS_UNSPECIFIED
 }
 
+type WatchHistoryItem struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	UserUid         string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	VideoId         string                 `protobuf:"bytes,2,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	Episode         int32                  `protobuf:"varint,3,opt,name=episode,proto3" json:"episode,omitempty"`
+	PositionSec     int32                  `protobuf:"varint,4,opt,name=position_sec,json=positionSec,proto3" json:"position_sec,omitempty"`
+	DurationSec     int32                  `protobuf:"varint,5,opt,name=duration_sec,json=durationSec,proto3" json:"duration_sec,omitempty"`
+	ProgressPercent int32                  `protobuf:"varint,6,opt,name=progress_percent,json=progressPercent,proto3" json:"progress_percent,omitempty"`
+	Completed       bool                   `protobuf:"varint,7,opt,name=completed,proto3" json:"completed,omitempty"`
+	Title           string                 `protobuf:"bytes,8,opt,name=title,proto3" json:"title,omitempty"`
+	CoverPath       string                 `protobuf:"bytes,9,opt,name=cover_path,json=coverPath,proto3" json:"cover_path,omitempty"`
+	WatchedAtUnix   int64                  `protobuf:"varint,10,opt,name=watched_at_unix,json=watchedAtUnix,proto3" json:"watched_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *WatchHistoryItem) Reset() {
+	*x = WatchHistoryItem{}
+	mi := &file_vod_v1_vod_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchHistoryItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchHistoryItem) ProtoMessage() {}
+
+func (x *WatchHistoryItem) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchHistoryItem.ProtoReflect.Descriptor instead.
+func (*WatchHistoryItem) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *WatchHistoryItem) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *WatchHistoryItem) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *WatchHistoryItem) GetEpisode() int32 {
+	if x != nil {
+		return x.Episode
+	}
+	return 0
+}
+
+func (x *WatchHistoryItem) GetPositionSec() int32 {
+	if x != nil {
+		return x.PositionSec
+	}
+	return 0
+}
+
+func (x *WatchHistoryItem) GetDurationSec() int32 {
+	if x != nil {
+		return x.DurationSec
+	}
+	return 0
+}
+
+func (x *WatchHistoryItem) GetProgressPercent() int32 {
+	if x != nil {
+		return x.ProgressPercent
+	}
+	return 0
+}
+
+func (x *WatchHistoryItem) GetCompleted() bool {
+	if x != nil {
+		return x.Completed
+	}
+	return false
+}
+
+func (x *WatchHistoryItem) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *WatchHistoryItem) GetCoverPath() string {
+	if x != nil {
+		return x.CoverPath
+	}
+	return ""
+}
+
+func (x *WatchHistoryItem) GetWatchedAtUnix() int64 {
+	if x != nil {
+		return x.WatchedAtUnix
+	}
+	return 0
+}
+
+type RecordWatchHistoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUid       string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	VideoId       string                 `protobuf:"bytes,2,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	Episode       int32                  `protobuf:"varint,3,opt,name=episode,proto3" json:"episode,omitempty"`
+	PositionSec   int32                  `protobuf:"varint,4,opt,name=position_sec,json=positionSec,proto3" json:"position_sec,omitempty"`
+	DurationSec   int32                  `protobuf:"varint,5,opt,name=duration_sec,json=durationSec,proto3" json:"duration_sec,omitempty"`
+	Title         string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"`
+	CoverPath     string                 `protobuf:"bytes,7,opt,name=cover_path,json=coverPath,proto3" json:"cover_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordWatchHistoryRequest) Reset() {
+	*x = RecordWatchHistoryRequest{}
+	mi := &file_vod_v1_vod_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordWatchHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordWatchHistoryRequest) ProtoMessage() {}
+
+func (x *RecordWatchHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordWatchHistoryRequest.ProtoReflect.Descriptor instead.
+func (*RecordWatchHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RecordWatchHistoryRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *RecordWatchHistoryRequest) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *RecordWatchHistoryRequest) GetEpisode() int32 {
+	if x != nil {
+		return x.Episode
+	}
+	return 0
+}
+
+func (x *RecordWatchHistoryRequest) GetPositionSec() int32 {
+	if x != nil {
+		return x.PositionSec
+	}
+	return 0
+}
+
+func (x *RecordWatchHistoryRequest) GetDurationSec() int32 {
+	if x != nil {
+		return x.DurationSec
+	}
+	return 0
+}
+
+func (x *RecordWatchHistoryRequest) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *RecordWatchHistoryRequest) GetCoverPath() string {
+	if x != nil {
+		return x.CoverPath
+	}
+	return ""
+}
+
+type RecordWatchHistoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Item          *WatchHistoryItem      `protobuf:"bytes,1,opt,name=item,proto3" json:"item,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordWatchHistoryResponse) Reset() {
+	*x = RecordWatchHistoryResponse{}
+	mi := &file_vod_v1_vod_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordWatchHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordWatchHistoryResponse) ProtoMessage() {}
+
+func (x *RecordWatchHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordWatchHistoryResponse.ProtoReflect.Descriptor instead.
+func (*RecordWatchHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *RecordWatchHistoryResponse) GetItem() *WatchHistoryItem {
+	if x != nil {
+		return x.Item
+	}
+	return nil
+}
+
+type ListWatchHistoryRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	UserUid        string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	Page           *v1.PageRequest        `protobuf:"bytes,2,opt,name=page,proto3" json:"page,omitempty"`
+	OnlyUnfinished bool                   `protobuf:"varint,3,opt,name=only_unfinished,json=onlyUnfinished,proto3" json:"only_unfinished,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListWatchHistoryRequest) Reset() {
+	*x = ListWatchHistoryRequest{}
+	mi := &file_vod_v1_vod_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWatchHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWatchHistoryRequest) ProtoMessage() {}
+
+func (x *ListWatchHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWatchHistoryRequest.ProtoReflect.Descriptor instead.
+func (*ListWatchHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ListWatchHistoryRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *ListWatchHistoryRequest) GetPage() *v1.PageRequest {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
+func (x *ListWatchHistoryRequest) GetOnlyUnfinished() bool {
+	if x != nil {
+		return x.OnlyUnfinished
+	}
+	return false
+}
+
+type ListWatchHistoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*WatchHistoryItem    `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	Page          *v1.PageResponse       `protobuf:"bytes,2,opt,name=page,proto3" json:"page,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWatchHistoryResponse) Reset() {
+	*x = ListWatchHistoryResponse{}
+	mi := &file_vod_v1_vod_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWatchHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWatchHistoryResponse) ProtoMessage() {}
+
+func (x *ListWatchHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWatchHistoryResponse.ProtoReflect.Descriptor instead.
+func (*ListWatchHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListWatchHistoryResponse) GetItems() []*WatchHistoryItem {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *ListWatchHistoryResponse) GetPage() *v1.PageResponse {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
+type DeleteWatchHistoryItemRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUid       string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	VideoId       string                 `protobuf:"bytes,2,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteWatchHistoryItemRequest) Reset() {
+	*x = DeleteWatchHistoryItemRequest{}
+	mi := &file_vod_v1_vod_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteWatchHistoryItemRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteWatchHistoryItemRequest) ProtoMessage() {}
+
+func (x *DeleteWatchHistoryItemRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteWatchHistoryItemRequest.ProtoReflect.Descriptor instead.
+func (*DeleteWatchHistoryItemRequest) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DeleteWatchHistoryItemRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *DeleteWatchHistoryItemRequest) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+type DeleteWatchHistoryItemResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Deleted       bool                   `protobuf:"varint,1,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteWatchHistoryItemResponse) Reset() {
+	*x = DeleteWatchHistoryItemResponse{}
+	mi := &file_vod_v1_vod_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteWatchHistoryItemResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteWatchHistoryItemResponse) ProtoMessage() {}
+
+func (x *DeleteWatchHistoryItemResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteWatchHistoryItemResponse.ProtoReflect.Descriptor instead.
+func (*DeleteWatchHistoryItemResponse) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DeleteWatchHistoryItemResponse) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+type ClearWatchHistoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUid       string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearWatchHistoryRequest) Reset() {
+	*x = ClearWatchHistoryRequest{}
+	mi := &file_vod_v1_vod_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearWatchHistoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearWatchHistoryRequest) ProtoMessage() {}
+
+func (x *ClearWatchHistoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearWatchHistoryRequest.ProtoReflect.Descriptor instead.
+func (*ClearWatchHistoryRequest) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ClearWatchHistoryRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+type ClearWatchHistoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeletedCount  int64                  `protobuf:"varint,1,opt,name=deleted_count,json=deletedCount,proto3" json:"deleted_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClearWatchHistoryResponse) Reset() {
+	*x = ClearWatchHistoryResponse{}
+	mi := &file_vod_v1_vod_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClearWatchHistoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClearWatchHistoryResponse) ProtoMessage() {}
+
+func (x *ClearWatchHistoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_vod_v1_vod_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClearWatchHistoryResponse.ProtoReflect.Descriptor instead.
+func (*ClearWatchHistoryResponse) Descriptor() ([]byte, []int) {
+	return file_vod_v1_vod_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ClearWatchHistoryResponse) GetDeletedCount() int64 {
+	if x != nil {
+		return x.DeletedCount
+	}
+	return 0
+}
+
 var File_vod_v1_vod_proto protoreflect.FileDescriptor
 
 const file_vod_v1_vod_proto_rawDesc = "" +
@@ -1070,7 +1618,47 @@ const file_vod_v1_vod_proto_rawDesc = "" +
 	"\faudit_status\x18\x02 \x01(\x0e2\x1b.common.v1.MediaAuditStatusR\vauditStatus\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\"L\n" +
 	"\x1dApplyModerationResultResponse\x12+\n" +
-	"\x06status\x18\x01 \x01(\x0e2\x13.vod.v1.VideoStatusR\x06status*\xcb\x01\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x13.vod.v1.VideoStatusR\x06status\"\xce\x02\n" +
+	"\x10WatchHistoryItem\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12\x19\n" +
+	"\bvideo_id\x18\x02 \x01(\tR\avideoId\x12\x18\n" +
+	"\aepisode\x18\x03 \x01(\x05R\aepisode\x12!\n" +
+	"\fposition_sec\x18\x04 \x01(\x05R\vpositionSec\x12!\n" +
+	"\fduration_sec\x18\x05 \x01(\x05R\vdurationSec\x12)\n" +
+	"\x10progress_percent\x18\x06 \x01(\x05R\x0fprogressPercent\x12\x1c\n" +
+	"\tcompleted\x18\a \x01(\bR\tcompleted\x12\x14\n" +
+	"\x05title\x18\b \x01(\tR\x05title\x12\x1d\n" +
+	"\n" +
+	"cover_path\x18\t \x01(\tR\tcoverPath\x12&\n" +
+	"\x0fwatched_at_unix\x18\n" +
+	" \x01(\x03R\rwatchedAtUnix\"\xe6\x01\n" +
+	"\x19RecordWatchHistoryRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12\x19\n" +
+	"\bvideo_id\x18\x02 \x01(\tR\avideoId\x12\x18\n" +
+	"\aepisode\x18\x03 \x01(\x05R\aepisode\x12!\n" +
+	"\fposition_sec\x18\x04 \x01(\x05R\vpositionSec\x12!\n" +
+	"\fduration_sec\x18\x05 \x01(\x05R\vdurationSec\x12\x14\n" +
+	"\x05title\x18\x06 \x01(\tR\x05title\x12\x1d\n" +
+	"\n" +
+	"cover_path\x18\a \x01(\tR\tcoverPath\"J\n" +
+	"\x1aRecordWatchHistoryResponse\x12,\n" +
+	"\x04item\x18\x01 \x01(\v2\x18.vod.v1.WatchHistoryItemR\x04item\"\x89\x01\n" +
+	"\x17ListWatchHistoryRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12*\n" +
+	"\x04page\x18\x02 \x01(\v2\x16.common.v1.PageRequestR\x04page\x12'\n" +
+	"\x0fonly_unfinished\x18\x03 \x01(\bR\x0eonlyUnfinished\"w\n" +
+	"\x18ListWatchHistoryResponse\x12.\n" +
+	"\x05items\x18\x01 \x03(\v2\x18.vod.v1.WatchHistoryItemR\x05items\x12+\n" +
+	"\x04page\x18\x02 \x01(\v2\x17.common.v1.PageResponseR\x04page\"U\n" +
+	"\x1dDeleteWatchHistoryItemRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12\x19\n" +
+	"\bvideo_id\x18\x02 \x01(\tR\avideoId\":\n" +
+	"\x1eDeleteWatchHistoryItemResponse\x12\x18\n" +
+	"\adeleted\x18\x01 \x01(\bR\adeleted\"5\n" +
+	"\x18ClearWatchHistoryRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\"@\n" +
+	"\x19ClearWatchHistoryResponse\x12#\n" +
+	"\rdeleted_count\x18\x01 \x01(\x03R\fdeletedCount*\xcb\x01\n" +
 	"\vVideoStatus\x12\x1c\n" +
 	"\x18VIDEO_STATUS_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16VIDEO_STATUS_UPLOADING\x10\x01\x12\x1c\n" +
@@ -1078,7 +1666,7 @@ const file_vod_v1_vod_proto_rawDesc = "" +
 	"\x15VIDEO_STATUS_AUDITING\x10\x03\x12\x16\n" +
 	"\x12VIDEO_STATUS_READY\x10\x04\x12\x18\n" +
 	"\x14VIDEO_STATUS_BLOCKED\x10\x05\x12\x17\n" +
-	"\x13VIDEO_STATUS_FAILED\x10\x062\x8d\x04\n" +
+	"\x13VIDEO_STATUS_FAILED\x10\x062\x84\a\n" +
 	"\n" +
 	"VodService\x12^\n" +
 	"\x13CreateUploadSession\x12\".vod.v1.CreateUploadSessionRequest\x1a#.vod.v1.CreateUploadSessionResponse\x12O\n" +
@@ -1087,7 +1675,11 @@ const file_vod_v1_vod_proto_rawDesc = "" +
 	"\n" +
 	"ListVideos\x12\x19.vod.v1.ListVideosRequest\x1a\x1a.vod.v1.ListVideosResponse\x12d\n" +
 	"\x15UpdateTranscodeResult\x12$.vod.v1.UpdateTranscodeResultRequest\x1a%.vod.v1.UpdateTranscodeResultResponse\x12d\n" +
-	"\x15ApplyModerationResult\x12$.vod.v1.ApplyModerationResultRequest\x1a%.vod.v1.ApplyModerationResultResponseB\x88\x01\n" +
+	"\x15ApplyModerationResult\x12$.vod.v1.ApplyModerationResultRequest\x1a%.vod.v1.ApplyModerationResultResponse\x12[\n" +
+	"\x12RecordWatchHistory\x12!.vod.v1.RecordWatchHistoryRequest\x1a\".vod.v1.RecordWatchHistoryResponse\x12U\n" +
+	"\x10ListWatchHistory\x12\x1f.vod.v1.ListWatchHistoryRequest\x1a .vod.v1.ListWatchHistoryResponse\x12g\n" +
+	"\x16DeleteWatchHistoryItem\x12%.vod.v1.DeleteWatchHistoryItemRequest\x1a&.vod.v1.DeleteWatchHistoryItemResponse\x12X\n" +
+	"\x11ClearWatchHistory\x12 .vod.v1.ClearWatchHistoryRequest\x1a!.vod.v1.ClearWatchHistoryResponseB\x88\x01\n" +
 	"\n" +
 	"com.vod.v1B\bVodProtoP\x01Z7github.com/media-project/media-project/api/vod/v1;vodv1\xa2\x02\x03VXX\xaa\x02\x06Vod.V1\xca\x02\x06Vod\\V1\xe2\x02\x12Vod\\V1\\GPBMetadata\xea\x02\aVod::V1b\x06proto3"
 
@@ -1104,57 +1696,78 @@ func file_vod_v1_vod_proto_rawDescGZIP() []byte {
 }
 
 var file_vod_v1_vod_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_vod_v1_vod_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_vod_v1_vod_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_vod_v1_vod_proto_goTypes = []any{
-	(VideoStatus)(0),                      // 0: vod.v1.VideoStatus
-	(*VideoAsset)(nil),                    // 1: vod.v1.VideoAsset
-	(*CreateUploadSessionRequest)(nil),    // 2: vod.v1.CreateUploadSessionRequest
-	(*CreateUploadSessionResponse)(nil),   // 3: vod.v1.CreateUploadSessionResponse
-	(*CompleteUploadRequest)(nil),         // 4: vod.v1.CompleteUploadRequest
-	(*CompleteUploadResponse)(nil),        // 5: vod.v1.CompleteUploadResponse
-	(*GetVideoRequest)(nil),               // 6: vod.v1.GetVideoRequest
-	(*GetVideoResponse)(nil),              // 7: vod.v1.GetVideoResponse
-	(*ListVideosRequest)(nil),             // 8: vod.v1.ListVideosRequest
-	(*ListVideosResponse)(nil),            // 9: vod.v1.ListVideosResponse
-	(*UpdateTranscodeResultRequest)(nil),  // 10: vod.v1.UpdateTranscodeResultRequest
-	(*UpdateTranscodeResultResponse)(nil), // 11: vod.v1.UpdateTranscodeResultResponse
-	(*ApplyModerationResultRequest)(nil),  // 12: vod.v1.ApplyModerationResultRequest
-	(*ApplyModerationResultResponse)(nil), // 13: vod.v1.ApplyModerationResultResponse
-	(v1.MediaAuditStatus)(0),              // 14: common.v1.MediaAuditStatus
-	(*v1.MediaProfile)(nil),               // 15: common.v1.MediaProfile
-	(*v1.PageRequest)(nil),                // 16: common.v1.PageRequest
-	(*v1.PageResponse)(nil),               // 17: common.v1.PageResponse
+	(VideoStatus)(0),                       // 0: vod.v1.VideoStatus
+	(*VideoAsset)(nil),                     // 1: vod.v1.VideoAsset
+	(*CreateUploadSessionRequest)(nil),     // 2: vod.v1.CreateUploadSessionRequest
+	(*CreateUploadSessionResponse)(nil),    // 3: vod.v1.CreateUploadSessionResponse
+	(*CompleteUploadRequest)(nil),          // 4: vod.v1.CompleteUploadRequest
+	(*CompleteUploadResponse)(nil),         // 5: vod.v1.CompleteUploadResponse
+	(*GetVideoRequest)(nil),                // 6: vod.v1.GetVideoRequest
+	(*GetVideoResponse)(nil),               // 7: vod.v1.GetVideoResponse
+	(*ListVideosRequest)(nil),              // 8: vod.v1.ListVideosRequest
+	(*ListVideosResponse)(nil),             // 9: vod.v1.ListVideosResponse
+	(*UpdateTranscodeResultRequest)(nil),   // 10: vod.v1.UpdateTranscodeResultRequest
+	(*UpdateTranscodeResultResponse)(nil),  // 11: vod.v1.UpdateTranscodeResultResponse
+	(*ApplyModerationResultRequest)(nil),   // 12: vod.v1.ApplyModerationResultRequest
+	(*ApplyModerationResultResponse)(nil),  // 13: vod.v1.ApplyModerationResultResponse
+	(*WatchHistoryItem)(nil),               // 14: vod.v1.WatchHistoryItem
+	(*RecordWatchHistoryRequest)(nil),      // 15: vod.v1.RecordWatchHistoryRequest
+	(*RecordWatchHistoryResponse)(nil),     // 16: vod.v1.RecordWatchHistoryResponse
+	(*ListWatchHistoryRequest)(nil),        // 17: vod.v1.ListWatchHistoryRequest
+	(*ListWatchHistoryResponse)(nil),       // 18: vod.v1.ListWatchHistoryResponse
+	(*DeleteWatchHistoryItemRequest)(nil),  // 19: vod.v1.DeleteWatchHistoryItemRequest
+	(*DeleteWatchHistoryItemResponse)(nil), // 20: vod.v1.DeleteWatchHistoryItemResponse
+	(*ClearWatchHistoryRequest)(nil),       // 21: vod.v1.ClearWatchHistoryRequest
+	(*ClearWatchHistoryResponse)(nil),      // 22: vod.v1.ClearWatchHistoryResponse
+	(v1.MediaAuditStatus)(0),               // 23: common.v1.MediaAuditStatus
+	(*v1.MediaProfile)(nil),                // 24: common.v1.MediaProfile
+	(*v1.PageRequest)(nil),                 // 25: common.v1.PageRequest
+	(*v1.PageResponse)(nil),                // 26: common.v1.PageResponse
 }
 var file_vod_v1_vod_proto_depIdxs = []int32{
 	0,  // 0: vod.v1.VideoAsset.status:type_name -> vod.v1.VideoStatus
-	14, // 1: vod.v1.VideoAsset.audit_status:type_name -> common.v1.MediaAuditStatus
-	15, // 2: vod.v1.VideoAsset.profiles:type_name -> common.v1.MediaProfile
+	23, // 1: vod.v1.VideoAsset.audit_status:type_name -> common.v1.MediaAuditStatus
+	24, // 2: vod.v1.VideoAsset.profiles:type_name -> common.v1.MediaProfile
 	0,  // 3: vod.v1.CompleteUploadResponse.status:type_name -> vod.v1.VideoStatus
 	1,  // 4: vod.v1.GetVideoResponse.video:type_name -> vod.v1.VideoAsset
-	16, // 5: vod.v1.ListVideosRequest.page:type_name -> common.v1.PageRequest
+	25, // 5: vod.v1.ListVideosRequest.page:type_name -> common.v1.PageRequest
 	1,  // 6: vod.v1.ListVideosResponse.videos:type_name -> vod.v1.VideoAsset
-	17, // 7: vod.v1.ListVideosResponse.page:type_name -> common.v1.PageResponse
-	15, // 8: vod.v1.UpdateTranscodeResultRequest.profiles:type_name -> common.v1.MediaProfile
+	26, // 7: vod.v1.ListVideosResponse.page:type_name -> common.v1.PageResponse
+	24, // 8: vod.v1.UpdateTranscodeResultRequest.profiles:type_name -> common.v1.MediaProfile
 	0,  // 9: vod.v1.UpdateTranscodeResultResponse.status:type_name -> vod.v1.VideoStatus
-	14, // 10: vod.v1.ApplyModerationResultRequest.audit_status:type_name -> common.v1.MediaAuditStatus
+	23, // 10: vod.v1.ApplyModerationResultRequest.audit_status:type_name -> common.v1.MediaAuditStatus
 	0,  // 11: vod.v1.ApplyModerationResultResponse.status:type_name -> vod.v1.VideoStatus
-	2,  // 12: vod.v1.VodService.CreateUploadSession:input_type -> vod.v1.CreateUploadSessionRequest
-	4,  // 13: vod.v1.VodService.CompleteUpload:input_type -> vod.v1.CompleteUploadRequest
-	6,  // 14: vod.v1.VodService.GetVideo:input_type -> vod.v1.GetVideoRequest
-	8,  // 15: vod.v1.VodService.ListVideos:input_type -> vod.v1.ListVideosRequest
-	10, // 16: vod.v1.VodService.UpdateTranscodeResult:input_type -> vod.v1.UpdateTranscodeResultRequest
-	12, // 17: vod.v1.VodService.ApplyModerationResult:input_type -> vod.v1.ApplyModerationResultRequest
-	3,  // 18: vod.v1.VodService.CreateUploadSession:output_type -> vod.v1.CreateUploadSessionResponse
-	5,  // 19: vod.v1.VodService.CompleteUpload:output_type -> vod.v1.CompleteUploadResponse
-	7,  // 20: vod.v1.VodService.GetVideo:output_type -> vod.v1.GetVideoResponse
-	9,  // 21: vod.v1.VodService.ListVideos:output_type -> vod.v1.ListVideosResponse
-	11, // 22: vod.v1.VodService.UpdateTranscodeResult:output_type -> vod.v1.UpdateTranscodeResultResponse
-	13, // 23: vod.v1.VodService.ApplyModerationResult:output_type -> vod.v1.ApplyModerationResultResponse
-	18, // [18:24] is the sub-list for method output_type
-	12, // [12:18] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	14, // 12: vod.v1.RecordWatchHistoryResponse.item:type_name -> vod.v1.WatchHistoryItem
+	25, // 13: vod.v1.ListWatchHistoryRequest.page:type_name -> common.v1.PageRequest
+	14, // 14: vod.v1.ListWatchHistoryResponse.items:type_name -> vod.v1.WatchHistoryItem
+	26, // 15: vod.v1.ListWatchHistoryResponse.page:type_name -> common.v1.PageResponse
+	2,  // 16: vod.v1.VodService.CreateUploadSession:input_type -> vod.v1.CreateUploadSessionRequest
+	4,  // 17: vod.v1.VodService.CompleteUpload:input_type -> vod.v1.CompleteUploadRequest
+	6,  // 18: vod.v1.VodService.GetVideo:input_type -> vod.v1.GetVideoRequest
+	8,  // 19: vod.v1.VodService.ListVideos:input_type -> vod.v1.ListVideosRequest
+	10, // 20: vod.v1.VodService.UpdateTranscodeResult:input_type -> vod.v1.UpdateTranscodeResultRequest
+	12, // 21: vod.v1.VodService.ApplyModerationResult:input_type -> vod.v1.ApplyModerationResultRequest
+	15, // 22: vod.v1.VodService.RecordWatchHistory:input_type -> vod.v1.RecordWatchHistoryRequest
+	17, // 23: vod.v1.VodService.ListWatchHistory:input_type -> vod.v1.ListWatchHistoryRequest
+	19, // 24: vod.v1.VodService.DeleteWatchHistoryItem:input_type -> vod.v1.DeleteWatchHistoryItemRequest
+	21, // 25: vod.v1.VodService.ClearWatchHistory:input_type -> vod.v1.ClearWatchHistoryRequest
+	3,  // 26: vod.v1.VodService.CreateUploadSession:output_type -> vod.v1.CreateUploadSessionResponse
+	5,  // 27: vod.v1.VodService.CompleteUpload:output_type -> vod.v1.CompleteUploadResponse
+	7,  // 28: vod.v1.VodService.GetVideo:output_type -> vod.v1.GetVideoResponse
+	9,  // 29: vod.v1.VodService.ListVideos:output_type -> vod.v1.ListVideosResponse
+	11, // 30: vod.v1.VodService.UpdateTranscodeResult:output_type -> vod.v1.UpdateTranscodeResultResponse
+	13, // 31: vod.v1.VodService.ApplyModerationResult:output_type -> vod.v1.ApplyModerationResultResponse
+	16, // 32: vod.v1.VodService.RecordWatchHistory:output_type -> vod.v1.RecordWatchHistoryResponse
+	18, // 33: vod.v1.VodService.ListWatchHistory:output_type -> vod.v1.ListWatchHistoryResponse
+	20, // 34: vod.v1.VodService.DeleteWatchHistoryItem:output_type -> vod.v1.DeleteWatchHistoryItemResponse
+	22, // 35: vod.v1.VodService.ClearWatchHistory:output_type -> vod.v1.ClearWatchHistoryResponse
+	26, // [26:36] is the sub-list for method output_type
+	16, // [16:26] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_vod_v1_vod_proto_init() }
@@ -1168,7 +1781,7 @@ func file_vod_v1_vod_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_vod_v1_vod_proto_rawDesc), len(file_vod_v1_vod_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

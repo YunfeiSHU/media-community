@@ -18,11 +18,13 @@ import (
 
 // MemoryVodRepo provides a thread-safe in-memory implementation of biz.VodRepo for local dev & tests.
 type MemoryVodRepo struct {
-	mu       sync.RWMutex
-	videos   map[string]*vodv1.VideoAsset
-	shaIndex map[string]string
-	sessions map[string]*memoryUploadSession
-	tiers    map[string]*memoryTierState
+	mu           sync.RWMutex
+	videos       map[string]*vodv1.VideoAsset
+	shaIndex     map[string]string
+	sessions     map[string]*memoryUploadSession
+	tiers        map[string]*memoryTierState
+	watchHistory map[string]*memoryWatchHistory
+	watchSeq     uint64
 }
 
 type memoryUploadSession struct {
@@ -38,13 +40,20 @@ type memoryTierState struct {
 	hqUpdatedAt time.Time
 }
 
+type memoryWatchHistory struct {
+	item      *vodv1.WatchHistoryItem
+	watchedAt time.Time
+	seq       uint64
+}
+
 // NewMemoryVodRepo initializes a MemoryVodRepo.
 func NewMemoryVodRepo() *MemoryVodRepo {
 	return &MemoryVodRepo{
-		videos:   make(map[string]*vodv1.VideoAsset),
-		shaIndex: make(map[string]string),
-		sessions: make(map[string]*memoryUploadSession),
-		tiers:    make(map[string]*memoryTierState),
+		videos:       make(map[string]*vodv1.VideoAsset),
+		shaIndex:     make(map[string]string),
+		sessions:     make(map[string]*memoryUploadSession),
+		tiers:        make(map[string]*memoryTierState),
+		watchHistory: make(map[string]*memoryWatchHistory),
 	}
 }
 

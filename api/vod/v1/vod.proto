@@ -109,6 +109,61 @@ message ApplyModerationResultResponse {
   VideoStatus status = 1;
 }
 
+message WatchHistoryItem {
+  string user_uid = 1;
+  string video_id = 2;
+  int32 episode = 3;
+  int32 position_sec = 4;
+  int32 duration_sec = 5;
+  int32 progress_percent = 6;
+  bool completed = 7;
+  string title = 8;
+  string cover_path = 9;
+  int64 watched_at_unix = 10;
+}
+
+message RecordWatchHistoryRequest {
+  string user_uid = 1;
+  string video_id = 2;
+  int32 episode = 3;
+  int32 position_sec = 4;
+  int32 duration_sec = 5;
+  string title = 6;
+  string cover_path = 7;
+}
+
+message RecordWatchHistoryResponse {
+  WatchHistoryItem item = 1;
+}
+
+message ListWatchHistoryRequest {
+  string user_uid = 1;
+  common.v1.PageRequest page = 2;
+  bool only_unfinished = 3;
+}
+
+message ListWatchHistoryResponse {
+  repeated WatchHistoryItem items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message DeleteWatchHistoryItemRequest {
+  string user_uid = 1;
+  string video_id = 2;
+}
+
+message DeleteWatchHistoryItemResponse {
+  bool deleted = 1;
+}
+
+message ClearWatchHistoryRequest {
+  string user_uid = 1;
+}
+
+message ClearWatchHistoryResponse {
+  int64 deleted_count = 1;
+}
+
 service VodService {
   rpc CreateUploadSession(CreateUploadSessionRequest) returns (CreateUploadSessionResponse);
   rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
@@ -116,4 +171,8 @@ service VodService {
   rpc ListVideos(ListVideosRequest) returns (ListVideosResponse);
   rpc UpdateTranscodeResult(UpdateTranscodeResultRequest) returns (UpdateTranscodeResultResponse);
   rpc ApplyModerationResult(ApplyModerationResultRequest) returns (ApplyModerationResultResponse);
+  rpc RecordWatchHistory(RecordWatchHistoryRequest) returns (RecordWatchHistoryResponse);
+  rpc ListWatchHistory(ListWatchHistoryRequest) returns (ListWatchHistoryResponse);
+  rpc DeleteWatchHistoryItem(DeleteWatchHistoryItemRequest) returns (DeleteWatchHistoryItemResponse);
+  rpc ClearWatchHistory(ClearWatchHistoryRequest) returns (ClearWatchHistoryResponse);
 }

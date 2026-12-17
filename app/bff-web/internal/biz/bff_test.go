@@ -65,11 +65,85 @@ func (s *stubInteractClient) IssueWsToken(_ context.Context, _ *interactv1.Issue
 
 type stubVodClient struct {
 	vodv1.VodServiceClient
-	video *vodv1.VideoAsset
+	video                *vodv1.VideoAsset
+	recordHistoryResp    *vodv1.RecordWatchHistoryResponse
+	listHistoryResp      *vodv1.ListWatchHistoryResponse
+	deleteHistoryResp    *vodv1.DeleteWatchHistoryItemResponse
+	clearHistoryResp     *vodv1.ClearWatchHistoryResponse
+	lastRecordHistoryReq *vodv1.RecordWatchHistoryRequest
+	lastListHistoryReq   *vodv1.ListWatchHistoryRequest
+	lastDeleteHistoryReq *vodv1.DeleteWatchHistoryItemRequest
+	lastClearHistoryReq  *vodv1.ClearWatchHistoryRequest
+	historyErr           error
+	historyDeadlineSeen  bool
+	historyCalls         int
 }
 
 func (s *stubVodClient) GetVideo(_ context.Context, _ *vodv1.GetVideoRequest, _ ...grpc.CallOption) (*vodv1.GetVideoResponse, error) {
 	return &vodv1.GetVideoResponse{Video: s.video}, nil
+}
+
+func (s *stubVodClient) RecordWatchHistory(ctx context.Context, req *vodv1.RecordWatchHistoryRequest, _ ...grpc.CallOption) (*vodv1.RecordWatchHistoryResponse, error) {
+	s.historyCalls++
+	if _, ok := ctx.Deadline(); ok {
+		s.historyDeadlineSeen = true
+	}
+	s.lastRecordHistoryReq = req
+	if s.historyErr != nil {
+		return nil, s.historyErr
+	}
+	if s.recordHistoryResp != nil {
+		return s.recordHistoryResp, nil
+	}
+	return &vodv1.RecordWatchHistoryResponse{Item: &vodv1.WatchHistoryItem{
+		UserUid: req.GetUserUid(),
+		VideoId: req.GetVideoId(),
+	}}, nil
+}
+
+func (s *stubVodClient) ListWatchHistory(ctx context.Context, req *vodv1.ListWatchHistoryRequest, _ ...grpc.CallOption) (*vodv1.ListWatchHistoryResponse, error) {
+	s.historyCalls++
+	if _, ok := ctx.Deadline(); ok {
+		s.historyDeadlineSeen = true
+	}
+	s.lastListHistoryReq = req
+	if s.historyErr != nil {
+		return nil, s.historyErr
+	}
+	if s.listHistoryResp != nil {
+		return s.listHistoryResp, nil
+	}
+	return &vodv1.ListWatchHistoryResponse{Items: []*vodv1.WatchHistoryItem{}, Page: &commonv1.PageResponse{Page: 1, PageSize: 20}}, nil
+}
+
+func (s *stubVodClient) DeleteWatchHistoryItem(ctx context.Context, req *vodv1.DeleteWatchHistoryItemRequest, _ ...grpc.CallOption) (*vodv1.DeleteWatchHistoryItemResponse, error) {
+	s.historyCalls++
+	if _, ok := ctx.Deadline(); ok {
+		s.historyDeadlineSeen = true
+	}
+	s.lastDeleteHistoryReq = req
+	if s.historyErr != nil {
+		return nil, s.historyErr
+	}
+	if s.deleteHistoryResp != nil {
+		return s.deleteHistoryResp, nil
+	}
+	return &vodv1.DeleteWatchHistoryItemResponse{Deleted: true}, nil
+}
+
+func (s *stubVodClient) ClearWatchHistory(ctx context.Context, req *vodv1.ClearWatchHistoryRequest, _ ...grpc.CallOption) (*vodv1.ClearWatchHistoryResponse, error) {
+	s.historyCalls++
+	if _, ok := ctx.Deadline(); ok {
+		s.historyDeadlineSeen = true
+	}
+	s.lastClearHistoryReq = req
+	if s.historyErr != nil {
+		return nil, s.historyErr
+	}
+	if s.clearHistoryResp != nil {
+		return s.clearHistoryResp, nil
+	}
+	return &vodv1.ClearWatchHistoryResponse{DeletedCount: 1}, nil
 }
 
 type stubDrmClient struct {

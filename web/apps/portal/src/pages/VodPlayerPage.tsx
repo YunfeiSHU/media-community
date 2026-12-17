@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildVodPath } from '../lib/routes.ts';
-import type { VodPlaybackSession } from '../lib/types.ts';
+import type { VodPlaybackSession, WatchHistoryItem } from '../lib/types.ts';
 import type { VodDisplayModel } from '../lib/sessions.ts';
 import {
   episodeDurationFor,
@@ -21,7 +21,11 @@ import {
 } from '../lib/sessions.ts';
 import { getEpisodeTitle, getRelatedVodIds } from '../lib/catalog.ts';
 import { api } from '../lib/api.ts';
-import { normalizeListVodVideos, normalizeVodPlayback } from '../lib/adapters.ts';
+import {
+  normalizeListVodVideos,
+  normalizeListWatchHistoryResponse,
+  normalizeVodPlayback,
+} from '../lib/adapters.ts';
 import {
   formatCount,
   formatDuration,
@@ -49,6 +53,12 @@ import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, sleep } from '../utils/misc.ts';
+import {
+  mergeWatchHistory,
+  readLocalWatchHistory,
+  resolveResumePosition,
+  upsertLocalWatchHistory,
+} from '../lib/watchHistory.ts';
 
 export interface VodPlayerPageProps {
   route: RouteMatch;
@@ -69,6 +79,27 @@ const DEMO_DANMAKU: readonly DanmakuItem[] = [
   { id: 'vod-dm-2', text: '这段配乐太震撼了', color: '#22D3EE' },
   { id: 'vod-dm-3', text: '4K HDR 画质绝了', color: '#FDE047' },
 ];
+
+interface PlaybackSnapshot {
+  videoId: string;
+  episode: number;
+  currentTime: number;
+  duration: number;
+  title: string;
+  coverPath: string;
+  ready: boolean;
+}
+
+async function loadMergedWatchHistoryItem(videoId: string): Promise<WatchHistoryItem | null> {
+  const local = readLocalWatchHistory();
+  try {
+    const raw = await api.listVodWatchHistory({ page: 1, pageSize: 100 });
+    const remote = normalizeListWatchHistoryResponse(raw).items;
+    return mergeWatchHistory(remote, local).find((item) => item.videoId === videoId) ?? null;
+  } catch {
+    return local.find((item) => item.videoId === videoId) ?? null;
+  }
+}
 
 export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageProps) {
   const routeVideoId = (route.params.videoId ?? '').trim();
@@ -99,9 +130,21 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [likes, setLikes] = useState(84000);
   const [favorited, setFavorited] = useState(false);
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
+  const [resumePositionSec, setResumePositionSec] = useState(0);
 
   const mountedRef = useRef(true);
   const qualityManuallySelectedRef = useRef(false);
+  const resumeToastKeyRef = useRef('');
+  const previousPlayingRef = useRef(true);
+  const playbackRef = useRef<PlaybackSnapshot>({
+    videoId: '',
+    episode: 1,
+    currentTime: 0,
+    duration: 0,
+    title: '',
+    coverPath: '',
+    ready: false,
+  });
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -109,10 +152,67 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     };
   }, []);
 
+  const reportWatchProgress = useCallback(
+    (override?: { positionSec?: number; durationSec?: number }) => {
+      const snapshot = playbackRef.current;
+      if (!snapshot.ready || snapshot.videoId === '') {
+        return;
+      }
+      const positionRaw = override?.positionSec ?? snapshot.currentTime;
+      const durationRaw = override?.durationSec ?? snapshot.duration;
+      const positionSec = Math.max(
+        0,
+        Math.floor(Number.isFinite(positionRaw) ? positionRaw : 0),
+      );
+      const durationSec = Math.max(
+        0,
+        Math.floor(Number.isFinite(durationRaw) ? durationRaw : 0),
+      );
+      if (positionSec <= 0) {
+        return;
+      }
+      upsertLocalWatchHistory({
+        videoId: snapshot.videoId,
+        episode: snapshot.episode,
+        positionSec,
+        durationSec,
+        title: snapshot.title,
+        coverPath: snapshot.coverPath,
+      });
+      void api
+        .recordVodWatchHistory(snapshot.videoId, {
+          episode: snapshot.episode,
+          positionSec,
+          durationSec,
+          title: snapshot.title,
+          coverPath: snapshot.coverPath,
+        })
+        .catch(() => undefined);
+    },
+    [],
+  );
+  const reportWatchProgressRef = useRef(reportWatchProgress);
+  reportWatchProgressRef.current = reportWatchProgress;
+
+  const announceResume = useCallback(
+    (seconds: number, key: string) => {
+      if (!(seconds > 0) || resumeToastKeyRef.current === key) {
+        return;
+      }
+      resumeToastKeyRef.current = key;
+      push({
+        tone: 'info',
+        title: `已从上次观看位置 ${formatDuration(seconds)} 继续播放`,
+      });
+    },
+    [push],
+  );
+
   // Load VOD playback session. `/vod` without an id picks the first real
   // MinIO READY asset from GET /api/v1/vod/videos?onlyReady=true.
   useEffect(() => {
     let cancelled = false;
+    reportWatchProgressRef.current();
     setLoading(true);
     setNoVodData(false);
     setLoadError(null);
@@ -122,6 +222,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     setPlaying(true);
     setCurrentTime(0);
     setMediaDuration(null);
+    setResumePositionSec(0);
+    resumeToastKeyRef.current = '';
     setQualityId('auto');
     setHlsLevels([]);
     setActiveHlsLevel(null);
@@ -180,12 +282,15 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       } catch {
         // Silently fall back to H.264 when MediaCapabilities probing is unavailable.
       }
-      const nextSession = await resolveVodSession(api, targetVideoId, {
-        region: 'east',
-        isp: 'telecom',
-        hevcSupported,
-        fallbackDisplayText: `UID ${maskUidLabel('882941')}`,
-      });
+      const [nextSession, historyItem] = await Promise.all([
+        resolveVodSession(api, targetVideoId, {
+          region: 'east',
+          isp: 'telecom',
+          hevcSupported,
+          fallbackDisplayText: `UID ${maskUidLabel('882941')}`,
+        }),
+        loadMergedWatchHistoryItem(targetVideoId),
+      ]);
       if (cancelled) {
         return;
       }
@@ -195,16 +300,23 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         Number.isFinite(queryEp) && queryEp >= 1 && queryEp <= Math.max(1, nextDisplay.episodes)
           ? Math.floor(queryEp)
           : nextDisplay.defaultEpisode;
+      const resumeSec = resolveResumePosition(route.query.t, historyItem, initialEp);
+      const usesRealVideo = resolveVodHlsUrl(nextSession.video, nextSession.hlsLines) !== '';
       setSession(nextSession);
       setDisplay(nextDisplay);
       setEpisode(initialEp);
+      setResumePositionSec(resumeSec);
+      setCurrentTime(resumeSec);
+      if (!usesRealVideo && resumeSec > 0) {
+        announceResume(resumeSec, `${targetVideoId}:${initialEp}`);
+      }
       setLoading(false);
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [routeVideoId]);
+  }, [routeVideoId, announceResume]);
 
   const fallbackDuration = useMemo(() => {
     if (!display) {
@@ -226,10 +338,20 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   );
   const duration = videoSrc && mediaDuration !== null ? mediaDuration : fallbackDuration;
 
+  playbackRef.current = {
+    videoId,
+    episode,
+    currentTime,
+    duration,
+    title: display?.title ?? '',
+    coverPath: display?.backendVideo?.coverUrl ?? session?.video?.coverUrl ?? '',
+    ready: Boolean(videoId && display && session),
+  };
+
   useEffect(() => {
     setMediaDuration(null);
-    setCurrentTime(0);
-  }, [videoId, episode]);
+    setCurrentTime(resumePositionSec);
+  }, [videoId, episode, resumePositionSec]);
 
   const episodeTitle = useMemo(() => {
     if (!display) {
@@ -258,10 +380,45 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
 
   useEffect(() => {
     if (!videoSrc && playing && duration > 0 && currentTime >= duration) {
+      reportWatchProgressRef.current({ positionSec: duration, durationSec: duration });
       setPlaying(false);
       setCurrentTime(duration);
     }
   }, [currentTime, duration, playing, videoSrc]);
+
+  useEffect(() => {
+    if (previousPlayingRef.current && !playing) {
+      reportWatchProgressRef.current();
+    }
+    previousPlayingRef.current = playing;
+  }, [playing]);
+
+  useEffect(() => {
+    if (!playing || !display || !session || videoId === '') {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      reportWatchProgressRef.current();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [playing, display, session, videoId]);
+
+  useEffect(() => {
+    return () => {
+      reportWatchProgressRef.current();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+    const handlePageHide = (): void => {
+      reportWatchProgressRef.current();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, []);
 
   const lines: LineOption[] = useMemo(() => {
     if (!session) {
@@ -479,7 +636,9 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     if (bounded === episode) {
       return;
     }
+    reportWatchProgressRef.current();
     setEpisode(bounded);
+    setResumePositionSec(0);
     setCurrentTime(0);
     setMediaDuration(null);
     setPlaying(true);
@@ -497,6 +656,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     if (!display) {
       return;
     }
+    reportWatchProgressRef.current({ positionSec: duration, durationSec: duration });
     const maxEpisodes = Math.max(1, Math.min(24, display.episodes));
     if (episode < maxEpisodes) {
       const next = episode + 1;
@@ -664,6 +824,14 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               onCycleSubtitle={handleCycleSubtitle}
               onBack={() => navigate('/vod')}
               resumeKey={`${videoId}:${episode}`}
+              initialPositionSec={resumePositionSec}
+              onInitialPositionApplied={(seconds) => {
+                setCurrentTime(seconds);
+                announceResume(seconds, `${videoId}:${episode}`);
+              }}
+              onSeekEnd={(seconds) => {
+                reportWatchProgress({ positionSec: seconds });
+              }}
               videoSrc={effectiveVideoSrc}
               streamType={effectiveVideoSrc ? 'hls' : undefined}
               onHlsLevelsChange={(levels) => setHlsLevels(levels)}

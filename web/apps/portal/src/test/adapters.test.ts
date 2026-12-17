@@ -10,15 +10,20 @@ import {
   normalizeCompleteUpload,
   normalizeCreateLiveRoomResponse,
   normalizeDanmakuResult,
+  normalizeClearWatchHistoryResponse,
+  normalizeDeleteWatchHistoryResponse,
   normalizeEnterLiveRoomResponse,
   normalizeGiftResult,
   normalizeJoinLinkMic,
+  normalizeListWatchHistoryResponse,
   normalizeListVodVideos,
   normalizeLiveRoom,
+  normalizeRecordWatchHistoryResponse,
   normalizeSignedLines,
   normalizeUploadSession,
   normalizeVideoAsset,
   normalizeVodPlayback,
+  normalizeWatchHistoryItem,
   normalizeWatermarkConfig,
   normalizeWsToken,
   stripWatermarkPlaceholder,
@@ -330,4 +335,110 @@ test('fallback live and VOD sessions provide three CDN providers', () => {
   const noDrmVod = buildFallbackVodSession('vod_uploaded_1');
   assert.equal(noDrmVod.drmPlayToken, null);
   assert.match(noDrmVod.watermark?.displayText ?? '', /UID/);
+});
+
+test('watch history adapters accept camelCase and snake_case payloads with safe defaults', () => {
+  const camel = normalizeWatchHistoryItem({
+    userUid: 'u_1',
+    videoId: 'vid_camel',
+    episode: '3',
+    positionSec: '120',
+    durationSec: '600',
+    progressPercent: '20',
+    completed: false,
+    title: '影片',
+    coverPath: '/vod-media/camel.jpg',
+    watchedAtUnix: '1700000000',
+  });
+  assert.deepEqual(camel, {
+    userUid: 'u_1',
+    videoId: 'vid_camel',
+    episode: 3,
+    positionSec: 120,
+    durationSec: 600,
+    progressPercent: 20,
+    completed: false,
+    title: '影片',
+    coverPath: '/vod-media/camel.jpg',
+    watchedAtUnix: 1_700_000_000,
+  });
+
+  const snake = normalizeWatchHistoryItem({
+    user_uid: 'u_2',
+    video_id: 'vid_snake',
+    episode: 2,
+    position_sec: '30',
+    duration_sec: '100',
+    progress_percent: 30,
+    completed: true,
+    title: '蛇形',
+    cover_path: '/vod-media/snake.jpg',
+    watched_at_unix: '1700000001',
+  });
+  assert.equal(snake.userUid, 'u_2');
+  assert.equal(snake.videoId, 'vid_snake');
+  assert.equal(snake.episode, 2);
+  assert.equal(snake.positionSec, 30);
+  assert.equal(snake.durationSec, 100);
+  assert.equal(snake.progressPercent, 30);
+  assert.equal(snake.completed, true);
+  assert.equal(snake.coverPath, '/vod-media/snake.jpg');
+  assert.equal(snake.watchedAtUnix, 1_700_000_001);
+
+  const fallback = normalizeWatchHistoryItem({});
+  assert.equal(fallback.userUid, 'guest');
+  assert.equal(fallback.videoId, '');
+  assert.equal(fallback.episode, 1);
+  assert.equal(fallback.positionSec, 0);
+  assert.equal(fallback.durationSec, 0);
+  assert.equal(fallback.progressPercent, 0);
+  assert.equal(fallback.completed, false);
+  assert.equal(fallback.watchedAtUnix, 0);
+
+  const computedProgress = normalizeWatchHistoryItem({
+    videoId: 'vid_progress',
+    positionSec: 25,
+    durationSec: 100,
+  });
+  assert.equal(computedProgress.progressPercent, 25);
+  const clampedProgress = normalizeWatchHistoryItem({
+    videoId: 'vid_clamped',
+    positionSec: -5,
+    durationSec: 100,
+    progressPercent: 150,
+    episode: 0,
+  });
+  assert.equal(clampedProgress.progressPercent, 100);
+  assert.equal(clampedProgress.positionSec, 0);
+  assert.equal(clampedProgress.episode, 1);
+
+  assert.deepEqual(
+    normalizeRecordWatchHistoryResponse({ item: { videoId: 'vid_1', title: 'T' } }).item?.videoId,
+    'vid_1',
+  );
+  assert.equal(normalizeRecordWatchHistoryResponse({}).item, null);
+
+  const list = normalizeListWatchHistoryResponse({
+    items: [{ videoId: 'a' }, { video_id: 'b' }, null as never],
+    page: { page: 2, pageSize: '10', total: '21' },
+  });
+  assert.deepEqual(
+    list.items.map((item) => item.videoId),
+    ['a', 'b'],
+  );
+  assert.deepEqual(list.page, { page: 2, pageSize: 10, total: 21 });
+  const snakePageList = normalizeListWatchHistoryResponse({
+    items: [],
+    page: { page: '3', page_size: '5', total: 7 },
+  });
+  assert.deepEqual(snakePageList.page, { page: 3, pageSize: 5, total: 7 });
+  const emptyList = normalizeListWatchHistoryResponse({});
+  assert.deepEqual(emptyList.items, []);
+  assert.deepEqual(emptyList.page, { page: 1, pageSize: 20, total: 0 });
+
+  assert.deepEqual(normalizeDeleteWatchHistoryResponse({ deleted: true }), { deleted: true });
+  assert.deepEqual(normalizeDeleteWatchHistoryResponse({}), { deleted: false });
+  assert.deepEqual(normalizeClearWatchHistoryResponse({ deletedCount: '5' }), { deletedCount: 5 });
+  assert.deepEqual(normalizeClearWatchHistoryResponse({ deleted_count: '3' }), { deletedCount: 3 });
+  assert.deepEqual(normalizeClearWatchHistoryResponse({}), { deletedCount: 0 });
 });

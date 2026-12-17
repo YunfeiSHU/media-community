@@ -17,6 +17,7 @@
 | **05** | PC 端 · 点播上传与转码工作台 | [`05-pc-vod-upload-studio.jpg`](../design/mockups/05-pc-vod-upload-studio.jpg) | 拖拽分片上传、SHA256 秒传校验、Multi-DRM / 双水印 / H.265 开关、Temporal DAG 4 步转码流水线与媒资库列表 |
 | **06** | PC 端 · 主播开播与连麦控台 | [`06-pc-live-anchor-studio.jpg`](../design/mockups/06-pc-live-anchor-studio.jpg) | LiveKit 实时预览与网络遥测、RTMP 推流地址/密钥复制、Egress 混流状态、9 席位连麦审批、PK 与 3s 紧急断流 |
 | **07** | PC 端 · 播放质量与多云 CDN 调度中心 | [`07-pc-qoe-cdn-monitor.jpg`](../design/mockups/07-pc-qoe-cdn-monitor.jpg) | 首帧 TTFF / 卡顿率 / HEVC 灰度 / P99 KPI、GSLB 多云权重矩阵与故障自动切流演练、QoE 趋势图与全链路服务健康度 |
+| **08** | PC 端 · 点播观看历史（时间轴胶片流） | [`08-pc-vod-watch-history.jpg`](../design/mockups/08-pc-vod-watch-history.jpg) | 按天分组（今天/昨天/更早）时间轴、16:9 封面底部 3px 绯红进度条与断点角标、关键词筛选、仅看未播完、续播跳转与二次确认清空 |
 
 ---
 

@@ -53,3 +53,19 @@ func (s *VodService) ApplyModerationResult(ctx context.Context, req *vodv1.Apply
 	}
 	return &vodv1.ApplyModerationResultResponse{Status: status}, nil
 }
+
+func (s *VodService) RecordWatchHistory(ctx context.Context, req *vodv1.RecordWatchHistoryRequest) (*vodv1.RecordWatchHistoryResponse, error) {
+	return s.uc.RecordWatchHistory(ctx, req)
+}
+
+func (s *VodService) ListWatchHistory(ctx context.Context, req *vodv1.ListWatchHistoryRequest) (*vodv1.ListWatchHistoryResponse, error) {
+	return s.uc.ListWatchHistory(ctx, req)
+}
+
+func (s *VodService) DeleteWatchHistoryItem(ctx context.Context, req *vodv1.DeleteWatchHistoryItemRequest) (*vodv1.DeleteWatchHistoryItemResponse, error) {
+	return s.uc.DeleteWatchHistoryItem(ctx, req)
+}
+
+func (s *VodService) ClearWatchHistory(ctx context.Context, req *vodv1.ClearWatchHistoryRequest) (*vodv1.ClearWatchHistoryResponse, error) {
+	return s.uc.ClearWatchHistory(ctx, req)
+}

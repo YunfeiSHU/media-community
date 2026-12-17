@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  History,
   Layers,
   Play,
   RefreshCw,
@@ -11,8 +12,8 @@ import {
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildLivePath, buildVodPath } from '../lib/routes.ts';
-import type { VideoAsset } from '../lib/types.ts';
-import type { CategoryId, HeroSlide, LiveCardModel, VodCardModel } from '../lib/catalog.ts';
+import type { VideoAsset, WatchHistoryItem } from '../lib/types.ts';
+import type { CategoryId, CoverSpec, HeroSlide, LiveCardModel, VodCardModel } from '../lib/catalog.ts';
 import {
   CATEGORIES,
   HERO_SLIDES,
@@ -20,9 +21,14 @@ import {
   mergeLiveCards,
   mergeVodCards,
 } from '../lib/catalog.ts';
-import { formatCount, formatDuration, hashString } from '../lib/format.ts';
+import { clamp, formatCount, formatDuration, hashString } from '../lib/format.ts';
 import { api } from '../lib/api.ts';
-import { normalizeListVodVideos } from '../lib/adapters.ts';
+import { normalizeListVodVideos, normalizeListWatchHistoryResponse } from '../lib/adapters.ts';
+import {
+  formatRelativeWatchTime,
+  mergeWatchHistory,
+  readLocalWatchHistory,
+} from '../lib/watchHistory.ts';
 import {
   fetchSrsActiveStreams,
   formatSrsStreamMeta,
@@ -43,6 +49,25 @@ export interface HomeLobbyPageProps {
 type FeedCard =
   | { kind: 'live'; key: string; live: LiveCardModel }
   | { kind: 'vod'; key: string; vod: VodCardModel };
+
+const CONTINUE_COVER_SCENES: readonly CoverSpec['scene'][] = [
+  'space',
+  'nebula',
+  'city',
+  'planet',
+  'ocean',
+];
+
+function continueCoverFor(item: WatchHistoryItem): CoverSpec {
+  const hash = hashString(`${item.videoId}:${item.title}`);
+  return {
+    scene: CONTINUE_COVER_SCENES[hash % CONTINUE_COVER_SCENES.length] ?? 'space',
+    hue: hash % 360,
+    accent: '#E11D48',
+    secondary: '#06B6D4',
+    seed: item.videoId || item.title || 'continue-watching',
+  };
+}
 
 function mixFeed(lives: readonly LiveCardModel[], vods: readonly VodCardModel[]): FeedCard[] {
   const result: FeedCard[] = [];
@@ -89,6 +114,9 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const searchQuery = (route.query.q ?? '').trim();
   const [category, setCategory] = useState<CategoryId>('all');
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
+  const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>(() =>
+    readLocalWatchHistory(),
+  );
   const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
   const [roomTitles, setRoomTitles] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -111,9 +139,10 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
     setLoadError(null);
     setSrsError(null);
     setRoomTitles({});
-    const [vodResult, srsResult] = await Promise.allSettled([
+    const [vodResult, srsResult, historyResult] = await Promise.allSettled([
       api.listVodVideos({ page: 1, pageSize: 100, onlyReady: true }),
       fetchSrsActiveStreams(),
+      api.listVodWatchHistory({ page: 1, pageSize: 100 }),
     ]);
     if (!mountedRef.current) {
       return;
@@ -131,6 +160,12 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
           ? vodResult.reason.message
           : 'BFF 点播媒资接口暂不可用',
       );
+    }
+    if (historyResult.status === 'fulfilled') {
+      const remoteHistory = normalizeListWatchHistoryResponse(historyResult.value).items;
+      setHistoryItems(mergeWatchHistory(remoteHistory, readLocalWatchHistory()));
+    } else {
+      setHistoryItems(readLocalWatchHistory());
     }
     if (srsResult.status === 'fulfilled') {
       const streams = srsResult.value;
@@ -387,6 +422,69 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
           )}
         </div>
       </section>
+
+      {historyItems.length > 0 ? (
+        <section className="continue-watching" aria-label="继续观看">
+          <div className="continue-watching-head">
+            <h2 className="continue-watching-title">
+              <History size={16} aria-hidden="true" />
+              <span>继续观看</span>
+            </h2>
+            <a href="/history" className="continue-watching-all" onClick={go('/history')}>
+              <span>查看全部</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </a>
+          </div>
+          <div className="continue-watching-track">
+            {historyItems.slice(0, 6).map((item) => {
+              const completed = item.completed;
+              const href = buildVodPath(
+                item.videoId,
+                item.episode,
+                completed ? undefined : item.positionSec,
+              );
+              const title = item.title.trim() !== '' ? item.title.trim() : item.videoId;
+              const progressWidth = completed ? 100 : clamp(item.progressPercent, 0, 100);
+              const episodePrefix =
+                item.episode > 1 ? `第 ${String(item.episode).padStart(2, '0')} 集 · ` : '';
+              return (
+                <a
+                  key={item.videoId}
+                  href={href}
+                  className="continue-card"
+                  onClick={go(href)}
+                  aria-label={`${completed ? '重新观看' : '继续观看'} ${title}`}
+                >
+                  <div className="continue-card-cover">
+                    <MediaCover
+                      cover={continueCoverFor(item)}
+                      className="continue-card-cover-media"
+                      imageUrl={resolveMinioAssetUrl(item.coverPath)}
+                      label={title}
+                    />
+                  </div>
+                  <div className="continue-card-body">
+                    <span className="continue-card-title">{title}</span>
+                    <span className="continue-card-meta tabular-nums">
+                      <span>
+                        {completed
+                          ? '已看完'
+                          : `${episodePrefix}上次看到 ${formatDuration(item.positionSec)}`}
+                      </span>
+                      <span className="continue-card-time">
+                        {formatRelativeWatchTime(item.watchedAtUnix)}
+                      </span>
+                    </span>
+                  </div>
+                  <span className="continue-card-progress" aria-hidden="true">
+                    <span style={{ width: `${progressWidth}%` }} />
+                  </span>
+                </a>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {loadError || srsError ? (
         <div className="inline-alert" role="status">

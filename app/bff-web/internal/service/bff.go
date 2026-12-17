@@ -34,6 +34,22 @@ func (s *BffService) ListVodVideos(ctx context.Context, req *bffwebv1.ListVodVid
 	return s.uc.ListVodVideos(ctx, req)
 }
 
+func (s *BffService) RecordVodWatchHistory(ctx context.Context, req *bffwebv1.RecordVodWatchHistoryRequest) (*bffwebv1.RecordVodWatchHistoryResponse, error) {
+	return s.uc.RecordVodWatchHistory(ctx, req)
+}
+
+func (s *BffService) ListVodWatchHistory(ctx context.Context, req *bffwebv1.ListVodWatchHistoryRequest) (*bffwebv1.ListVodWatchHistoryResponse, error) {
+	return s.uc.ListVodWatchHistory(ctx, req)
+}
+
+func (s *BffService) DeleteVodWatchHistory(ctx context.Context, req *bffwebv1.DeleteVodWatchHistoryRequest) (*bffwebv1.DeleteVodWatchHistoryResponse, error) {
+	return s.uc.DeleteVodWatchHistory(ctx, req)
+}
+
+func (s *BffService) ClearVodWatchHistory(ctx context.Context, req *bffwebv1.ClearVodWatchHistoryRequest) (*bffwebv1.ClearVodWatchHistoryResponse, error) {
+	return s.uc.ClearVodWatchHistory(ctx, req)
+}
+
 func (s *BffService) CreateLiveRoom(ctx context.Context, req *bffwebv1.CreateLiveRoomRequest) (*bffwebv1.CreateLiveRoomResponse, error) {
 	return s.uc.CreateLiveRoom(ctx, req)
 }

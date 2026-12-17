@@ -21,6 +21,7 @@ function brandFor(route: RouteMatch): { title: string; suffix: string } {
   switch (route.name) {
     case 'vod':
     case 'vodDetail':
+    case 'history':
       return { title: 'CINEVAULT', suffix: '' };
     case 'live':
     case 'liveRoom':
@@ -107,7 +108,11 @@ export function TopNav({ route, navigate }: TopNavProps) {
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={route.name === 'vod' || route.name === 'vodDetail' ? '搜索 4K 影片、剧集…' : '搜索直播、电影或主播'}
+            placeholder={
+              route.name === 'vod' || route.name === 'vodDetail' || route.name === 'history'
+                ? '搜索 4K 影片、剧集…'
+                : '搜索直播、电影或主播'
+            }
             aria-label="搜索直播、影视或主播"
             className="nav-search-input"
           />

@@ -8,32 +8,42 @@
 
 import type {
   AuditStatus,
+  ClearWatchHistoryResult,
   CompleteUploadResult,
   DanmakuResult,
+  DeleteWatchHistoryResult,
   GiftResult,
   JoinLinkMicResult,
+  ListWatchHistoryResponse,
   LiveRoom,
   LiveRoomSession,
   LiveRoomStatus,
   MediaProfile,
+  RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
   RawCreateLiveRoomResponse,
   RawCreateVodUploadResponse,
+  RawDeleteVodWatchHistoryResponse,
   RawDrmWatermark,
   RawEnterLiveRoomResponse,
   RawGetVodPlaybackResponse,
   RawJoinLinkMicResponse,
+  RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawLiveRoom,
+  RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
   RawSignedStreamLine,
   RawVideoAsset,
+  RawWatchHistoryItem,
+  RecordWatchHistoryResult,
   SignedStreamLine,
   UploadSession,
   VideoAsset,
   VideoStatus,
   VodPlaybackSession,
+  WatchHistoryItem,
   WatermarkConfig,
   WsTokenInfo,
 } from './types.ts';
@@ -340,6 +350,94 @@ export function normalizeListVodVideos(raw: RawListVodVideosResponse): {
     },
   };
 }
+
+function pickRawText(primary: unknown, fallback: unknown): string {
+  if (typeof primary === 'string') {
+    return primary;
+  }
+  if (typeof fallback === 'string') {
+    return fallback;
+  }
+  return '';
+}
+
+function pickRawValue(primary: unknown, fallback: unknown): unknown {
+  if (primary !== undefined && primary !== null) {
+    return primary;
+  }
+  return fallback;
+}
+
+export function normalizeWatchHistoryItem(raw: RawWatchHistoryItem | undefined): WatchHistoryItem {
+  const episodeRaw = parseInt64(pickRawValue(raw?.episode, undefined), 1);
+  const positionSec = Math.max(0, parseInt64(pickRawValue(raw?.positionSec, raw?.position_sec), 0));
+  const durationSec = Math.max(0, parseInt64(pickRawValue(raw?.durationSec, raw?.duration_sec), 0));
+  const rawProgress = pickRawValue(raw?.progressPercent, raw?.progress_percent);
+  let progressPercent = clamp(parseInt64(rawProgress, 0), 0, 100);
+  if (rawProgress === undefined && durationSec > 0) {
+    progressPercent = clamp(Math.round((positionSec * 100) / durationSec), 0, 100);
+  }
+  return {
+    userUid: pickRawText(raw?.userUid, raw?.user_uid) || 'guest',
+    videoId: pickRawText(raw?.videoId, raw?.video_id),
+    episode: episodeRaw >= 1 ? episodeRaw : 1,
+    positionSec,
+    durationSec,
+    progressPercent,
+    completed: raw?.completed === true,
+    title: pickRawText(raw?.title, undefined),
+    coverPath: pickRawText(raw?.coverPath, raw?.cover_path),
+    watchedAtUnix: parseInt64(pickRawValue(raw?.watchedAtUnix, raw?.watched_at_unix), 0),
+  };
+}
+
+export function normalizeRecordWatchHistoryResponse(
+  raw: RawRecordVodWatchHistoryResponse,
+): RecordWatchHistoryResult {
+  return {
+    item: raw?.item ? normalizeWatchHistoryItem(raw.item) : null,
+  };
+}
+
+export function normalizeListWatchHistoryResponse(
+  raw: RawListVodWatchHistoryResponse,
+): ListWatchHistoryResponse {
+  const items = Array.isArray(raw?.items)
+    ? raw.items
+        .filter((item): item is RawWatchHistoryItem => Boolean(item) && typeof item === 'object')
+        .map((item) => normalizeWatchHistoryItem(item))
+    : [];
+  const rawPageSize = pickRawValue(raw?.page?.pageSize, raw?.page?.page_size);
+  return {
+    items,
+    page: {
+      page: parseInt64(raw?.page?.page, 1) || 1,
+      pageSize: parseInt64(rawPageSize, 20) || 20,
+      total: parseInt64(raw?.page?.total, 0),
+    },
+  };
+}
+
+export function normalizeDeleteWatchHistoryResponse(
+  raw: RawDeleteVodWatchHistoryResponse,
+): DeleteWatchHistoryResult {
+  return {
+    deleted: raw?.deleted === true,
+  };
+}
+
+export function normalizeClearWatchHistoryResponse(
+  raw: RawClearVodWatchHistoryResponse,
+): ClearWatchHistoryResult {
+  return {
+    deletedCount: Math.max(0, parseInt64(pickRawValue(raw?.deletedCount, raw?.deleted_count), 0)),
+  };
+}
+
+export const normalizeRecordWatchHistory = normalizeRecordWatchHistoryResponse;
+export const normalizeListWatchHistory = normalizeListWatchHistoryResponse;
+export const normalizeDeleteWatchHistory = normalizeDeleteWatchHistoryResponse;
+export const normalizeClearWatchHistory = normalizeClearWatchHistoryResponse;
 
 export function normalizeUploadSession(raw: RawCreateVodUploadResponse): UploadSession {
   return {

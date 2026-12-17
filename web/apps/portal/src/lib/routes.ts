@@ -6,12 +6,13 @@ export type RouteName =
   | 'liveRoom'
   | 'vod'
   | 'vodDetail'
+  | 'history'
   | 'upload'
   | 'liveStudio'
   | 'qoe'
   | 'notFound';
 
-export type NavSection = 'home' | 'live' | 'vod' | 'upload' | 'liveStudio' | 'qoe';
+export type NavSection = 'home' | 'live' | 'vod' | 'history' | 'upload' | 'liveStudio' | 'qoe';
 
 export interface RouteMatch {
   name: RouteName;
@@ -31,6 +32,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { label: '首页', to: '/', section: 'home' },
   { label: '直播', to: '/live', section: 'live' },
   { label: '点播', to: '/vod', section: 'vod' },
+  { label: '历史', to: '/history', section: 'history' },
   { label: '上传工作台', to: '/studio/upload', section: 'upload' },
   { label: '开播控台', to: '/studio/live', section: 'liveStudio' },
   { label: 'QoE监控', to: '/monitor/qoe', section: 'qoe' },
@@ -87,6 +89,9 @@ export function matchRoute(pathname: string, search = ''): RouteMatch {
   if (vodMatch?.[1]) {
     return { ...base, name: 'vodDetail', params: { videoId: safeDecode(vodMatch[1]) } };
   }
+  if (normalized === '/history') {
+    return { ...base, name: 'history', params: {} };
+  }
   if (normalized === '/studio/upload') {
     return { ...base, name: 'upload', params: {} };
   }
@@ -106,15 +111,22 @@ export function buildLivePath(roomId?: string): string {
   return `/live/${encodeURIComponent(roomId)}`;
 }
 
-export function buildVodPath(videoId?: string, episode?: number): string {
+export function buildVodPath(videoId?: string, episode?: number, positionSec?: number): string {
   if (!videoId) {
     return '/vod';
   }
   const base = `/vod/${encodeURIComponent(videoId)}`;
+  const params: string[] = [];
   if (typeof episode === 'number' && Number.isFinite(episode) && episode > 0) {
-    return `${base}?ep=${Math.floor(episode)}`;
+    params.push(`ep=${Math.floor(episode)}`);
   }
-  return base;
+  if (typeof positionSec === 'number' && Number.isFinite(positionSec) && positionSec > 0) {
+    params.push(`t=${Math.floor(positionSec)}`);
+  }
+  if (params.length === 0) {
+    return base;
+  }
+  return `${base}?${params.join('&')}`;
 }
 
 export function resolveNavSection(name: RouteName): NavSection | null {
@@ -127,6 +139,8 @@ export function resolveNavSection(name: RouteName): NavSection | null {
     case 'vod':
     case 'vodDetail':
       return 'vod';
+    case 'history':
+      return 'history';
     case 'upload':
       return 'upload';
     case 'liveStudio':

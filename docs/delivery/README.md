@@ -1,6 +1,6 @@
 # 研发交付追踪与工程治理看板
 
-本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，并将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 拆解为阶段 5 的 **4 个生产演进小需求（共 21 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
+本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，并将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 与追加演进需求拆解为阶段 5 的 **5 个小需求（共 22 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
 
 ---
 
@@ -62,3 +62,4 @@
 | **REQ-OPT-2** | Worker 跨平台磁盘水位熔断（Admission Guard）与 MOT `-filter_complex split` 加速 | ✅ 已验收 | [REQ-OPT-2](phase-5/REQ-OPT-2-disk-guard-mot.md) | `app/transcode-worker/internal/data/` | `1d0ac7f` (`feat(opt-phase-a)`) |
 | **REQ-OPT-3** | 两阶段热度分级转码（Fast + ClickHouse Heat HQ）与 `master.m3u8` 原子合并 | ✅ 已验收 | [REQ-OPT-3](phase-5/REQ-OPT-3-tiered-heat-transcode.md) | `migrations/postgres/000005_*`、`app/media-vod`、`app/transcode-worker`、`web/apps/portal` | `7bb3488` (`feat(opt-phase-b)`) |
 | **REQ-OPT-4** | GOP 切片分布式 Map-Reduce 并行转码、NVENC 回退与 K8s/KEDA 双池部署 | ✅ 已验收 | [REQ-OPT-4](phase-5/REQ-OPT-4-distributed-gop-keda.md) | `app/transcode-worker`、`app/media-vod`、`deploy/k8s/`、`pkg/deploy/` | `aced6d8` (`feat(opt-phase-c)`) |
+| **REQ-OPT-5** | 点播观看历史持久化、时间轴观看历史页（`/history`）与断点续播 | ✅ 已验收 | [REQ-OPT-5](phase-5/REQ-OPT-5-vod-watch-history.md) | `design/mockups/08-*`、`migrations/postgres/000006_*`、`api/`、`app/media-vod`、`app/bff-web`、`web/apps/portal` | `feat(req-opt-5)` |
