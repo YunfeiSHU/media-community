@@ -98,7 +98,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [liked, setLiked] = useState(false);
   const [likes, setLikes] = useState(84000);
   const [favorited, setFavorited] = useState(false);
-  const [hevcProbeError, setHevcProbeError] = useState<string | null>(null);
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
@@ -133,7 +132,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     setLiked(false);
     setFavorited(false);
     setLikes(84000);
-    setHevcProbeError(null);
 
     void (async () => {
       let targetVideoId = routeVideoId;
@@ -179,10 +177,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
           setHevcProbe(probe);
         }
         hevcSupported = probe.hevcSupported;
-      } catch (error) {
-        if (!cancelled) {
-          setHevcProbeError(errorText(error, 'HEVC 探测失败'));
-        }
+      } catch {
+        // Silently fall back to H.264 when MediaCapabilities probing is unavailable.
       }
       const nextSession = await resolveVodSession(api, targetVideoId, {
         region: 'east',
@@ -291,7 +287,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         {
           id: 'vod-minio-cmaf',
           provider: 'minio',
-          label: '线路1 · MinIO CMAF HLS',
+          label: '线路1 · 默认线路',
           url: minioHlsUrl,
           priority: 1,
         },
@@ -568,8 +564,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         <div className="vod-loading-card" role="status">
           <Spinner size={26} />
           <div>
-            <h1>正在加载点播片源</h1>
-            <p>正在向 bff-web 请求媒资与 MinIO CMAF HLS 线路…</p>
+            <h1>正在加载影片</h1>
+            <p>正在获取播放地址与画质信息…</p>
           </div>
         </div>
       </div>
@@ -694,10 +690,12 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                   <span className="tabular-nums">{display.rating.toFixed(1)} 分</span>
                   <span>{formatViews(display.views)}</span>
                   <span className="tabular-nums">{display.year}</span>
-                  <span className="vod-protected-note">
-                    <Lock size={12} aria-hidden="true" />
-                    {display.drm ? 'DRM PROTECTED' : videoSrc ? 'MinIO CMAF HLS' : '演示片源'}
-                  </span>
+                  {display.drm ? (
+                    <span className="vod-protected-note">
+                      <Lock size={12} aria-hidden="true" />
+                      版权保护
+                    </span>
+                  ) : null}
                 </div>
               </div>
               <div className="vod-action-row">
@@ -737,30 +735,11 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                   {tag}
                 </span>
               ))}
-              {session.hevcEnabled ? <span className="vod-tag vod-tag-cyan">HEVC 硬解已启用</span> : null}
             </div>
 
-            <p className="vod-description">{display.description}</p>
-
-            {videoSrc ? (
-              <div className="vod-probe-note">
-                <span className="probe-dot is-ok" aria-hidden="true" />
-                <span>
-                  真实 MinIO CMAF HLS：{videoSrc}（hls.js 分片流式加载，支持真实时长/拖拽/倍速）
-                </span>
-              </div>
+            {display.description.trim() !== '' ? (
+              <p className="vod-description">{display.description}</p>
             ) : null}
-
-            {hevcProbe ? (
-              <div className="vod-probe-note">
-                <span className={`probe-dot ${hevcProbe.hevcSupported ? 'is-ok' : 'is-warn'}`.trim()} aria-hidden="true" />
-                <span>
-                  MediaCapabilities HEVC 硬解探测：{hevcProbe.hevcSupported ? '支持' : '不支持'}
-                  {hevcProbe.hevcSupported ? '（将优先选择 H.265 流）' : '（已回退 H.264）'}
-                </span>
-              </div>
-            ) : null}
-            {hevcProbeError ? <div className="vod-probe-note">HEVC 探测异常：{hevcProbeError}</div> : null}
           </section>
         </div>
 

@@ -359,25 +359,35 @@ export function resolveVodDisplay(
     const durationSec =
       video.durationMs > 0 ? Math.round(video.durationMs / 1000) : 3520 + (hash % 900);
     const statusLabel = videoStatusLabel(video.status, video.auditStatus);
+    const topProfile = (video.profiles ?? [])
+      .slice()
+      .sort((left, right) => right.height - left.height || right.bitrateKbps - left.bitrateKbps)[0];
+    const resolutionTag = topProfile
+      ? topProfile.height >= 2000
+        ? '4K UHD'
+        : topProfile.height > 0
+          ? `${topProfile.height}P`
+          : '高清'
+      : '高清';
+    const codecTag = video.drmEnabled
+      ? 'DRM加密'
+      : topProfile && /265|hevc/i.test(topProfile.codec)
+        ? 'H.265'
+        : topProfile && /264|avc/i.test(topProfile.codec)
+          ? 'H.264'
+          : '';
+    const tags = [resolutionTag, codecTag, statusLabel].filter((item) => item !== '');
     return {
       videoId: video.videoId || videoId,
       title: video.title || '未命名点播视频',
-      description:
-        video.description ||
-        (video.hlsManifestPath.startsWith('/vod-media/')
-          ? '该片源已通过真实 MinIO 媒资接口就绪，使用 CMAF fMP4 HLS（master.m3u8）分片流式播放。'
-          : '该片源已通过 BFF 媒资接口接入，转码完成后将自动切换为真实 HLS 流。'),
+      description: video.description.trim(),
       durationSec,
       category: /AI|科技|发布会|评测/.test(video.title) ? 'tech' : 'cinema',
-      tags: [
-        '4K UHD',
-        video.drmEnabled ? 'DRM加密' : 'H.265',
-        statusLabel,
-      ],
+      tags,
       rating: 8.5 + (hash % 10) / 10,
       year: new Date((video.createdAtUnix || Math.floor(Date.now() / 1000)) * 1000).getFullYear() || 2026,
       views: 30000 + (hash % 500000),
-      resolution: '4K UHD',
+      resolution: resolutionTag,
       drm: video.drmEnabled,
       cover: {
         scene: 'space',
