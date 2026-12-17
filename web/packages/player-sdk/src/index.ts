@@ -7,3 +7,4 @@ export * from './rtc-switcher.ts';
 export * from './watermark.ts';
 export * from './cdn-failover.ts';
 export * from './qoe-reporter.ts';
+export * from './hevc-probe.ts';

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
@@ -28,18 +29,21 @@ type DownstreamClients struct {
 
 // BffUsecase handles concurrent aggregation and graceful degradation for Web/H5.
 type BffUsecase struct {
-	clients      DownstreamClients
-	aggTimeout   time.Duration
-	hevcGrayRate int // 0..100 percentage controlled via Nacos hot config
-	mu           sync.RWMutex
+	clients    DownstreamClients
+	aggTimeout time.Duration
+	policy     HEVCPolicy // hot-reloaded via HotConfigStore("bff.hevc.policy")
+	mu         sync.RWMutex
+
+	hevcTotalRequests   atomic.Int64
+	hevcEnabledRequests atomic.Int64
 }
 
 // NewBffUsecase constructs a BffUsecase with <=1.5s bounded aggregation timeout.
 func NewBffUsecase(clients DownstreamClients) *BffUsecase {
 	return &BffUsecase{
-		clients:      clients,
-		aggTimeout:   1500 * time.Millisecond,
-		hevcGrayRate: 100,
+		clients:    clients,
+		aggTimeout: 1500 * time.Millisecond,
+		policy:     DefaultHEVCPolicy(),
 	}
 }
 
@@ -52,27 +56,14 @@ func (uc *BffUsecase) SetHEVCGrayRate(pct int) {
 	} else if pct > 100 {
 		pct = 100
 	}
-	uc.hevcGrayRate = pct
+	uc.policy.GrayRate = pct
 }
 
 func (uc *BffUsecase) isHEVCAllowed(userUID string, clientSupported bool) bool {
 	if !clientSupported {
 		return false
 	}
-	uc.mu.RLock()
-	rate := uc.hevcGrayRate
-	uc.mu.RUnlock()
-	if rate == 0 {
-		return false
-	}
-	if rate >= 100 || userUID == "" {
-		return true
-	}
-	var sum int
-	for i := 0; i < len(userUID); i++ {
-		sum += int(userUID[i])
-	}
-	return (sum % 100) < rate
+	return uc.CurrentHEVCPolicy().Allowed(userUID)
 }
 
 func callerUID(ctx context.Context) (string, bool) {
@@ -147,6 +138,7 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 
 	uid, isVIP := callerUID(ctx)
 	hevcEnabled := uc.isHEVCAllowed(uid, req.GetHevcSupported())
+	uc.recordHEVCRequest(hevcEnabled)
 
 	videoResp, err := uc.clients.Vod.GetVideo(ctx, &vodv1.GetVideoRequest{VideoId: req.GetVideoId()})
 	if err != nil {
@@ -268,6 +260,7 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 
 	uid, _ := callerUID(ctx)
 	hevcEnabled := uc.isHEVCAllowed(uid, req.GetHevcSupported())
+	uc.recordHEVCRequest(hevcEnabled)
 
 	roomResp, err := uc.clients.Live.GetRoom(ctx, &livev1.GetRoomRequest{RoomId: req.GetRoomId()})
 	if err != nil {
