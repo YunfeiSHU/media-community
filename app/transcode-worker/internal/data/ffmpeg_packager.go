@@ -80,20 +80,28 @@ func BuildTranscodeArgs(inputPath, outMP4 string, spec biz.ProfileSpec, watermar
 	}
 	vf := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
 		spec.Width, spec.Height, spec.Width, spec.Height)
+	watermarkTag := ""
 	if watermarkSeed != "" {
-		// Subtle blind-tag/frequency perturbation metadata + micro-overlay watermark filter
-		vf += fmt.Sprintf(",drawtext=text='WM_%s':x=8:y=8:fontsize=10:fontcolor=white@0.04", watermarkSeed)
+		// Canonical CRC32-protected forensic tag embedded in pixels + MP4 metadata
+		// so downstream systems can extract and verify the attribution source.
+		watermarkTag = biz.EncodeForensicTag(watermarkSeed, biz.DefaultForensicBatchID)
+		if filter := biz.BuildBlindWatermarkFilter(watermarkTag); filter != "" {
+			vf += "," + filter
+		}
 	}
-	return []string{
+	args := []string{
 		"-y", "-i", inputPath,
 		"-vf", vf,
 		"-c:v", vcodec,
 		"-b:v", fmt.Sprintf("%dk", spec.BitrateKbps),
 		"-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
 		"-c:a", "aac", "-b:a", "128k",
-		"-movflags", "+faststart",
-		outMP4,
 	}
+	if watermarkTag != "" {
+		args = append(args, "-metadata", "comment=wm:"+watermarkTag)
+	}
+	args = append(args, "-movflags", "+faststart", outMP4)
+	return args
 }
 
 func (r *ExecMediaRunner) TranscodeProfile(ctx context.Context, inputPath, outMP4 string, spec biz.ProfileSpec, watermarkSeed string) error {
