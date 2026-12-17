@@ -1,0 +1,77 @@
+{
+  "plan": "centrifugo-single-room-100k",
+  "version": 1,
+  "description": "Centrifugo single-room 100k long-lived WebSocket connections with high-frequency danmaku and gift broadcasts.",
+  "environment": {
+    "CENTRIFUGO_WS_URL": "${CENTRIFUGO_WS_URL:-ws://127.0.0.1:8100/connection/websocket}",
+    "CENTRIFUGO_HTTP_API_URL": "${CENTRIFUGO_API_URL:-http://127.0.0.1:8100/api}",
+    "CENTRIFUGO_TOKEN_HMAC_SECRET": "${CENTRIFUGO_TOKEN_HMAC_SECRET}",
+    "CENTRIFUGO_API_KEY": "${CENTRIFUGO_API_KEY}",
+    "ROOM_ID": "${ROOM_ID:-chaos_100k}"
+  },
+  "connection": {
+    "protocol": "websocket",
+    "total_connections": 100000,
+    "per_room_connections": 100000,
+    "ramp_up_seconds": 120,
+    "connect_rate_per_second": 1000,
+    "heartbeat_interval_seconds": 25,
+    "token_ttl_seconds": 3600,
+    "channels": [
+      "room_chat:${ROOM_ID}",
+      "room_gift:${ROOM_ID}",
+      "room_sys:${ROOM_ID}"
+    ]
+  },
+  "broadcast_load": {
+    "duration_seconds": 600,
+    "danmaku": {
+      "channel": "room_chat:${ROOM_ID}",
+      "rate_per_second": 1000,
+      "payload_bytes": 512,
+      "aggregation_window_ms": 300
+    },
+    "gift": {
+      "channel": "room_gift:${ROOM_ID}",
+      "rate_per_second": 200,
+      "payload_bytes": 384,
+      "reliable": true,
+      "expected_loss": 0
+    },
+    "system": {
+      "channel": "room_sys:${ROOM_ID}",
+      "rate_per_second": 10,
+      "payload_bytes": 256
+    }
+  },
+  "load_generator": {
+    "tool": "centrifugo-load-generator",
+    "nodes": 5,
+    "connections_per_node": 20000,
+    "container_image": "${LOAD_GENERATOR_IMAGE:-local/centrifugo-load-generator:dev}",
+    "token_command": "centrifugo gentoken --config /etc/centrifugo/config.json --user $USER_UID --channels room_chat:${ROOM_ID},room_gift:${ROOM_ID},room_sys:${ROOM_ID} --ttl 1h",
+    "publish_command": "curl -fsS -X POST \"${CENTRIFUGO_API_URL:-http://127.0.0.1:8100/api}/publish\" -H \"Authorization: apikey ${CENTRIFUGO_API_KEY}\" -H \"Content-Type: application/json\" -d '{\"channel\":\"room_gift:${ROOM_ID}\",\"data\":{\"type\":\"gift\",\"gift_id\":\"bench\",\"quantity\":1}}'"
+  },
+  "sla": {
+    "connect_success_rate_min": 0.999,
+    "disconnect_reconnect_p99_ms": 1000,
+    "danmaku_delivery_p99_ms": 200,
+    "gift_delivery_p99_ms": 300,
+    "gift_loss": 0,
+    "api_p99_ms": 200
+  },
+  "observability": {
+    "metrics": [
+      "centrifugo_node_client_connections",
+      "centrifugo_node_channel_messages_sent",
+      "centrifugo_node_channel_messages_received",
+      "centrifugo_node_client_api_duration_seconds"
+    ],
+    "grafana_dashboard": "media-platform / centrifugo-100k",
+    "alert_on": [
+      "connect_success_rate < 0.999",
+      "gift_delivery_p99_ms > 300",
+      "gift_loss > 0"
+    ]
+  }
+}

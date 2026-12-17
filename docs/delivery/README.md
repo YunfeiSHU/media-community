@@ -51,4 +51,4 @@
 | **REQ-4.1** | `qoe-ingest` + ClickHouse QoE 采集与 CDN 自动降权闭环 | ✅ 已验收 | [REQ-4.1](phase-4/REQ-4.1-qoe-autoscale.md) | `app/qoe-ingest`、`migrations/clickhouse/` | `feat(req-4.1)` |
 | **REQ-4.2** | K8s 三类节点池、GPU NVENC + KEDA 弹性扩缩与监控配置 | ✅ 已验收 | [REQ-4.2](phase-4/REQ-4.2-k8s-gpu-deploy.md) | `deploy/` | `feat(req-4.2)` |
 | **REQ-4.3** | Web 端 H.265/HEVC 硬解能力探测与灰度下发 | ✅ 已验收 | [REQ-4.3](phase-4/REQ-4.3-hevc-ab-rollout.md) | `app/bff-web`、`web/packages/player-sdk` | `feat(req-4.3)` |
-| **REQ-4.4** | 全链路 10万+ 并发压测套件、混沌演练与终验报告 | ⏳ 进行中 | [REQ-4.4](phase-4/REQ-4.4-loadtest-chaos.md) | `scripts/loadtest/`、`test/integration/` | - |
+| **REQ-4.4** | 全链路 10万+ 并发压测套件、混沌演练与终验报告 | ✅ 已验收 | [REQ-4.4](phase-4/REQ-4.4-loadtest-chaos.md) | `scripts/loadtest/`、`test/integration/` | `feat(req-4.4)` |
