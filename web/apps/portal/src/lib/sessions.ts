@@ -364,7 +364,9 @@ export function resolveVodDisplay(
       title: video.title || '未命名点播视频',
       description:
         video.description ||
-        '该片源已通过 BFF 媒资接口接入，当前使用合成演示画面进行本地联调预览；转码完成后将自动切换为真实 DASH / HLS 流。',
+        (video.hlsManifestPath.startsWith('/vod-media/')
+          ? '该片源已通过真实 MinIO 媒资接口就绪，使用 CMAF fMP4 HLS（master.m3u8）分片流式播放。'
+          : '该片源已通过 BFF 媒资接口接入，转码完成后将自动切换为真实 HLS 流。'),
       durationSec,
       category: /AI|科技|发布会|评测/.test(video.title) ? 'tech' : 'cinema',
       tags: [

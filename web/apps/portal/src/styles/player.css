@@ -51,6 +51,46 @@
   object-fit: cover;
 }
 
+/* Real offline / not-publishing waiting overlay (no fake video). */
+.player-offline-mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  text-align: center;
+  color: #cbd5e1;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(225, 29, 72, 0.18), transparent 62%),
+    linear-gradient(180deg, #09090c 0%, #050507 100%);
+}
+
+.player-offline-mask svg {
+  color: #fb7185;
+}
+
+.player-offline-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.player-offline-message {
+  max-width: 560px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #94a3b8;
+  white-space: pre-line;
+  word-break: break-all;
+}
+
+.player-offline-action {
+  margin-top: 4px;
+}
+
 /* z-20: dynamic anti-screen-recording watermark */
 .layer-watermark {
   pointer-events: none;

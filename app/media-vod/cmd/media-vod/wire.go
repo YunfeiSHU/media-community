@@ -17,7 +17,7 @@ func initVodServer(grpcAddr string) (*server.GRPCApp, error) {
 		wire.Bind(new(biz.VodRepo), new(*data.MemoryVodRepo)),
 		data.NewMinioStorageSigner,
 		wire.Bind(new(biz.StorageSigner), new(*data.MinioStorageSigner)),
-		data.NewLocalTemporalClient,
+		data.NewLocalTemporalClientWithRepo,
 		wire.Bind(new(biz.WorkflowClient), new(*data.LocalTemporalClient)),
 		biz.NewVodUsecase,
 		service.NewVodService,

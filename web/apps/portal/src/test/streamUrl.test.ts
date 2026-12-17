@@ -1,0 +1,156 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  mapLiveSignedUrlToSrsProxy,
+  mapVodSignedUrlToMinioProxy,
+  resolveLiveStreamSources,
+  resolveMinioAssetUrl,
+  resolveVodHlsUrl,
+  selectFirstReadyVodVideo,
+} from '../lib/streamUrl.ts';
+
+test('mapLiveSignedUrlToSrsProxy maps FLV/HLS signed URLs and preserves query', () => {
+  assert.equal(
+    mapLiveSignedUrlToSrsProxy(
+      'https://aliyun-cdn.test/live/room_75fee.flv?auth_key=1797520630-abc-guest-123',
+    ),
+    '/srs-live/live/room_75fee.flv?auth_key=1797520630-abc-guest-123',
+  );
+  assert.equal(
+    mapLiveSignedUrlToSrsProxy(
+      'https://aliyun-cdn.test/live/room_75fee.m3u8?auth_key=token',
+    ),
+    '/srs-live/live/room_75fee.m3u8?auth_key=token',
+  );
+  // CDN provider hash prefixes are dropped; `/live/...` path is preserved.
+  assert.equal(
+    mapLiveSignedUrlToSrsProxy(
+      'https://tencent-cdn.test/6b23fcf6/94a753288d/live/room_75fee.flv',
+    ),
+    '/srs-live/live/room_75fee.flv',
+  );
+  assert.equal(
+    mapLiveSignedUrlToSrsProxy('/srs-live/live/room_75fee.flv?auth_key=x'),
+    '/srs-live/live/room_75fee.flv?auth_key=x',
+  );
+  assert.equal(mapLiveSignedUrlToSrsProxy('https://cdn.test/not-a-stream.mp4'), '');
+  assert.equal(mapLiveSignedUrlToSrsProxy(''), '');
+  assert.equal(mapLiveSignedUrlToSrsProxy('   '), '');
+});
+
+test('resolveLiveStreamSources maps GSLB lines and falls back to SRS app/stream', () => {
+  const sources = resolveLiveStreamSources(
+    [
+      {
+        provider: 'aliyun',
+        url: 'https://aliyun-cdn.test/live/room_1.flv?auth_key=a',
+      },
+      {
+        provider: 'tencent',
+        url: 'https://tencent-cdn.test/hash/live/room_1.flv',
+      },
+      { provider: 'bad', url: '' },
+    ],
+    [
+      {
+        provider: 'aliyun',
+        url: 'https://aliyun-cdn.test/live/room_1.m3u8?auth_key=b',
+      },
+    ],
+    'live',
+    'room_1',
+  );
+  assert.equal(sources.flvUrl, '/srs-live/live/room_1.flv?auth_key=a');
+  assert.equal(sources.hlsUrl, '/srs-live/live/room_1.m3u8?auth_key=b');
+  assert.deepEqual(sources.flvUrls, [
+    '/srs-live/live/room_1.flv?auth_key=a',
+    '/srs-live/live/room_1.flv',
+  ]);
+  assert.deepEqual(sources.hlsUrls, ['/srs-live/live/room_1.m3u8?auth_key=b']);
+
+  const fallback = resolveLiveStreamSources([], [], 'live', 'room_2');
+  assert.equal(fallback.flvUrl, '/srs-live/live/room_2.flv');
+  assert.equal(fallback.hlsUrl, '/srs-live/live/room_2.m3u8');
+  assert.deepEqual(fallback.flvUrls, ['/srs-live/live/room_2.flv']);
+  assert.deepEqual(fallback.hlsUrls, ['/srs-live/live/room_2.m3u8']);
+
+  const empty = resolveLiveStreamSources(undefined, null, 'live', '');
+  assert.deepEqual(empty, { flvUrl: '', hlsUrl: '', flvUrls: [], hlsUrls: [] });
+});
+
+test('resolveVodHlsUrl prefers /vod-media manifest and maps signed hls lines', () => {
+  assert.equal(
+    resolveVodHlsUrl(
+      { hlsManifestPath: '/vod-media/vid_abc/master.m3u8' },
+      [
+        {
+          url: 'https://aliyun-cdn.test/vod-media/vid_other/master.m3u8?auth_key=x',
+        },
+      ],
+    ),
+    '/minio-vod/vod-media/vid_abc/master.m3u8',
+  );
+  assert.equal(
+    resolveVodHlsUrl(
+      { hlsManifestPath: '' },
+      [
+        { url: 'https://cdn.test/noise/vod-media/vid_signed/master.m3u8?auth_key=x' },
+      ],
+    ),
+    '/minio-vod/vod-media/vid_signed/master.m3u8',
+  );
+  assert.equal(
+    resolveVodHlsUrl(null, [
+      'https://cdn.test/other/vid_signed/master.m3u8',
+    ]),
+    '',
+  );
+  assert.equal(resolveVodHlsUrl({ hlsManifestPath: '/dash/manifest.mpd' }, []), '');
+});
+
+test('resolveMinioAssetUrl maps cover and hls asset paths to /minio-vod', () => {
+  assert.equal(
+    resolveMinioAssetUrl('/vod-media/vid_1/cover.jpg'),
+    '/minio-vod/vod-media/vid_1/cover.jpg',
+  );
+  assert.equal(
+    resolveMinioAssetUrl('/minio-vod/vod-media/vid_1/cover.jpg'),
+    '/minio-vod/vod-media/vid_1/cover.jpg',
+  );
+  assert.equal(
+    resolveMinioAssetUrl('http://127.0.0.1:9000/vod-media/vid_1/cover.jpg'),
+    '/minio-vod/vod-media/vid_1/cover.jpg',
+  );
+  assert.equal(resolveMinioAssetUrl(''), '');
+  assert.equal(resolveMinioAssetUrl(null), '');
+  assert.equal(resolveMinioAssetUrl('/other/path.jpg'), '/other/path.jpg');
+  assert.equal(
+    mapVodSignedUrlToMinioProxy('/vod-media/vid_1/master.m3u8'),
+    '/minio-vod/vod-media/vid_1/master.m3u8',
+  );
+});
+
+test('selectFirstReadyVodVideo picks first ready MinIO asset and ignores non-ready', () => {
+  assert.equal(selectFirstReadyVodVideo([]), null);
+  assert.equal(
+    selectFirstReadyVodVideo([
+      { videoId: 'transcoding', status: 'transcoding' },
+      { videoId: 'failed', status: 'failed' },
+    ]),
+    null,
+  );
+  const selected = selectFirstReadyVodVideo([
+    { videoId: 'auditing', status: 'auditing' },
+    { videoId: 'ready_no_manifest', status: 'ready', hlsManifestPath: '' },
+    {
+      videoId: 'ready_minio',
+      status: 'ready',
+      hlsManifestPath: '/vod-media/vid_123/master.m3u8',
+    },
+  ]);
+  assert.equal(selected?.videoId, 'ready_minio');
+  const rawSelected = selectFirstReadyVodVideo([
+    { videoId: 'raw_ready', status: 'VIDEO_STATUS_READY' },
+  ]);
+  assert.equal(rawSelected?.videoId, 'raw_ready');
+});

@@ -18,7 +18,7 @@ import (
 func initVodServer(grpcAddr string) (*server.GRPCApp, error) {
 	memoryVodRepo := data.NewMemoryVodRepo()
 	minioStorageSigner := data.NewMinioStorageSigner()
-	localTemporalClient := data.NewLocalTemporalClient()
+	localTemporalClient := data.NewLocalTemporalClientWithRepo(memoryVodRepo)
 	vodUsecase := biz.NewVodUsecase(memoryVodRepo, minioStorageSigner, localTemporalClient)
 	vodService := service.NewVodService(vodUsecase)
 	grpcApp := server.NewGRPCApp(grpcAddr, vodService)

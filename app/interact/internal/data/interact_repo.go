@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,14 +82,28 @@ type MemoryWalletEngine struct {
 
 var _ biz.WalletEngine = (*MemoryWalletEngine)(nil)
 
-// NewMemoryWalletEngine constructs a MemoryWalletEngine with empty balances.
+// NewMemoryWalletEngine constructs a MemoryWalletEngine seeded from INTERACT_SEED_BALANCES if provided.
 func NewMemoryWalletEngine() *MemoryWalletEngine {
-	return &MemoryWalletEngine{
+	e := &MemoryWalletEngine{
 		IdempotencyTTL: DefaultIdempotencyTTL,
 		balances:       make(map[string]int64),
 		idem:           make(map[string]idemRecord),
 		nowFn:          time.Now,
 	}
+	if raw := strings.TrimSpace(os.Getenv("INTERACT_SEED_BALANCES")); raw != "" {
+		for _, pair := range strings.Split(raw, ",") {
+			kv := strings.SplitN(strings.TrimSpace(pair), ":", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			uid := strings.TrimSpace(kv[0])
+			cents, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+			if uid != "" && err == nil && cents >= 0 {
+				e.balances[uid] = cents
+			}
+		}
+	}
+	return e
 }
 
 // NewMemoryWalletEngineWithBalances constructs a MemoryWalletEngine seeded with

@@ -8,6 +8,32 @@ import { createLocalMediaMiddleware } from './src/lib/localMediaServer.ts';
 const portalRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = path.resolve(portalRoot, '../../..');
 
+const srsLiveProxy = {
+  target: process.env.VITE_SRS_TARGET || 'http://127.0.0.1:8080',
+  changeOrigin: true,
+  rewrite: (requestPath: string) => requestPath.replace(/^\/srs-live/, ''),
+};
+
+// SRS HLS playlists/segments use root-relative `/live/...` URLs. Proxy only
+// media requests with an SRS extension so SPA routes like `/live/<roomId>`
+// still fall through to the frontend router.
+const srsRootLiveProxy = {
+  target: process.env.VITE_SRS_TARGET || 'http://127.0.0.1:8080',
+  changeOrigin: true,
+};
+
+const srsApiProxy = {
+  target: process.env.VITE_SRS_API_TARGET || 'http://127.0.0.1:1985',
+  changeOrigin: true,
+  rewrite: (requestPath: string) => requestPath.replace(/^\/srs-api/, ''),
+};
+
+const minioVodProxy = {
+  target: process.env.VITE_MINIO_TARGET || 'http://127.0.0.1:9000',
+  changeOrigin: true,
+  rewrite: (requestPath: string) => requestPath.replace(/^\/minio-vod/, ''),
+};
+
 function localMediaPlugin(): Plugin {
   return {
     name: 'portal-local-media-server',
@@ -48,11 +74,29 @@ export default defineConfig({
         target: process.env.VITE_QOE_TARGET || 'http://127.0.0.1:8003',
         changeOrigin: true,
       },
+      '/srs-live': srsLiveProxy,
+      '^/live/[^?#]+\\.(flv|m3u8|ts)(\\?.*)?$': srsRootLiveProxy,
+      '/srs-api': srsApiProxy,
+      '/minio-vod': minioVodProxy,
     },
   },
   preview: {
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    proxy: {
+      '/api': {
+        target: process.env.VITE_BFF_TARGET || 'http://127.0.0.1:18080',
+        changeOrigin: true,
+      },
+      '/qoe': {
+        target: process.env.VITE_QOE_TARGET || 'http://127.0.0.1:8003',
+        changeOrigin: true,
+      },
+      '/srs-live': srsLiveProxy,
+      '^/live/[^?#]+\\.(flv|m3u8|ts)(\\?.*)?$': srsRootLiveProxy,
+      '/srs-api': srsApiProxy,
+      '/minio-vod': minioVodProxy,
+    },
   },
 });

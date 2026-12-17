@@ -43,17 +43,21 @@ import {
 import type { ChatMessage, ContributionEntry, LiveRoomUiState } from '../lib/liveState.ts';
 import { api } from '../lib/api.ts';
 import {
-  buildFallbackLiveSession,
   normalizeDanmakuResult,
   normalizeGiftResult,
   normalizeJoinLinkMic,
 } from '../lib/adapters.ts';
 import { getSafeStorage, resolveLiveRoomSession } from '../lib/sessions.ts';
+import {
+  fetchSrsActiveStreams,
+  findSrsStreamForRoom,
+  pickActiveRoomStream,
+} from '../lib/srsStreams.ts';
+import type { SrsActiveStream } from '../lib/srsStreams.ts';
+import { resolveLiveStreamSources } from '../lib/streamUrl.ts';
 import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, randomToken, sleep } from '../utils/misc.ts';
-import { fetchLocalMediaManifest, pickLocalMediaFileForRoom } from '../lib/localMedia.ts';
-import type { LocalMediaManifest } from '../lib/localMedia.ts';
 import { GiftEffectQueue } from '@media/danmaku-engine';
 import type { GiftEffectEntry } from '@media/danmaku-engine';
 import { PlayerStage } from '../components/PlayerStage.tsx';
@@ -102,19 +106,22 @@ interface PkState {
 }
 
 export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPageProps) {
-  const requestedRoomId = (route.params.roomId ?? '').trim() || DEFAULT_DEMO_ROOM_ID;
+  const routeRoomId = (route.params.roomId ?? '').trim();
   const { toasts, push, dismiss } = useToast();
 
   const [session, setSession] = useState<LiveRoomSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
+  const [matchedSrsStream, setMatchedSrsStream] = useState<SrsActiveStream | null>(null);
+  const [liveProtocol, setLiveProtocol] = useState<'flv' | 'hls'>('flv');
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [currentTime, setCurrentTime] = useState(0);
-  const [liveMediaDuration, setLiveMediaDuration] = useState<number | null>(null);
-  const [localManifest, setLocalManifest] = useState<LocalMediaManifest | null>(null);
   const [qualityId, setQualityId] = useState('1080p60');
   const [qualityLoading, setQualityLoading] = useState(false);
   const [activeLineId, setActiveLineId] = useState('');
@@ -157,6 +164,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     };
   }, []);
 
+  const requestedRoomId = useMemo(
+    () => (session?.requestedRoomId || routeRoomId || DEFAULT_DEMO_ROOM_ID).trim() || DEFAULT_DEMO_ROOM_ID,
+    [session?.requestedRoomId, routeRoomId],
+  );
+
   const isSplit = useMemo(() => {
     const demo = findDemoLiveRoom(requestedRoomId) ?? findDemoLiveRoom(session?.room.roomId ?? '');
     return demo?.isPk ?? true;
@@ -179,11 +191,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const cover: CoverSpec = demoRoom?.cover ?? { ...FALLBACK_COVER, seed: requestedRoomId };
   const effectiveRoomId = session?.room.roomId || requestedRoomId;
   const roomNo = effectiveRoomId.replace(/^room_/, '');
-  const localRoomFile = useMemo(
-    () => pickLocalMediaFileForRoom(localManifest, effectiveRoomId),
-    [localManifest, effectiveRoomId],
-  );
-  const localVideoSrc = localRoomFile?.url;
   const watermarkText = `UID ${maskUidLabel('882941')}`;
   const watermarkConfig = useMemo(
     () => ({
@@ -195,22 +202,101 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     [watermarkText],
   );
 
+  const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
+  const streamName =
+    matchedSrsStream?.name || session?.room.srsStream || session?.room.roomId || '';
+  const liveSources = useMemo(
+    () =>
+      resolveLiveStreamSources(
+        session?.flvLines ?? [],
+        session?.hlsLines ?? [],
+        streamApp,
+        streamName,
+      ),
+    [session, streamApp, streamName],
+  );
+  const isRoomLive =
+    session?.room.status === 'live' ||
+    session?.room.status === 'linkMic' ||
+    Boolean(matchedSrsStream);
+  const rtmpPushUrl = streamName
+    ? `rtmp://127.0.0.1:1935/${streamApp}/${streamName}${session?.room.streamKey ? `?key=${session.room.streamKey}` : ''}`
+    : 'rtmp://127.0.0.1:1935/live/<stream>';
+
   const lines: LineOption[] = useMemo(() => {
     if (!session) {
       return [];
     }
-    const source = session.flvLines.length > 0 ? session.flvLines : session.hlsLines;
-    return source
+    const flvLines: LineOption[] = [];
+    const sortedFlv = session.flvLines
       .slice()
-      .sort((left, right) => left.priority - right.priority)
-      .map((line, index) => ({
-        id: `live-${index}-${line.provider}`,
-        provider: line.provider,
-        label: `线路${index + 1} · ${providerLabel(line.provider)}`,
-        url: line.url,
-        priority: line.priority,
-      }));
-  }, [session]);
+      .sort((left, right) => left.priority - right.priority);
+    for (let index = 0; index < sortedFlv.length; index += 1) {
+      const line = sortedFlv[index];
+      if (!line) {
+        continue;
+      }
+      const mapped = resolveLiveStreamSources([line], [], streamApp, streamName).flvUrl;
+      if (mapped !== '') {
+        flvLines.push({
+          id: `live-flv-${index}-${line.provider}`,
+          provider: line.provider,
+          label: `FLV 线路${index + 1} · ${providerLabel(line.provider)}`,
+          url: mapped,
+          priority: line.priority,
+        });
+      }
+    }
+    if (flvLines.length > 0) {
+      return flvLines;
+    }
+    const hlsLines: LineOption[] = [];
+    const sortedHls = session.hlsLines
+      .slice()
+      .sort((left, right) => left.priority - right.priority);
+    for (let index = 0; index < sortedHls.length; index += 1) {
+      const line = sortedHls[index];
+      if (!line) {
+        continue;
+      }
+      const mapped = resolveLiveStreamSources([], [line], streamApp, streamName).hlsUrl;
+      if (mapped !== '') {
+        hlsLines.push({
+          id: `live-hls-${index}-${line.provider}`,
+          provider: line.provider,
+          label: `HLS 线路${index + 1} · ${providerLabel(line.provider)}`,
+          url: mapped,
+          priority: line.priority,
+        });
+      }
+    }
+    if (hlsLines.length > 0) {
+      return hlsLines;
+    }
+    if (liveSources.flvUrl !== '') {
+      return [
+        {
+          id: 'live-srs-flv',
+          provider: 'srs',
+          label: 'SRS HTTP-FLV',
+          url: liveSources.flvUrl,
+          priority: 1,
+        },
+      ];
+    }
+    if (liveSources.hlsUrl !== '') {
+      return [
+        {
+          id: 'live-srs-hls',
+          provider: 'srs',
+          label: 'SRS HLS',
+          url: liveSources.hlsUrl,
+          priority: 1,
+        },
+      ];
+    }
+    return [];
+  }, [session, streamApp, streamName, liveSources]);
 
   const lineSignature = lines.map((line) => line.id).join(',');
   useEffect(() => {
@@ -223,32 +309,55 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
   }, [lineSignature, activeLineId, lines]);
 
-  // Local real MP4 stream for the live room (hashed by room id; looped by PlayerStage).
-  useEffect(() => {
-    let cancelled = false;
-    void fetchLocalMediaManifest().then((manifest) => {
-      if (!cancelled) {
-        setLocalManifest(manifest);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [requestedRoomId]);
-
-  useEffect(() => {
-    setLiveMediaDuration(null);
-    if (localVideoSrc) {
-      setCurrentTime(0);
+  const activeLine = lines.find((line) => line.id === activeLineId) ?? lines[0];
+  const activeFlvUrl =
+    activeLine && /\.flv(\?|$)/i.test(activeLine.url ?? '')
+      ? activeLine.url ?? ''
+      : liveSources.flvUrl;
+  const hlsUrl = liveSources.hlsUrl;
+  const liveVideoSrc = useMemo(() => {
+    if (!session || !isRoomLive) {
+      return '';
     }
-  }, [localVideoSrc]);
+    if (liveProtocol === 'hls') {
+      return hlsUrl;
+    }
+    return activeFlvUrl || hlsUrl;
+  }, [session, isRoomLive, liveProtocol, activeFlvUrl, hlsUrl]);
+  const liveStreamType: 'flv' | 'hls' | 'mp4' | undefined =
+    liveVideoSrc === ''
+      ? undefined
+      : liveProtocol === 'hls' || /\.m3u8(\?|$)/i.test(liveVideoSrc)
+        ? 'hls'
+        : 'flv';
 
-  // Load / auto-create the live room session.
+  useEffect(() => {
+    setStreamError(null);
+  }, [liveVideoSrc]);
+
+  const offlineMessage = useMemo(() => {
+    if (!session) {
+      return null;
+    }
+    if (!isRoomLive || liveVideoSrc === '') {
+      return `请先推流至 RTMP 地址：\n${rtmpPushUrl}`;
+    }
+    if (streamError) {
+      return `直播流播放失败：${streamError}\n请确认已推流至 ${rtmpPushUrl} 后点击“重新检测流”`;
+    }
+    return null;
+  }, [session, isRoomLive, liveVideoSrc, streamError, rtmpPushUrl]);
+
+  // Probe SRS active streams, then load / auto-create the real BFF live room.
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
     setSession(null);
+    setSrsStreams([]);
+    setMatchedSrsStream(null);
+    setStreamError(null);
+    setLiveProtocol('flv');
     setDanmakuItems(seedDanmaku());
     setMessages(createSeedChat());
     setContributions(createSeedContributions());
@@ -258,42 +367,97 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setPlaying(true);
     setActiveTab('chat');
 
-    const demo = findDemoLiveRoom(requestedRoomId);
-    const hero = findHeroSlideByRoomId(requestedRoomId);
-    const demoTitle = demo?.title || hero?.title;
-
     void (async () => {
+      let srsList: SrsActiveStream[] = [];
+      let srsProbeError = '';
       try {
-        const result = await resolveLiveRoomSession(api, requestedRoomId, {
+        srsList = await fetchSrsActiveStreams();
+      } catch (error) {
+        srsProbeError = errorText(error, 'SRS 活跃流探测失败');
+      }
+      if (cancelled) {
+        return;
+      }
+      setSrsStreams(srsList);
+
+      let targetRoomId = routeRoomId;
+      if (targetRoomId === '') {
+        const activeRoom = pickActiveRoomStream(srsList);
+        targetRoomId = activeRoom?.name || DEFAULT_DEMO_ROOM_ID;
+      }
+      const targetDemo = findDemoLiveRoom(targetRoomId);
+      const targetHero = findHeroSlideByRoomId(targetRoomId);
+      const targetTitle = targetDemo?.title || targetHero?.title;
+
+      try {
+        const result = await resolveLiveRoomSession(api, targetRoomId, {
           storage: getSafeStorage(),
-          demoTitle,
+          demoTitle: targetTitle,
         });
         if (cancelled) {
           return;
         }
+        const matched =
+          findSrsStreamForRoom(srsList, result.session.room) ??
+          (result.session.room.roomId === targetRoomId
+            ? srsList.find((stream) => stream.name === targetRoomId) ?? null
+            : null);
+        setMatchedSrsStream(matched);
         setSession(result.session);
         const startSec = result.session.room.startedAtUnix > 0
           ? Math.max(0, Math.floor(Date.now() / 1000) - result.session.room.startedAtUnix)
           : 0;
         setCurrentTime(startSec);
+        if (srsProbeError !== '') {
+          setLoadError(srsProbeError);
+        }
         if (result.created) {
-          push({ tone: 'success', title: '已自动创建默认演示直播间', message: `房号 ${result.effectiveRoomId.replace(/^room_/, '')}` });
+          push({ tone: 'success', title: '已创建真实直播间', message: `房号 ${result.effectiveRoomId.replace(/^room_/, '')}` });
         }
       } catch (error) {
         if (cancelled) {
           return;
         }
-        const fallback = buildFallbackLiveSession(
-          requestedRoomId,
-          demoTitle || 'STREAMING 演示直播间',
+        const matched =
+          findSrsStreamForRoom(srsList, {
+            roomId: targetRoomId,
+            srsApp: 'live',
+            srsStream: targetRoomId,
+          }) ?? srsList.find((stream) => stream.name === targetRoomId) ?? null;
+        setMatchedSrsStream(matched);
+        setSession({
+          room: {
+            roomId: targetRoomId,
+            anchorUid: 'anchor_offline',
+            title: targetTitle || 'STREAMING 直播房间',
+            streamKey: '',
+            status: matched ? 'live' : 'idle',
+            srsApp: matched?.app || 'live',
+            srsStream: matched?.name || targetRoomId,
+            livekitRoomName: '',
+            egressId: '',
+            dvrVideoId: '',
+            maxMicSlots: 9,
+            activeMicUids: [],
+            startedAtUnix: 0,
+          },
+          flvLines: [],
+          hlsLines: [],
+          ws: null,
+          degradedModules: [],
+          source: 'backend',
+          requestedRoomId: targetRoomId,
+        });
+        setCurrentTime(0);
+        setLoadError(
+          [errorText(error, 'BFF 直播接口不可用'), srsProbeError]
+            .filter((item) => item !== '')
+            .join('；'),
         );
-        setSession(fallback);
-        setCurrentTime(5075);
-        setLoadError(errorText(error, 'BFF 不可用'));
         push({
           tone: 'warning',
-          title: '已切换本地演示直播间',
-          message: '未能连接 bff-web，弹幕 / 礼物 / 连麦将尝试真实调用并在失败时本地降级演示。',
+          title: '未能连接 bff-web 直播房间',
+          message: '已展示真实等待层，请确认 SRS 已推流后点击“重新检测流”。',
         });
       } finally {
         if (!cancelled) {
@@ -305,7 +469,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     return () => {
       cancelled = true;
     };
-  }, [requestedRoomId, push]);
+  }, [routeRoomId, push]);
 
   const syncGiftQueueRef = useRef<(() => void) | null>(null);
 
@@ -351,7 +515,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       return undefined;
     }
     const clock = window.setInterval(() => {
-      if (!localVideoSrc) {
+      if (!liveVideoSrc) {
         setCurrentTime((prev) => prev + 1);
       }
       setPk((prev) => {
@@ -373,7 +537,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       window.clearInterval(clock);
       window.clearInterval(pkTimer);
     };
-  }, [session, playing, localVideoSrc]);
+  }, [session, playing, liveVideoSrc]);
 
   const appendDanmaku = useCallback((text: string, color?: string, mode?: 'scroll' | 'top') => {
     danmakuSeq.current += 1;
@@ -432,6 +596,98 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const handleSeek = (seconds: number): void => {
     setCurrentTime((prev) => Math.max(0, Math.min(14400, seconds ?? prev)));
   };
+
+  const handleRetryStream = useCallback(async (): Promise<void> => {
+    if (retrying) {
+      return;
+    }
+    setRetrying(true);
+    setStreamError(null);
+    setLiveProtocol('flv');
+    try {
+      let srsList: SrsActiveStream[] = [];
+      try {
+        srsList = await fetchSrsActiveStreams();
+      } catch (error) {
+        push({
+          tone: 'warning',
+          title: 'SRS 活跃流探测失败',
+          message: errorText(error, 'SRS API 不可用'),
+        });
+      }
+      if (!mountedRef.current) {
+        return;
+      }
+      setSrsStreams(srsList);
+      let targetRoomId = routeRoomId;
+      if (targetRoomId === '') {
+        const activeRoom = pickActiveRoomStream(srsList);
+        targetRoomId = activeRoom?.name || session?.room.roomId || DEFAULT_DEMO_ROOM_ID;
+      }
+      const result = await resolveLiveRoomSession(api, targetRoomId, {
+        storage: getSafeStorage(),
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      const matched =
+        findSrsStreamForRoom(srsList, result.session.room) ??
+        (result.session.room.roomId === targetRoomId
+          ? srsList.find((stream) => stream.name === targetRoomId) ?? null
+          : null);
+      setMatchedSrsStream(matched);
+      setSession(result.session);
+      setLoadError(null);
+      if (matched) {
+        push({
+          tone: 'success',
+          title: '检测到 SRS 活跃推流',
+          message: `${matched.app}/${matched.name} · ${Math.round(matched.bitrateKbps)} kbps${matched.width > 0 ? ` · ${matched.width}×${matched.height}` : ''}`,
+        });
+      } else {
+        push({
+          tone: 'info',
+          title: '暂未检测到 SRS 活跃推流',
+          message: `请先推流至 ${rtmpPushUrl} 后再次点击“重新检测流”`,
+        });
+      }
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setLoadError(errorText(error, '重新检测流失败'));
+      push({
+        tone: 'error',
+        title: '重新检测流失败',
+        message: errorText(error),
+      });
+    } finally {
+      if (mountedRef.current) {
+        setRetrying(false);
+      }
+    }
+  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push]);
+
+  const handleStreamError = useCallback(
+    (message: string): void => {
+      if (liveProtocol === 'flv' && liveSources.hlsUrl !== '') {
+        setLiveProtocol('hls');
+        push({
+          tone: 'warning',
+          title: 'HTTP-FLV 拉流失败，自动切换 HLS',
+          message,
+        });
+        return;
+      }
+      setStreamError(message);
+      push({
+        tone: 'error',
+        title: '直播流播放失败',
+        message,
+      });
+    },
+    [liveProtocol, liveSources.hlsUrl, push],
+  );
 
   const handleSelectQuality = async (id: string): Promise<void> => {
     if (qualityLoading || id === qualityId) {
@@ -707,7 +963,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           <Spinner size={26} />
           <div>
             <h1>正在接入直播间</h1>
-            <p>正在向 bff-web 请求房间 {requestedRoomId}，若不存在将自动创建默认演示房间…</p>
+            <p>
+              {routeRoomId === ''
+                ? '正在探测 SRS 当前活跃房间流，并同步 bff-web 房间状态…'
+                : `正在向 bff-web 请求真实房间 ${routeRoomId} 并探测 SRS 推流状态…`}
+            </p>
           </div>
         </div>
       </div>
@@ -772,7 +1032,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               playing={playing}
               onTogglePlay={handleTogglePlay}
               currentTime={currentTime}
-              duration={localVideoSrc ? liveMediaDuration ?? 0 : 14400}
+              duration={14400}
               onSeek={handleSeek}
               volume={volume}
               muted={muted}
@@ -816,12 +1076,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               effectsEnabled={effectsEnabled}
               onToggleEffects={() => setEffectsEnabled((prev) => !prev)}
               reducedMotion={reducedMotion}
-              videoSrc={localVideoSrc}
-              onVideoDuration={(seconds) => {
-                if (Number.isFinite(seconds) && seconds > 0) {
-                  setLiveMediaDuration(seconds);
-                }
-              }}
+              videoSrc={liveVideoSrc}
+              streamType={liveStreamType}
+              offlineMessage={offlineMessage}
+              offlineActionLabel={retrying ? '检测中…' : '重新检测流'}
+              onOfflineAction={() => void handleRetryStream()}
+              onStreamError={handleStreamError}
               onVideoTimeUpdate={(seconds) => {
                 if (Number.isFinite(seconds)) {
                   setCurrentTime(seconds);
@@ -869,7 +1129,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           {loadError ? (
             <div className="live-notice" role="status">
               <Info size={14} aria-hidden="true" />
-              <span>BFF 不可用（{loadError}），当前为本地演示直播间，所有互动仍会优先请求真实接口。</span>
+              <span>
+                直播接口异常（{loadError}）。当前不伪造直播画面，请确认 SRS 已推流后点击播放器上的“重新检测流”。
+              </span>
             </div>
           ) : null}
 
@@ -1225,4 +1487,3 @@ function colorLabel(value: string): string {
       return '默认';
   }
 }
-

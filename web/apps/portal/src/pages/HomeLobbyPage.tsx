@@ -11,12 +11,10 @@ import {
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildLivePath, buildVodPath } from '../lib/routes.ts';
-import type { LiveRoom, VideoAsset } from '../lib/types.ts';
+import type { VideoAsset } from '../lib/types.ts';
 import type { CategoryId, HeroSlide, LiveCardModel, VodCardModel } from '../lib/catalog.ts';
 import {
   CATEGORIES,
-  DEMO_LIVE_ROOMS,
-  DEMO_VOD_ASSETS,
   HERO_SLIDES,
   filterCards,
   mergeLiveCards,
@@ -25,9 +23,13 @@ import {
 import { formatCount, formatDuration, hashString } from '../lib/format.ts';
 import { api } from '../lib/api.ts';
 import { normalizeListVodVideos } from '../lib/adapters.ts';
-import { getSafeStorage, readRememberedRooms } from '../lib/sessions.ts';
-import { readUploadedVideos, uploadedRecordToVideoAsset } from '../utils/uploadStore.ts';
-import { LOCAL_MEDIA_SERIES_ID } from '../lib/localMedia.ts';
+import {
+  fetchSrsActiveStreams,
+  formatSrsStreamMeta,
+  srsStreamToLiveRoom,
+} from '../lib/srsStreams.ts';
+import type { SrsActiveStream } from '../lib/srsStreams.ts';
+import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { Avatar } from '../components/Avatar.tsx';
 import { LiveBadge, Spinner } from '../components/ui.tsx';
@@ -87,9 +89,11 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const searchQuery = (route.query.q ?? '').trim();
   const [category, setCategory] = useState<CategoryId>('all');
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
-  const [rememberedRooms, setRememberedRooms] = useState<LiveRoom[]>([]);
+  const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
+  const [roomTitles, setRoomTitles] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [srsError, setSrsError] = useState<string | null>(null);
   const [slideIndex, setSlideIndex] = useState(0);
   const [camIndex, setCamIndex] = useState(0);
   const [heroPaused, setHeroPaused] = useState(false);
@@ -105,25 +109,67 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    const storage = getSafeStorage();
-    setRememberedRooms(readRememberedRooms(storage));
-    try {
-      const raw = await api.listVodVideos({ page: 1, pageSize: 100 });
-      if (!mountedRef.current) {
-        return;
-      }
-      setBackendVideos(normalizeListVodVideos(raw).videos);
-    } catch (error) {
-      if (!mountedRef.current) {
-        return;
-      }
-      setBackendVideos([]);
-      setLoadError(error instanceof Error ? error.message : 'BFF 接口暂不可用');
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
+    setSrsError(null);
+    setRoomTitles({});
+    const [vodResult, srsResult] = await Promise.allSettled([
+      api.listVodVideos({ page: 1, pageSize: 100, onlyReady: true }),
+      fetchSrsActiveStreams(),
+    ]);
+    if (!mountedRef.current) {
+      return;
     }
+    if (vodResult.status === 'fulfilled') {
+      setBackendVideos(
+        normalizeListVodVideos(vodResult.value).videos.filter(
+          (video) => video.status === 'ready',
+        ),
+      );
+    } else {
+      setBackendVideos([]);
+      setLoadError(
+        vodResult.reason instanceof Error
+          ? vodResult.reason.message
+          : 'BFF 点播媒资接口暂不可用',
+      );
+    }
+    if (srsResult.status === 'fulfilled') {
+      const streams = srsResult.value;
+      setSrsStreams(streams);
+      const activeRoomStreams = streams.filter(
+        (stream) => stream.active !== false && stream.name.startsWith('room_'),
+      );
+      if (activeRoomStreams.length > 0) {
+        const titleEntries = await Promise.all(
+          activeRoomStreams.map(async (stream) => {
+            try {
+              const raw = await api.enterLiveRoom(stream.name);
+              const title = typeof raw.room?.title === 'string' ? raw.room.title.trim() : '';
+              return [stream.name, title] as const;
+            } catch {
+              return [stream.name, ''] as const;
+            }
+          }),
+        );
+        if (!mountedRef.current) {
+          return;
+        }
+        const nextTitles: Record<string, string> = {};
+        for (const [roomName, title] of titleEntries) {
+          if (title !== '') {
+            nextTitles[roomName] = title;
+          }
+        }
+        setRoomTitles(nextTitles);
+      }
+    } else {
+      setSrsStreams([]);
+      setSrsError(
+        srsResult.reason instanceof Error
+          ? srsResult.reason.message
+          : 'SRS 活跃流探测失败',
+      );
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -131,22 +177,34 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   }, [loadData]);
 
   const { liveCards, vodCards } = useMemo(() => {
-    const uploaded = readUploadedVideos().map(uploadedRecordToVideoAsset);
-    const lives = mergeLiveCards(rememberedRooms, DEMO_LIVE_ROOMS);
-    const mergedVods = mergeVodCards([...uploaded, ...backendVideos], DEMO_VOD_ASSETS);
-    // Keep the local real MP4 series visible on the default lobby grid even
-    // when real backend media assets are present.
-    const localIndex = mergedVods.findIndex((card) => card.id === LOCAL_MEDIA_SERIES_ID);
-    const vods =
-      localIndex > 0
-        ? [
-            mergedVods[localIndex]!,
-            ...mergedVods.slice(0, localIndex),
-            ...mergedVods.slice(localIndex + 1),
-          ]
-        : mergedVods;
+    const streamByRoom = new Map(srsStreams.map((stream) => [stream.name, stream]));
+    const lives = mergeLiveCards(
+      srsStreams.map((stream) => srsStreamToLiveRoom(stream)),
+      [],
+    ).map((card) => {
+      const stream = streamByRoom.get(card.roomId);
+      if (!stream) {
+        return card;
+      }
+      const meta = formatSrsStreamMeta(stream);
+      const tags = [
+        meta,
+        `${stream.app}/${stream.name}`,
+      ].filter((tag) => tag !== '');
+      return {
+        ...card,
+        title: roomTitles[stream.name] || `真实直播间 · ${stream.name.replace(/^room_/, '')}`,
+        anchor: 'SRS 推流中',
+        tags,
+        isPk: false,
+        source: 'backend' as const,
+        liveStatus: 'live',
+      };
+    });
+    const readyVideos = backendVideos.filter((video) => video.status === 'ready');
+    const vods = mergeVodCards(readyVideos, []);
     return { liveCards: lives, vodCards: vods };
-  }, [backendVideos, rememberedRooms]);
+  }, [backendVideos, srsStreams, roomTitles]);
 
   const filteredLive = useMemo(
     () => filterCards(liveCards, category, searchQuery),
@@ -159,6 +217,8 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const feed = useMemo(() => mixFeed(filteredLive, filteredVod), [filteredLive, filteredVod]);
 
   const activeSlide = HERO_SLIDES[slideIndex] ?? HERO_SLIDES[0];
+  const activeLiveRoomId = srsStreams[0]?.name;
+  const heroLiveHref = buildLivePath(activeLiveRoomId);
   const activeCam = activeSlide
     ? activeSlide.cameras[camIndex % activeSlide.cameras.length] ?? activeSlide.cameras[0]
     : undefined;
@@ -215,9 +275,9 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
             <p className="hero-desc">{activeSlide.description}</p>
             <div className="hero-actions">
               <a
-                href={buildLivePath(activeSlide.roomId)}
+                href={heroLiveHref}
                 className="btn btn-primary btn-lg"
-                onClick={go(buildLivePath(activeSlide.roomId))}
+                onClick={go(heroLiveHref)}
               >
                 <Play size={18} aria-hidden="true" fill="currentColor" />
                 <span>立即观看</span>
@@ -328,12 +388,16 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
         </div>
       </section>
 
-      {loadError ? (
+      {loadError || srsError ? (
         <div className="inline-alert" role="status">
           <CircleAlert size={18} aria-hidden="true" />
           <div className="inline-alert-text">
-            <strong>真实媒资接口暂不可用</strong>
-            <span>已自动切换演示片库，稍后可重试拉取 BFF 数据（{loadError}）</span>
+            <strong>真实直播 / 点播接口暂不可用</strong>
+            <span>
+              请确认 bff-web、SRS 与 MinIO 已启动
+              {loadError ? `（BFF：${loadError}）` : ''}
+              {srsError ? `（SRS：${srsError}）` : ''}
+            </span>
           </div>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadData()}>
             <RefreshCw size={14} aria-hidden="true" />
@@ -342,7 +406,7 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
         </div>
       ) : null}
 
-      {loading && backendVideos.length === 0 ? (
+      {loading && backendVideos.length === 0 && srsStreams.length === 0 ? (
         <div className="media-grid" aria-busy="true" aria-label="正在加载内容">
           {Array.from({ length: 8 }, (_, index) => (
             <div key={`skeleton-${index}`} className="media-card skeleton-card">
@@ -356,7 +420,11 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
         <div className="empty-state">
           <SearchX size={34} aria-hidden="true" />
           <h2>没有找到匹配的内容</h2>
-          <p>试试切换分类或搜索其它关键词。</p>
+          <p>
+            {srsStreams.length === 0 && backendVideos.length === 0
+              ? '当前没有 SRS 活跃直播流或 MinIO 已就绪点播媒资，请先在开播控台推流或上传工作台直传视频。'
+              : '试试切换分类或搜索其它关键词。'}
+          </p>
           <button type="button" className="btn btn-secondary" onClick={() => navigate('/')}>
             重置筛选
           </button>
@@ -373,7 +441,7 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
         </div>
       )}
 
-      {loading && backendVideos.length > 0 ? (
+      {loading && (backendVideos.length > 0 || srsStreams.length > 0) ? (
         <div className="loading-inline" role="status">
           <Spinner size={16} />
           <span>正在同步最新媒资…</span>
@@ -427,10 +495,16 @@ function VodCard({
   const resolutionTag = card.resolution.includes('4K') ? '4K' : card.resolution || 'HD';
   const hostHue = hashString(card.title) % 360;
   const localTag = card.tags.find((tag) => tag.includes('本地真实片源'));
+  const coverImageUrl = resolveMinioAssetUrl(card.coverImageUrl);
   return (
     <a href={href} className="media-card vod-card" onClick={go(href)}>
       <div className="media-card-cover">
-        <MediaCover cover={card.cover} className="card-cover" />
+        <MediaCover
+          cover={card.cover}
+          className="card-cover"
+          imageUrl={coverImageUrl}
+          label={card.title}
+        />
         <span className="card-badge card-badge-quality">
           {card.drm ? '4K · DRM' : resolutionTag}
         </span>

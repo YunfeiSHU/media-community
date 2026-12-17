@@ -125,6 +125,8 @@ export interface VodCardModel {
   rating: number;
   year: number;
   cover: CoverSpec;
+  /** Real MinIO cover URL when available (`/vod-media/...`). */
+  coverImageUrl?: string;
   resolution: string;
   drm: boolean;
   source: 'backend' | 'demo';
@@ -634,6 +636,7 @@ export function videoAssetToCard(video: VideoAsset): VodCardModel {
     rating: 8.5 + (hash % 10) / 10,
     year: new Date((video.createdAtUnix || Math.floor(Date.now() / 1000)) * 1000).getFullYear() || 2026,
     cover: deterministicScene(seed, video.drmEnabled ? '#06B6D4' : undefined),
+    coverImageUrl: video.coverUrl,
     resolution: '4K UHD',
     drm: video.drmEnabled,
     source: 'backend',

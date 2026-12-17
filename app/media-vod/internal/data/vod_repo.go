@@ -2,10 +2,8 @@ package data
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"time"
@@ -149,54 +147,49 @@ func (r *MemoryVodRepo) RegisterReadySHA256(sha, videoID string) {
 	r.shaIndex[sha] = videoID
 }
 
-// MinioStorageSigner issues S3/MinIO presigned PUT URLs and tusd endpoints.
+// MinioStorageSigner issues S3/MinIO AWS SigV4 presigned PUT URLs and tusd endpoints.
 type MinioStorageSigner struct {
 	Endpoint    string
 	Bucket      string
 	TusEndpoint string
+	AccessKey   string
 	Secret      string
+	Region      string
 }
 
-// NewMinioStorageSigner constructs a MinioStorageSigner with local defaults.
+// NewMinioStorageSigner constructs a MinioStorageSigner from environment or local defaults.
 func NewMinioStorageSigner() *MinioStorageSigner {
+	cfg := LoadMinioConfigFromEnv()
 	return &MinioStorageSigner{
-		Endpoint:    "http://localhost:9000",
-		Bucket:      "raw-upload",
-		TusEndpoint: "http://localhost:1080/files/",
-		Secret:      "minioadmin",
+		Endpoint:    cfg.PublicEndpoint,
+		Bucket:      cfg.RawBucket,
+		TusEndpoint: envOr("TUS_ENDPOINT", "http://localhost:1080/files/"),
+		AccessKey:   cfg.AccessKey,
+		Secret:      cfg.SecretKey,
+		Region:      cfg.Region,
 	}
 }
 
 func (s *MinioStorageSigner) PresignUpload(_ context.Context, ownerUID, videoID, filename string, _ int64) (biz.UploadPresign, error) {
 	ext := filepath.Ext(filename)
 	rawKey := fmt.Sprintf("raw/%s/%s%s", ownerUID, videoID, ext)
-	exp := time.Now().Add(15 * time.Minute).Unix()
-	mac := hmac.New(sha256.New, []byte(s.Secret))
-	_, _ = fmt.Fprintf(mac, "%s:%d", rawKey, exp)
-	sig := hex.EncodeToString(mac.Sum(nil))[:16]
+	ttl := 15 * time.Minute
+	exp := time.Now().Add(ttl).Unix()
+	uploadURL, err := PresignS3URL(http.MethodPut, s.Endpoint, s.AccessKey, s.Secret, s.Region, s.Bucket, rawKey, ttl, time.Now())
+	if err != nil {
+		return biz.UploadPresign{}, err
+	}
 	return biz.UploadPresign{
-		UploadURL:     fmt.Sprintf("%s/%s/%s?X-Amz-Expires=900&X-Amz-Signature=%s", s.Endpoint, s.Bucket, rawKey, sig),
+		UploadURL:     uploadURL,
 		TusEndpoint:   s.TusEndpoint,
 		RawObjectKey:  rawKey,
 		ExpiresAtUnix: exp,
 	}, nil
 }
 
-// LocalTemporalClient simulates Temporal workflow submission in local dev and tests.
-type LocalTemporalClient struct {
-	mu        sync.Mutex
-	Submitted []string
-}
-
-// NewLocalTemporalClient constructs a LocalTemporalClient.
-func NewLocalTemporalClient() *LocalTemporalClient {
-	return &LocalTemporalClient{}
-}
-
-func (c *LocalTemporalClient) StartVodTranscodeDAG(_ context.Context, videoID, _ string, _ bool) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	wfID := "wf-vod-" + videoID
-	c.Submitted = append(c.Submitted, wfID)
-	return wfID, nil
+// NewLocalTemporalClientWithRepo constructs a LocalTemporalClient wired to MemoryVodRepo.
+func NewLocalTemporalClientWithRepo(repo *MemoryVodRepo) *LocalTemporalClient {
+	c := NewLocalTemporalClient()
+	c.AttachRepo(repo)
+	return c
 }

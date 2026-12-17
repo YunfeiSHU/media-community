@@ -860,6 +860,15 @@ time,
   display: block;
 }
 
+.media-cover-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 /* --------------------------------------------------------------------------
    Generic panels, forms, alerts, skeletons, empty states
    -------------------------------------------------------------------------- */

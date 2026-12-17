@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { CoverScene, CoverSpec } from '../lib/catalog.ts';
 import { hashString } from '../lib/format.ts';
@@ -334,11 +334,19 @@ export interface MediaCoverProps {
   cover: CoverSpec;
   className?: string;
   label?: string;
+  /** Optional real cover image (e.g. MinIO `/minio-vod/vod-media/.../cover.jpg`). */
+  imageUrl?: string;
   children?: ReactNode;
 }
 
-export function MediaCover({ cover, className = '', label, children }: MediaCoverProps) {
+export function MediaCover({ cover, className = '', label, imageUrl, children }: MediaCoverProps) {
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [imageUrl]);
+  const resolvedImageUrl = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+  const showImage = resolvedImageUrl !== '' && !imageFailed;
   const ids = {
     sky: `sky-${rawId}`,
     glow: `glow-${rawId}`,
@@ -349,6 +357,15 @@ export function MediaCover({ cover, className = '', label, children }: MediaCove
   const hue = Number.isFinite(cover.hue) ? ((cover.hue % 360) + 360) % 360 : 320;
   return (
     <div className={`media-cover ${className}`.trim()}>
+      {showImage ? (
+        <img
+          className="media-cover-image"
+          src={resolvedImageUrl}
+          alt={label ?? ''}
+          loading="lazy"
+          onError={() => setImageFailed(true)}
+        />
+      ) : null}
       <svg
         viewBox="0 0 640 360"
         preserveAspectRatio="xMidYMid slice"

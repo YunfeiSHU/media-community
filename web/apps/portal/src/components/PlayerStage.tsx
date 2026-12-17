@@ -11,12 +11,16 @@ import {
   Minimize,
   Pause,
   Play,
+  RadioTower,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import mpegts from 'mpegts.js';
+import Hls from 'hls.js';
 import type { CoverSpec } from '../lib/catalog.ts';
 import type { WatermarkConfig } from '../lib/types.ts';
 import { clamp, formatClock } from '../lib/format.ts';
@@ -98,6 +102,14 @@ export interface PlayerStageProps {
   onBack?: () => void;
   eyebrow?: string;
   videoSrc?: string;
+  /** Explicit player kernel; `auto` detects FLV/HLS from the URL extension. */
+  streamType?: 'auto' | 'flv' | 'hls' | 'mp4';
+  /** Shown over the stage when the live stream is offline / not publishing yet. */
+  offlineMessage?: string | null;
+  offlineActionLabel?: string;
+  onOfflineAction?: () => void;
+  /** Called when mpegts.js / hls.js reports a fatal playback error. */
+  onStreamError?: (msg: string) => void;
   onVideoDuration?: (durationSec: number) => void;
   onVideoTimeUpdate?: (timeSec: number) => void;
   onVideoEnded?: () => void;
@@ -157,6 +169,11 @@ export function PlayerStage(props: PlayerStageProps) {
     overlayTopLeft,
     onBack,
     videoSrc,
+    streamType = 'auto',
+    offlineMessage = null,
+    offlineActionLabel = '重新检测流',
+    onOfflineAction,
+    onStreamError,
     onVideoDuration,
     onVideoTimeUpdate,
     onVideoEnded,
@@ -173,10 +190,14 @@ export function PlayerStage(props: PlayerStageProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [policyMuted, setPolicyMuted] = useState(false);
+  const onStreamErrorRef = useRef(onStreamError);
+  onStreamErrorRef.current = onStreamError;
 
   const cover = props.cover ?? FALLBACK_COVER;
   const seed = props.sceneSeed ?? title ?? 'player';
   const splitScene = props.splitScene ?? mode === 'live';
+  const normalizedVideoSrc = typeof videoSrc === 'string' ? videoSrc.trim() : '';
+  const syntheticEnabled = mode === 'vod' && normalizedVideoSrc === '' && !offlineMessage;
   const { videoRef, hostRef } = useDemoVideoStream({
     mode,
     cover,
@@ -184,9 +205,25 @@ export function PlayerStage(props: PlayerStageProps) {
     split: splitScene,
     playing,
     reducedMotion,
-    enabled: !videoSrc,
+    enabled: syntheticEnabled,
   });
   const effectiveMuted = muted || policyMuted;
+  const resolvedStreamType = useMemo<'flv' | 'hls' | 'mp4' | null>(() => {
+    if (normalizedVideoSrc === '') {
+      return null;
+    }
+    if (streamType !== 'auto') {
+      return streamType;
+    }
+    const path = normalizedVideoSrc.split('?')[0]?.toLowerCase() ?? '';
+    if (path.endsWith('.flv')) {
+      return 'flv';
+    }
+    if (path.endsWith('.m3u8')) {
+      return 'hls';
+    }
+    return 'mp4';
+  }, [normalizedVideoSrc, streamType]);
 
   const activeQuality = qualities.find((item) => item.id === activeQualityId) ?? qualities[0];
   const activeLine = lines.find((item) => item.id === activeLineId) ?? lines[0];
@@ -250,9 +287,209 @@ export function PlayerStage(props: PlayerStageProps) {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // Create / destroy the real playback kernel (mpegts.js for FLV, hls.js or
+  // native HLS for .m3u8, native <video> for MP4).
+  useEffect(() => {
+    const video = videoRef.current;
+    const src = normalizedVideoSrc;
+    if (!video || src === '' || resolvedStreamType === null) {
+      return undefined;
+    }
+    let cancelled = false;
+    let mpegtsPlayer: ReturnType<typeof mpegts.createPlayer> | null = null;
+    let hlsInstance: Hls | null = null;
+    let managedSource = false;
+    const reportError = (message: string): void => {
+      if (!cancelled) {
+        onStreamErrorRef.current?.(message);
+      }
+    };
+
+    try {
+      video.pause();
+    } catch {
+      // Ignore pause errors while resetting the element.
+    }
+    try {
+      video.removeAttribute('src');
+      video.srcObject = null;
+      video.load();
+    } catch {
+      // Ignore reset errors.
+    }
+
+    if (resolvedStreamType === 'flv') {
+      if (!mpegts.isSupported()) {
+        reportError('当前浏览器不支持 MSE / HTTP-FLV 播放');
+      } else {
+        try {
+          const player = mpegts.createPlayer(
+            {
+              type: 'flv',
+              isLive: mode === 'live',
+              url: src,
+              cors: true,
+            },
+            {
+              enableWorker: false,
+              enableStashBuffer: false,
+              stashInitialSize: 128,
+              isLive: mode === 'live',
+              liveBufferLatencyChasing: mode === 'live',
+              liveBufferLatencyMaxLatency: 1.5,
+              liveBufferLatencyMinRemain: 0.3,
+              lazyLoad: false,
+            },
+          );
+          mpegtsPlayer = player;
+          player.on(mpegts.Events.ERROR, (errorType, errorDetail, errorInfo) => {
+            let detail = '';
+            if (errorInfo && typeof errorInfo === 'object') {
+              try {
+                detail = JSON.stringify(errorInfo);
+              } catch {
+                detail = String(errorInfo);
+              }
+            } else if (errorInfo !== undefined && errorInfo !== null) {
+              detail = String(errorInfo);
+            }
+            reportError(
+              `mpegts.js 播放失败：${String(errorType)} / ${String(errorDetail)}${detail ? ` ${detail}` : ''}`,
+            );
+          });
+          player.attachMediaElement(video);
+          player.load();
+        } catch (error) {
+          reportError(
+            `mpegts.js 初始化失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+    } else if (resolvedStreamType === 'hls') {
+      if (Hls.isSupported()) {
+        try {
+          const instance = new Hls({
+            enableWorker: true,
+            lowLatencyMode: mode === 'live',
+            backBufferLength: mode === 'live' ? 90 : Number.POSITIVE_INFINITY,
+          });
+          hlsInstance = instance;
+          let hlsRecoveryAttempts = 0;
+          instance.on(Hls.Events.ERROR, (_event, data) => {
+            if (!data.fatal) {
+              return;
+            }
+            if (
+              hlsRecoveryAttempts < 1 &&
+              data.type === Hls.ErrorTypes.NETWORK_ERROR
+            ) {
+              hlsRecoveryAttempts += 1;
+              try {
+                instance.startLoad();
+                return;
+              } catch {
+                // Fall through to reporting the fatal error.
+              }
+            }
+            if (
+              hlsRecoveryAttempts < 1 &&
+              data.type === Hls.ErrorTypes.MEDIA_ERROR
+            ) {
+              hlsRecoveryAttempts += 1;
+              try {
+                instance.recoverMediaError();
+                return;
+              } catch {
+                // Fall through to reporting the fatal error.
+              }
+            }
+            reportError(`hls.js 播放失败：${data.type} / ${data.details}`);
+          });
+          instance.attachMedia(video);
+          instance.loadSource(src);
+        } catch (error) {
+          reportError(
+            `hls.js 初始化失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      } else if (video.canPlayType('application/vnd.apple.mpegurl') !== '') {
+        managedSource = true;
+        video.src = src;
+        video.load();
+      } else {
+        reportError('当前浏览器不支持 HLS 播放');
+      }
+    } else {
+      managedSource = true;
+      video.src = src;
+      video.load();
+    }
+
+    return () => {
+      cancelled = true;
+      if (mpegtsPlayer) {
+        const player = mpegtsPlayer;
+        mpegtsPlayer = null;
+        try {
+          player.pause();
+        } catch {
+          // Ignore destroy errors.
+        }
+        try {
+          player.unload();
+        } catch {
+          // Ignore unload errors.
+        }
+        try {
+          player.detachMediaElement();
+        } catch {
+          // Ignore detach errors.
+        }
+        try {
+          player.destroy();
+        } catch {
+          // Ignore destroy errors.
+        }
+      }
+      if (hlsInstance) {
+        const instance = hlsInstance;
+        hlsInstance = null;
+        try {
+          instance.stopLoad();
+        } catch {
+          // Ignore stop errors.
+        }
+        try {
+          instance.detachMedia();
+        } catch {
+          // Ignore detach errors.
+        }
+        try {
+          instance.destroy();
+        } catch {
+          // Ignore destroy errors.
+        }
+      }
+      if (managedSource) {
+        try {
+          video.pause();
+        } catch {
+          // Ignore pause errors.
+        }
+        try {
+          video.removeAttribute('src');
+          video.src = '';
+          video.load();
+        } catch {
+          // Ignore reset errors.
+        }
+      }
+    };
+  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef]);
+
   // Sync real <video> muted / volume / playbackRate from controlled props.
   useEffect(() => {
-    if (!videoSrc) {
+    if (!normalizedVideoSrc) {
       return;
     }
     const video = videoRef.current;
@@ -262,11 +499,11 @@ export function PlayerStage(props: PlayerStageProps) {
     video.muted = muted || policyMuted;
     video.volume = clamp(volume, 0, 1);
     video.playbackRate = playbackRate;
-  }, [videoSrc, muted, volume, playbackRate, policyMuted, videoRef]);
+  }, [normalizedVideoSrc, muted, volume, playbackRate, policyMuted, videoRef]);
 
   // Play/pause real <video>; retry muted when browser autoplay policy rejects sound.
   useEffect(() => {
-    if (!videoSrc) {
+    if (!normalizedVideoSrc) {
       return undefined;
     }
     const video = videoRef.current;
@@ -289,29 +526,51 @@ export function PlayerStage(props: PlayerStageProps) {
       }
     }
     let cancelled = false;
-    const attempt = video.play();
-    if (attempt && typeof attempt.catch === 'function') {
-      attempt.catch(() => {
-        if (cancelled || video.muted) {
-          return;
-        }
-        video.muted = true;
-        setPolicyMuted(true);
-        const retry = video.play();
-        if (retry && typeof retry.catch === 'function') {
-          retry.catch(() => undefined);
-        }
-      });
-    }
+    const attemptPlay = (): void => {
+      if (cancelled || !video.paused) {
+        return;
+      }
+      let attempt: Promise<void> | undefined;
+      try {
+        attempt = video.play();
+      } catch {
+        return;
+      }
+      if (attempt && typeof attempt.catch === 'function') {
+        attempt.catch((error: unknown) => {
+          if (cancelled || video.muted) {
+            return;
+          }
+          const name =
+            error && typeof error === 'object' && 'name' in error
+              ? String((error as { name?: unknown }).name)
+              : '';
+          const message = error instanceof Error ? error.message : String(error);
+          if (name === 'NotAllowedError' || /autoplay|not allowed/i.test(message)) {
+            video.muted = true;
+            setPolicyMuted(true);
+            const retry = video.play();
+            if (retry && typeof retry.catch === 'function') {
+              retry.catch(() => undefined);
+            }
+          }
+        });
+      }
+    };
+    attemptPlay();
+    video.addEventListener('canplay', attemptPlay);
+    video.addEventListener('loadedmetadata', attemptPlay);
     return () => {
       cancelled = true;
+      video.removeEventListener('canplay', attemptPlay);
+      video.removeEventListener('loadedmetadata', attemptPlay);
     };
-  }, [videoSrc, playing, videoRef]);
+  }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef]);
 
   const seekTo = useCallback(
     (seconds: number) => {
       const video = videoRef.current;
-      if (videoSrc && video) {
+      if (normalizedVideoSrc && video) {
         try {
           const maxDuration =
             Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
@@ -322,7 +581,7 @@ export function PlayerStage(props: PlayerStageProps) {
       }
       onSeek(seconds);
     },
-    [videoSrc, duration, onSeek, videoRef],
+    [normalizedVideoSrc, duration, onSeek, videoRef],
   );
 
   const handleMuteButton = (): void => {
@@ -445,40 +704,65 @@ export function PlayerStage(props: PlayerStageProps) {
       <div
         ref={hostRef}
         className="player-layer layer-video z-10"
-        onClick={onTogglePlay}
+        onClick={() => {
+          if (!offlineMessage) {
+            onTogglePlay();
+          }
+        }}
         onDoubleClick={toggleFullscreen}
       >
         <video
-          key={videoSrc ?? 'demo-stream'}
+          key={normalizedVideoSrc || (mode === 'vod' ? 'demo-stream' : 'no-stream')}
           ref={videoRef}
           className="player-video"
-          src={videoSrc}
+          src={resolvedStreamType === 'mp4' ? normalizedVideoSrc : undefined}
           loop={mode === 'live'}
           playsInline
-          muted={videoSrc ? effectiveMuted : true}
-          preload={videoSrc ? 'metadata' : undefined}
+          muted={normalizedVideoSrc ? effectiveMuted : true}
+          preload={normalizedVideoSrc ? 'metadata' : undefined}
           onLoadedMetadata={(event) => {
-            if (videoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+            if (normalizedVideoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
               onVideoDuration?.(event.currentTarget.duration);
             }
           }}
           onDurationChange={(event) => {
-            if (videoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+            if (normalizedVideoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
               onVideoDuration?.(event.currentTarget.duration);
             }
           }}
           onTimeUpdate={(event) => {
-            if (videoSrc) {
+            if (normalizedVideoSrc && Number.isFinite(event.currentTarget.currentTime)) {
               onVideoTimeUpdate?.(event.currentTarget.currentTime);
             }
           }}
           onEnded={() => {
-            if (videoSrc) {
+            if (normalizedVideoSrc) {
               onVideoEnded?.();
             }
           }}
         />
       </div>
+
+      {offlineMessage ? (
+        <div className="player-offline-mask z-20" role="status" aria-live="polite">
+          <RadioTower size={36} aria-hidden="true" />
+          <p className="player-offline-title">主播暂未推流</p>
+          <p className="player-offline-message">{offlineMessage}</p>
+          {onOfflineAction ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm player-offline-action"
+              onClick={(event) => {
+                event.stopPropagation();
+                onOfflineAction();
+              }}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>{offlineActionLabel}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* z-20: anti-screen-recording dynamic watermark */}
       <WatermarkLayer
@@ -597,7 +881,7 @@ export function PlayerStage(props: PlayerStageProps) {
           </div>
         </div>
 
-        {!playing ? (
+        {!playing && !offlineMessage ? (
           <button
             type="button"
             className="center-play-button"
@@ -893,7 +1177,7 @@ export function PlayerStage(props: PlayerStageProps) {
           </div>
         </div>
       </div>
-      {videoSrc && policyMuted ? (
+      {normalizedVideoSrc && policyMuted ? (
         <div className="player-sound-hint z-50" role="status">
           <VolumeX size={14} aria-hidden="true" />
           <span>浏览器已静音自动播放，点击音量图标开启声音</span>

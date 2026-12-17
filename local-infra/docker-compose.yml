@@ -16,11 +16,12 @@ services:
       - "6379:6379"
 
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_API_CORS_ALLOW_ORIGIN: "*"
     ports:
       - "9000:9000"   # S3 API（前端直传与后端读写）
       - "9001:9001"   # Web 控制台 (http://localhost:9001)
@@ -59,7 +60,7 @@ services:
     image: centrifugo/centrifugo:v5
     ports:
       - "8100:8000"   # WebSocket 与内置管理台 (http://localhost:8100)
-      - "10000:10000" # 给 Kratos interact 服务调用的 gRPC 端口
+      - "10001:10000" # 给 Kratos interact 服务调用的 gRPC 端口
     volumes:
       - ./configs/centrifugo.json:/centrifugo/config.json:ro
     depends_on:

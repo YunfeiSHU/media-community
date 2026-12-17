@@ -25,7 +25,7 @@ import {
 } from '../utils/uploadStore.ts';
 import type { VideoAsset, VideoStatus } from '../lib/types.ts';
 import type { VodCardModel } from '../lib/catalog.ts';
-import { DEMO_VOD_ASSETS, mergeVodCards } from '../lib/catalog.ts';
+import { mergeVodCards } from '../lib/catalog.ts';
 import { UPLOAD_DRAFT_KEY, getSafeStorage } from '../lib/sessions.ts';
 import { api } from '../lib/api.ts';
 import {
@@ -35,8 +35,10 @@ import {
 } from '../lib/adapters.ts';
 import { formatBytes, formatDuration, shortHash } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
-import { errorText, randomToken, sha256Hex } from '../utils/misc.ts';
+import { errorText, sha256Hex } from '../utils/misc.ts';
 import { computeFileFingerprint, shouldUseSampledFingerprint } from '../utils/fileFingerprint.ts';
+import { putFileToPresignedUrl } from '../lib/minioUpload.ts';
+import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner, ToggleSwitch } from '../components/ui.tsx';
@@ -81,6 +83,23 @@ function statusTone(status: VideoStatus): 'success' | 'warning' | 'info' | 'dang
   }
 }
 
+function statusToPipelineProgress(status: VideoStatus): number {
+  switch (status) {
+    case 'uploading':
+      return 20;
+    case 'transcoding':
+      return 65;
+    case 'auditing':
+      return 88;
+    case 'ready':
+    case 'failed':
+    case 'blocked':
+      return 100;
+    default:
+      return 35;
+  }
+}
+
 export function VodUploadStudioPage({
   route: _route,
   navigate,
@@ -111,7 +130,6 @@ export function VodUploadStudioPage({
   const [workflowId, setWorkflowId] = useState('');
   const [activeVideoId, setActiveVideoId] = useState('');
   const [instantHit, setInstantHit] = useState(false);
-  const [degraded, setDegraded] = useState(false);
 
   const [uploadedRecords, setUploadedRecords] = useState<UploadedVideoRecord[]>(() => readUploadedVideos());
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
@@ -205,7 +223,8 @@ export function VodUploadStudioPage({
 
   const cards = useMemo(() => {
     const uploadedAssets = uploadedRecords.map(uploadedRecordToVideoAsset);
-    return mergeVodCards([...uploadedAssets, ...backendVideos], DEMO_VOD_ASSETS);
+    // Backend MinIO records win over local cache so real coverUrl/duration/status show.
+    return mergeVodCards([...backendVideos, ...uploadedAssets], []);
   }, [uploadedRecords, backendVideos]);
 
   const busy =
@@ -284,7 +303,7 @@ export function VodUploadStudioPage({
       push({
         tone: 'info',
         title: '已填充示例片源',
-        message: `${SAMPLE_SOURCE.filename} · ${formatBytes(SAMPLE_SOURCE.sizeBytes)} · SHA256 ${shortHash(digest, 16)}`,
+        message: `${SAMPLE_SOURCE.filename}（仅示例信息，提交前请选择真实视频文件直传 MinIO）`,
       });
     } finally {
       if (mountedRef.current) {
@@ -293,40 +312,87 @@ export function VodUploadStudioPage({
     }
   };
 
-  // Pipeline progress simulation.
+  // Poll the real backend VOD list every 1.5s until FFmpeg finishes packaging
+  // the MinIO CMAF HLS files and the asset reaches READY (or FAILED/BLOCKED).
   useEffect(() => {
-    if (uploadPhase !== 'pipeline') {
+    if (uploadPhase !== 'pipeline' || activeVideoId === '') {
       return undefined;
     }
-    const timer = window.setInterval(() => {
-      setPipelineProgress((prev) => {
-        const step = prev < 20 ? 7 : prev < 65 ? 3.6 : prev < 88 ? 2.6 : 2;
-        return Math.min(100, prev + step);
-      });
-    }, 300);
-    return () => window.clearInterval(timer);
-  }, [uploadPhase]);
+    let cancelled = false;
+    let timer: number | null = null;
+    let finished = false;
 
-  // Completion side effects.
-  useEffect(() => {
-    if (uploadPhase !== 'pipeline' || pipelineProgress < 100) {
-      return;
-    }
-    setUploadPhase('done');
-    setUploadedRecords((prev) => {
-      const target = prev.find((item) => item.videoId === activeVideoId);
-      if (!target) {
-        return prev;
+    const poll = async (): Promise<void> => {
+      if (cancelled || !mountedRef.current) {
+        return;
       }
-      return upsertUploadedVideo({ ...target, status: 'ready' });
-    });
-    push({
-      tone: 'success',
-      title: '转码流水线已完成',
-      message: `${taskTitle || '新媒资'} 已通过内容安全审核并上架点播片库`,
-    });
-    void refreshLibrary();
-  }, [uploadPhase, pipelineProgress, activeVideoId, taskTitle, push, refreshLibrary]);
+      try {
+        const raw = await api.listVodVideos({ page: 1, pageSize: 100 });
+        if (cancelled || !mountedRef.current) {
+          return;
+        }
+        const videos = normalizeListVodVideos(raw).videos;
+        setBackendVideos(videos);
+        setLibraryError(null);
+        const target = videos.find((video) => video.videoId === activeVideoId);
+        if (target) {
+          setPipelineProgress(statusToPipelineProgress(target.status));
+          setUploadedRecords((prev) => {
+            const current = prev.find((item) => item.videoId === activeVideoId);
+            if (!current || current.status === target.status) {
+              return prev;
+            }
+            return upsertUploadedVideo({ ...current, status: target.status });
+          });
+          if (target.status === 'ready') {
+            finished = true;
+            setUploadError(null);
+            setPipelineProgress(100);
+            setUploadPhase('done');
+            push({
+              tone: 'success',
+              title: '转码流水线已完成',
+              message: `${taskTitle || '新媒资'} 已由 FFmpeg 打包 CMAF HLS 并上架点播片库`,
+            });
+            return;
+          }
+          if (target.status === 'failed' || target.status === 'blocked') {
+            finished = true;
+            setPipelineProgress(100);
+            setUploadError(
+              target.status === 'blocked'
+                ? '后端内容审核拦截了该媒资'
+                : '后端 FFmpeg 转码流水线执行失败',
+            );
+            setUploadPhase('error');
+            push({
+              tone: 'error',
+              title: '转码流水线失败',
+              message: `${taskTitle || '新媒资'} 状态：${target.status}`,
+            });
+            return;
+          }
+        }
+      } catch (error) {
+        if (!cancelled && mountedRef.current) {
+          setLibraryError(errorText(error, '轮询 BFF 媒资状态失败'));
+        }
+      } finally {
+        if (!cancelled && !finished) {
+          timer = window.setTimeout(() => {
+            void poll();
+          }, 1500);
+        }
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [uploadPhase, activeVideoId, taskTitle, push]);
 
   const runUploadFlow = async (event?: FormEvent<HTMLFormElement>): Promise<void> => {
     event?.preventDefault();
@@ -339,7 +405,14 @@ export function VodUploadStudioPage({
       return;
     }
     if (!selectedName) {
-      push({ tone: 'warning', title: '请先选择视频文件', message: '可以点击“选择文件”或“一键示例片源”' });
+      push({ tone: 'warning', title: '请先选择视频文件', message: 'MinIO 预签名直传需要读取真实视频文件内容' });
+      return;
+    }
+    if (!selectedFile) {
+      const message = '请先选择真实的 MP4 / MOV 文件，示例信息无法执行 MinIO 预签名直传';
+      setUploadError(message);
+      setUploadPhase('error');
+      push({ tone: 'error', title: '缺少真实视频文件', message });
       return;
     }
     if (hashing) {
@@ -370,12 +443,10 @@ export function VodUploadStudioPage({
     setWorkflowId('');
     setActiveVideoId('');
     setInstantHit(false);
-    setDegraded(false);
     setTaskTitle(trimmedTitle);
     setUploadPhase('requesting');
 
     let uploadSession;
-    let degradedHere = false;
     try {
       const raw = await api.createVodUpload({
         title: trimmedTitle,
@@ -396,21 +467,18 @@ export function VodUploadStudioPage({
         });
       }
     } catch (error) {
-      degradedHere = true;
-      const demoId = `vod_demo_upload_${Date.now().toString(36)}`;
-      uploadSession = {
-        videoId: demoId,
-        instantHit: false,
-        uploadUrl: '',
-        tusEndpoint: '',
-        rawObjectKey: `raw/${demoId}/${filename}`,
-        expiresAtUnix: Math.floor(Date.now() / 1000) + 3600,
-      };
+      if (!mountedRef.current) {
+        return;
+      }
+      const message = `申请 MinIO 上传凭证失败：${errorText(error)}`;
+      setUploadError(message);
+      setUploadPhase('error');
       push({
-        tone: 'warning',
-        title: 'BFF 上传接口不可用',
-        message: `${errorText(error)}，已切换本地演示上传流水线`,
+        tone: 'error',
+        title: '创建上传会话失败',
+        message,
       });
+      return;
     }
 
     if (!mountedRef.current) {
@@ -418,49 +486,6 @@ export function VodUploadStudioPage({
     }
     setInstantHit(uploadSession.instantHit);
     setActiveVideoId(uploadSession.videoId);
-    setUploadPhase('uploading');
-
-    // Simulated chunked upload progress (presigned URL / TUS protocol).
-    await new Promise<void>((resolve) => {
-      let progress = 0;
-      const timer = window.setInterval(() => {
-        progress = Math.min(100, progress + 10 + Math.random() * 12);
-        if (mountedRef.current) {
-          setUploadProgress(Math.round(progress));
-        }
-        if (progress >= 100) {
-          window.clearInterval(timer);
-          resolve();
-        }
-      }, 110);
-    });
-
-    if (!mountedRef.current) {
-      return;
-    }
-    setUploadPhase('completing');
-    let wfId = '';
-    try {
-      const rawDone = await api.completeVodUpload(uploadSession.videoId, uploadSession.rawObjectKey);
-      const completed = normalizeCompleteUpload(rawDone);
-      wfId = completed.workflowId;
-      if (wfId === '') {
-        wfId = randomToken('wf');
-      }
-    } catch (error) {
-      degradedHere = true;
-      wfId = `wf_demo_${Date.now().toString(36)}`;
-      push({
-        tone: 'warning',
-        title: '完成上传接口不可用',
-        message: `${errorText(error)}，已启动本地演示 Temporal 工作流`,
-      });
-    }
-    if (!mountedRef.current) {
-      return;
-    }
-    setWorkflowId(wfId);
-    setDegraded(degradedHere);
     const record: UploadedVideoRecord = {
       videoId: uploadSession.videoId,
       title: trimmedTitle,
@@ -469,17 +494,99 @@ export function VodUploadStudioPage({
       sha256: digest,
       drmEnabled: enableDrm,
       hevcEnabled: enableHevc,
-      workflowId: wfId,
-      status: 'transcoding',
+      workflowId: '',
+      status: 'uploading',
       createdAtUnix: Math.floor(Date.now() / 1000),
     };
     setUploadedRecords(upsertUploadedVideo(record));
-    setPipelineProgress(0);
+
+    if (uploadSession.instantHit && uploadSession.uploadUrl === '') {
+      // Backend already has a READY asset with this fingerprint; skip PUT and
+      // verify via the real list endpoint.
+      setUploadProgress(100);
+      setPipelineProgress(statusToPipelineProgress('ready'));
+      setUploadPhase('pipeline');
+      push({
+        tone: 'info',
+        title: '秒传命中，校验后端媒资状态',
+        message: `videoId ${uploadSession.videoId}`,
+      });
+      return;
+    }
+    if (uploadSession.uploadUrl === '') {
+      const message = 'BFF 未返回 MinIO 预签名 uploadUrl，无法直传';
+      setUploadError(message);
+      setUploadPhase('error');
+      push({ tone: 'error', title: '缺少预签名上传地址', message });
+      return;
+    }
+
+    setUploadPhase('uploading');
+    setUploadProgress(0);
+    try {
+      await putFileToPresignedUrl(uploadSession.uploadUrl, selectedFile, {
+        onProgress: (percent) => {
+          if (mountedRef.current) {
+            setUploadProgress(percent);
+          }
+        },
+      });
+      if (mountedRef.current) {
+        setUploadProgress(100);
+      }
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      const message = `MinIO 预签名直传失败：${errorText(error)}`;
+      setUploadError(message);
+      setUploadPhase('error');
+      push({ tone: 'error', title: 'MinIO 直传失败', message });
+      return;
+    }
+
+    if (!mountedRef.current) {
+      return;
+    }
+    setUploadPhase('completing');
+    let wfId = '';
+    let completedStatus: VideoStatus = 'transcoding';
+    try {
+      const rawDone = await api.completeVodUpload(uploadSession.videoId, uploadSession.rawObjectKey);
+      const completed = normalizeCompleteUpload(rawDone);
+      wfId = completed.workflowId;
+      completedStatus = completed.status;
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      const message = `提交后端转码流水线失败：${errorText(error)}`;
+      setUploadError(message);
+      setUploadPhase('error');
+      push({
+        tone: 'error',
+        title: '完成上传失败',
+        message,
+      });
+      return;
+    }
+    if (!mountedRef.current) {
+      return;
+    }
+    setWorkflowId(wfId);
+    const nextStatus: VideoStatus =
+      completedStatus === 'unknown' || completedStatus === 'uploading'
+        ? 'transcoding'
+        : completedStatus;
+    setUploadedRecords(upsertUploadedVideo({ ...record, workflowId: wfId, status: nextStatus }));
+    setPipelineProgress(statusToPipelineProgress(nextStatus));
     setUploadPhase('pipeline');
     push({
       tone: 'info',
-      title: '已提交 Temporal 转码流水线',
-      message: `Workflow ${wfId} · 4 步 DAG 执行中`,
+      title: '已提交后端 FFmpeg CMAF 转码流水线',
+      message: wfId
+        ? `Workflow ${wfId} · 正在轮询后端媒资状态`
+        : `videoId ${uploadSession.videoId} · 正在轮询后端媒资状态`,
     });
   };
 
@@ -509,9 +616,6 @@ export function VodUploadStudioPage({
   };
 
   const effectiveStatus = (card: VodCardModel): VideoStatus => {
-    if (uploadPhase === 'pipeline' && card.id === activeVideoId) {
-      return pipelineProgress >= 88 ? 'auditing' : 'transcoding';
-    }
     return card.status;
   };
 
@@ -535,10 +639,12 @@ export function VodUploadStudioPage({
       : uploadPhase === 'pipeline'
         ? Math.round(pipelineProgress)
         : uploadPhase === 'uploading'
-          ? Math.max(1, Math.round(uploadProgress * 0.18))
+          ? Math.max(1, Math.min(20, Math.round(uploadProgress * 0.2)))
           : uploadPhase === 'requesting' || uploadPhase === 'completing'
             ? 1
-            : 0;
+            : uploadPhase === 'error'
+              ? Math.round(pipelineProgress)
+              : 0;
 
   const stepStatus = (index: number, step: (typeof PIPELINE_STEPS)[number]): 'done' | 'active' | 'pending' => {
     if (uploadPhase === 'done' || pipelinePercent >= step.end) {
@@ -567,7 +673,7 @@ export function VodUploadStudioPage({
       return '等待中';
     }
     if (index === 0 && uploadPhase === 'uploading') {
-      return `上传中 ${Math.round(uploadProgress)}%`;
+      return `MinIO 直传中 ${Math.round(uploadProgress)}%`;
     }
     if (index === 0 && uploadPhase === 'requesting') {
       return '申请上传凭证…';
@@ -587,7 +693,7 @@ export function VodUploadStudioPage({
     ? uploadPhase === 'pipeline'
       ? `流水线执行中 ${pipelinePercent}%`
       : uploadPhase === 'uploading'
-        ? `上传分片 ${uploadProgress}%`
+        ? `MinIO 直传中 ${uploadProgress}%`
         : uploadPhase === 'requesting'
           ? '申请上传凭证…'
           : '提交转码…'
@@ -782,9 +888,7 @@ export function VodUploadStudioPage({
 
             <div className="config-footer">
               <span className="config-hint">
-                {degraded
-                  ? '当前为本地演示流水线（BFF 不可达）'
-                  : '提交后由 Temporal 编排 4 步转码流水线'}
+                提交后通过 AWS SigV4 预签名 PUT 直传 MinIO，并由后端 FFmpeg 打包 CMAF HLS
               </span>
               <button type="submit" className="btn btn-primary btn-lg" disabled={busy || hashing}>
                 {busy ? <Spinner size={16} /> : <CloudUpload size={17} aria-hidden="true" />}
@@ -812,6 +916,28 @@ export function VodUploadStudioPage({
             >
               <div className="pipeline-progress-fill" style={{ width: `${pipelinePercent}%` }} />
             </div>
+
+            {uploadPhase === 'uploading' ? (
+              <div className="direct-upload-progress-wrap" role="status">
+                <div className="direct-upload-progress-head">
+                  <span>MinIO 预签名直传进度</span>
+                  <span className="tabular-nums">{Math.round(uploadProgress)}%</span>
+                </div>
+                <div
+                  className="direct-upload-progress"
+                  role="progressbar"
+                  aria-label="MinIO 直传上传进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(uploadProgress)}
+                >
+                  <div
+                    className="direct-upload-progress-fill"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
 
             <div className="pipeline-steps">
               {PIPELINE_STEPS.map((step, index) => {
@@ -856,6 +982,10 @@ export function VodUploadStudioPage({
                 <span className="pipeline-done-badge">
                   <CheckCircle size={14} aria-hidden="true" /> 已上架
                 </span>
+              ) : uploadPhase === 'error' ? (
+                <span className="pipeline-error-badge">
+                  <CircleAlert size={14} aria-hidden="true" /> 执行失败
+                </span>
               ) : null}
             </div>
           </section>
@@ -888,7 +1018,7 @@ export function VodUploadStudioPage({
           {libraryError ? (
             <div className="library-note" role="status">
               <CircleAlert size={14} aria-hidden="true" />
-              <span>BFF 媒资接口不可用（{libraryError}），当前展示演示媒资库</span>
+              <span>BFF 媒资接口不可用（{libraryError}）</span>
             </div>
           ) : null}
 
@@ -908,15 +1038,18 @@ export function VodUploadStudioPage({
                 const tone = statusTone(status);
                 const activePipelineCard = uploadPhase === 'pipeline' && card.id === activeVideoId;
                 const label = activePipelineCard
-                  ? pipelineProgress >= 88
-                    ? '审核中'
-                    : `转码中 ${Math.round(pipelineProgress)}%`
+                  ? card.statusLabel
                   : card.statusLabel;
                 const ready = status === 'ready';
                 return (
                   <li key={card.id} className={`asset-row ${activePipelineCard ? 'is-active-task' : ''}`.trim()}>
                     <div className="asset-cover-wrap">
-                      <MediaCover cover={card.cover} className="asset-cover" />
+                      <MediaCover
+                        cover={card.cover}
+                        className="asset-cover"
+                        imageUrl={resolveMinioAssetUrl(card.coverImageUrl)}
+                        label={card.title}
+                      />
                       <span className="asset-duration tabular-nums">{formatDuration(card.durationSec)}</span>
                     </div>
                     <div className="asset-info">
@@ -952,7 +1085,7 @@ export function VodUploadStudioPage({
                           push({
                             tone: 'info',
                             title: `任务状态：${label}`,
-                            message: 'Temporal 流水线处理完成后将自动上架可播放',
+                            message: '后端 FFmpeg CMAF 打包完成后将自动推进到 READY 可播放',
                           });
                         }
                       }}
