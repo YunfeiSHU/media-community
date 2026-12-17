@@ -1,0 +1,54 @@
+# 研发交付追踪与工程治理看板
+
+本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个可独立评审、编码、单测、回归并入库的小需求**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
+
+---
+
+## 文档结构规范
+
+- [`TEMPLATE.md`](./TEMPLATE.md)：小需求全生命周期标准模板（需求评审 / 方案设计 / 开发实现 / 测试与验收）。
+- `phase-1/`：阶段 1（工程骨架 + 点播与常规直播 MVP 闭环）需求文档。
+- `phase-2/`：阶段 2（超低延迟连麦 + 高并发弹幕与礼物系统）需求文档。
+- `phase-3/`：阶段 3（严格版权保护 + 多云 CDN 智能调度 + 审核合规）需求文档。
+- `phase-4/`：阶段 4（全链路 QoE、GPU 降本与 10万+ 并发压测上线）需求文档。
+
+---
+
+## 全阶段需求交付追踪总表
+
+### 阶段 1：工程骨架 + 点播与常规直播 MVP 闭环
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-1.1** | Kratos Monorepo 骨架、Buf 契约与 CI 校验 | ⏳ 进行中 | [REQ-1.1](phase-1/REQ-1.1-monorepo-ci.md) | `go.mod`、`buf.yaml`、`api/`、`pkg/`、`Makefile`、CI | - |
+| **REQ-1.2** | PostgreSQL 核心 Schema 与版本化迁移 + sqlc | ⏳ 待开始 | [REQ-1.2](phase-1/REQ-1.2-postgres-schema.md) | `migrations/`、`sqlc.yaml`、`pkg/db/` | - |
+| **REQ-1.3** | 点播核心闭环（`media-vod` + `transcode-worker`） | ⏳ 待开始 | [REQ-1.3](phase-1/REQ-1.3-vod-pipeline.md) | `app/media-vod`、`app/transcode-worker` | - |
+| **REQ-1.4** | 常规直播与聚合层（`live-ctrl` + `bff-web`） | ⏳ 待开始 | [REQ-1.4](phase-1/REQ-1.4-live-bff.md) | `app/live-ctrl`、`app/bff-web` | - |
+| **REQ-1.5** | Web 统一播放器 SDK（Shaka / mpegts.js / hls.js） | ⏳ 待开始 | [REQ-1.5](phase-1/REQ-1.5-web-player-sdk.md) | `web/packages/player-sdk` | - |
+
+### 阶段 2：超低延迟连麦 + 高并发弹幕与礼物系统
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-2.1** | `live-ctrl` 集成 LiveKit 连麦管理与 Egress 混流 | ⏳ 待开始 | [REQ-2.1](phase-2/REQ-2.1-livekit-egress.md) | `pkg/media/livekit`、`app/live-ctrl` | - |
+| **REQ-2.2** | Web 端 CDN ↔ LiveKit 连麦平滑切换 | ⏳ 待开始 | [REQ-2.2](phase-2/REQ-2.2-web-rtc-switch.md) | `web/packages/player-sdk` | - |
+| **REQ-2.3** | `interact` 互动服务（礼物 Lua 扣款 + 弹幕聚合 + Centrifugo） | ⏳ 待开始 | [REQ-2.3](phase-2/REQ-2.3-interact-service.md) | `app/interact`、`pkg/media/centrifugo` | - |
+| **REQ-2.4** | Web 前端 Canvas 高性能弹幕引擎与礼物特效队列 | ⏳ 待开始 | [REQ-2.4](phase-2/REQ-2.4-danmaku-gift-ui.md) | `web/packages/danmaku-engine` | - |
+
+### 阶段 3：严格版权保护 + 多云 CDN 智能调度 + 审核合规
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-3.1** | `drm-license` Multi-DRM 代理与 CMAF+CBCS 统一加密 | ⏳ 待开始 | [REQ-3.1](phase-3/REQ-3.1-drm-cbcs.md) | `app/drm-license`、`app/transcode-worker` | - |
+| **REQ-3.2** | 服务端暗水印注入与前端 `MutationObserver` 动态明水印 | ⏳ 待开始 | [REQ-3.2](phase-3/REQ-3.2-dual-watermark.md) | `app/transcode-worker`、`web/packages/player-sdk` | - |
+| **REQ-3.3** | `gslb-cdn` 多云 CDN 签名、Nacos 热权重与前端自动切流 | ⏳ 待开始 | [REQ-3.3](phase-3/REQ-3.3-gslb-cdn.md) | `pkg/cdn`、`app/gslb-cdn`、`web/packages/player-sdk` | - |
+| **REQ-3.4** | 音视频/弹幕内容审核与高危直播 3s 强制断流 | ⏳ 待开始 | [REQ-3.4](phase-3/REQ-3.4-content-moderation.md) | `pkg/moderation`、`app/media-vod`、`app/live-ctrl`、`app/interact` | - |
+
+### 阶段 4：全链路 QoE、GPU 降本与 10万+ 并发压测上线
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-4.1** | `qoe-ingest` + ClickHouse QoE 采集与 CDN 自动降权闭环 | ⏳ 待开始 | [REQ-4.1](phase-4/REQ-4.1-qoe-autoscale.md) | `app/qoe-ingest`、`migrations/clickhouse/` | - |
+| **REQ-4.2** | K8s 三类节点池、GPU NVENC + KEDA 弹性扩缩与监控配置 | ⏳ 待开始 | [REQ-4.2](phase-4/REQ-4.2-k8s-gpu-deploy.md) | `deploy/` | - |
+| **REQ-4.3** | Web 端 H.265/HEVC 硬解能力探测与灰度下发 | ⏳ 待开始 | [REQ-4.3](phase-4/REQ-4.3-hevc-ab-rollout.md) | `app/bff-web`、`web/packages/player-sdk` | - |
+| **REQ-4.4** | 全链路 10万+ 并发压测套件、混沌演练与终验报告 | ⏳ 待开始 | [REQ-4.4](phase-4/REQ-4.4-loadtest-chaos.md) | `scripts/loadtest/`、`app/*/bench_test.go` | - |
