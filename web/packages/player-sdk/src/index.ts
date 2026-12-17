@@ -6,3 +6,4 @@ export * from './player.ts';
 export * from './rtc-switcher.ts';
 export * from './watermark.ts';
 export * from './cdn-failover.ts';
+export * from './qoe-reporter.ts';

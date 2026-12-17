@@ -42,13 +42,13 @@
 | **REQ-3.1** | `drm-license` Multi-DRM 代理与 CMAF+CBCS 统一加密 | ✅ 已验收 | [REQ-3.1](phase-3/REQ-3.1-drm-cbcs.md) | `app/drm-license`、`app/transcode-worker` | `feat(req-3.1)` |
 | **REQ-3.2** | 服务端暗水印注入与前端 `MutationObserver` 动态明水印 | ✅ 已验收 | [REQ-3.2](phase-3/REQ-3.2-dual-watermark.md) | `app/transcode-worker`、`web/packages/player-sdk` | `feat(req-3.2)` |
 | **REQ-3.3** | `gslb-cdn` 多云 CDN 签名、Nacos 热权重与前端自动切流 | ✅ 已验收 | [REQ-3.3](phase-3/REQ-3.3-gslb-cdn.md) | `pkg/cdn`、`app/gslb-cdn`、`web/packages/player-sdk` | `feat(req-3.3)` |
-| **REQ-3.4** | 音视频/弹幕内容审核与高危直播 3s 强制断流 | ⏳ 进行中 | [REQ-3.4](phase-3/REQ-3.4-content-moderation.md) | `pkg/moderation`、`app/media-vod`、`app/live-ctrl`、`app/interact` | - |
+| **REQ-3.4** | 音视频/弹幕内容审核与高危直播 3s 强制断流 | ✅ 已验收 | [REQ-3.4](phase-3/REQ-3.4-content-moderation.md) | `pkg/moderation`、`app/media-vod`、`app/live-ctrl`、`app/interact` | `feat(req-3.4)` |
 
 ### 阶段 4：全链路 QoE、GPU 降本与 10万+ 并发压测上线
 
 | 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **REQ-4.1** | `qoe-ingest` + ClickHouse QoE 采集与 CDN 自动降权闭环 | ⏳ 待开始 | [REQ-4.1](phase-4/REQ-4.1-qoe-autoscale.md) | `app/qoe-ingest`、`migrations/clickhouse/` | - |
-| **REQ-4.2** | K8s 三类节点池、GPU NVENC + KEDA 弹性扩缩与监控配置 | ⏳ 待开始 | [REQ-4.2](phase-4/REQ-4.2-k8s-gpu-deploy.md) | `deploy/` | - |
+| **REQ-4.1** | `qoe-ingest` + ClickHouse QoE 采集与 CDN 自动降权闭环 | ✅ 已验收 | [REQ-4.1](phase-4/REQ-4.1-qoe-autoscale.md) | `app/qoe-ingest`、`migrations/clickhouse/` | `feat(req-4.1)` |
+| **REQ-4.2** | K8s 三类节点池、GPU NVENC + KEDA 弹性扩缩与监控配置 | ⏳ 进行中 | [REQ-4.2](phase-4/REQ-4.2-k8s-gpu-deploy.md) | `deploy/` | - |
 | **REQ-4.3** | Web 端 H.265/HEVC 硬解能力探测与灰度下发 | ⏳ 待开始 | [REQ-4.3](phase-4/REQ-4.3-hevc-ab-rollout.md) | `app/bff-web`、`web/packages/player-sdk` | - |
 | **REQ-4.4** | 全链路 10万+ 并发压测套件、混沌演练与终验报告 | ⏳ 待开始 | [REQ-4.4](phase-4/REQ-4.4-loadtest-chaos.md) | `scripts/loadtest/`、`app/*/bench_test.go` | - |
