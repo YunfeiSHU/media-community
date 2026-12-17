@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  NAV_ITEMS,
+  buildLivePath,
+  buildVodPath,
+  isNavItemActive,
+  matchRoute,
+  parseQueryString,
+  resolveNavSection,
+} from '../lib/routes.ts';
+
+test('parseQueryString parses with and without leading question mark', () => {
+  assert.deepEqual(parseQueryString('?a=1&b=hello%20world&empty='), {
+    a: '1',
+    b: 'hello world',
+    empty: '',
+  });
+  assert.deepEqual(parseQueryString('ep=3&q=%E6%98%9F%E9%99%85'), {
+    ep: '3',
+    q: '星际',
+  });
+  assert.deepEqual(parseQueryString(''), {});
+});
+
+test('matchRoute resolves static and dynamic routes', () => {
+  const home = matchRoute('/', '');
+  assert.equal(home.name, 'home');
+  assert.deepEqual(home.params, {});
+  assert.equal(home.pathname, '/');
+
+  const live = matchRoute('/live', '?room=1');
+  assert.equal(live.name, 'live');
+  assert.equal(live.query.room, '1');
+
+  const liveRoom = matchRoute('/live/room_882941/', '');
+  assert.equal(liveRoom.name, 'liveRoom');
+  assert.equal(liveRoom.pathname, '/live/room_882941');
+  assert.equal(liveRoom.params.roomId, 'room_882941');
+
+  const encodedLive = matchRoute('/live/room%20one');
+  assert.equal(encodedLive.params.roomId, 'room one');
+
+  const vod = matchRoute('/vod');
+  assert.equal(vod.name, 'vod');
+
+  const vodDetail = matchRoute('/vod/vod_demo_star_03', '?ep=4');
+  assert.equal(vodDetail.name, 'vodDetail');
+  assert.equal(vodDetail.params.videoId, 'vod_demo_star_03');
+  assert.equal(vodDetail.query.ep, '4');
+  assert.equal(vodDetail.search, '?ep=4');
+
+  assert.equal(matchRoute('/studio/upload').name, 'upload');
+  assert.equal(matchRoute('/studio/live').name, 'liveStudio');
+  assert.equal(matchRoute('/monitor/qoe').name, 'qoe');
+  assert.equal(matchRoute('/unknown/path').name, 'notFound');
+  assert.equal(matchRoute('').name, 'home');
+});
+
+test('matchRoute tolerates malformed percent encoding', () => {
+  const matched = matchRoute('/live/%E0%A4%A');
+  assert.equal(matched.name, 'liveRoom');
+  assert.equal(matched.params.roomId, '%E0%A4%A');
+});
+
+test('buildLivePath and buildVodPath generate stable URLs', () => {
+  assert.equal(buildLivePath(), '/live');
+  assert.equal(buildLivePath(''), '/live');
+  assert.equal(buildLivePath('room_882941'), '/live/room_882941');
+  assert.equal(buildLivePath('room/with space'), '/live/room%2Fwith%20space');
+
+  assert.equal(buildVodPath(), '/vod');
+  assert.equal(buildVodPath('vod_demo_star_03'), '/vod/vod_demo_star_03');
+  assert.equal(buildVodPath('vod_demo_star_03', 4), '/vod/vod_demo_star_03?ep=4');
+  assert.equal(buildVodPath('vod_demo_star_03', 0), '/vod/vod_demo_star_03');
+  assert.equal(buildVodPath('vod_demo_star_03', Number.NaN), '/vod/vod_demo_star_03');
+});
+
+test('resolveNavSection maps routes to navigation sections', () => {
+  assert.equal(resolveNavSection('home'), 'home');
+  assert.equal(resolveNavSection('live'), 'live');
+  assert.equal(resolveNavSection('liveRoom'), 'live');
+  assert.equal(resolveNavSection('vod'), 'vod');
+  assert.equal(resolveNavSection('vodDetail'), 'vod');
+  assert.equal(resolveNavSection('upload'), 'upload');
+  assert.equal(resolveNavSection('liveStudio'), 'liveStudio');
+  assert.equal(resolveNavSection('qoe'), 'qoe');
+  assert.equal(resolveNavSection('notFound'), null);
+});
+
+test('NAV_ITEMS and isNavItemActive cover all sections', () => {
+  assert.equal(NAV_ITEMS.length, 6);
+  assert.deepEqual(
+    NAV_ITEMS.map((item) => item.section),
+    ['home', 'live', 'vod', 'upload', 'liveStudio', 'qoe'],
+  );
+  const liveRoomRoute = matchRoute('/live/room_1');
+  const activeLabels = NAV_ITEMS.filter((item) => isNavItemActive(item, liveRoomRoute)).map(
+    (item) => item.label,
+  );
+  assert.deepEqual(activeLabels, ['直播']);
+
+  const uploadRoute = matchRoute('/studio/upload');
+  assert.equal(isNavItemActive(NAV_ITEMS[3]!, uploadRoute), true);
+  assert.equal(isNavItemActive(NAV_ITEMS[0]!, uploadRoute), false);
+  assert.equal(isNavItemActive(NAV_ITEMS[0]!, matchRoute('/missing')), false);
+});

@@ -1,0 +1,143 @@
+/** Lightweight path-based routing helpers (no external router dependency). */
+
+export type RouteName =
+  | 'home'
+  | 'live'
+  | 'liveRoom'
+  | 'vod'
+  | 'vodDetail'
+  | 'upload'
+  | 'liveStudio'
+  | 'qoe'
+  | 'notFound';
+
+export type NavSection = 'home' | 'live' | 'vod' | 'upload' | 'liveStudio' | 'qoe';
+
+export interface RouteMatch {
+  name: RouteName;
+  pathname: string;
+  params: Record<string, string>;
+  query: Record<string, string>;
+  search: string;
+}
+
+export interface NavItem {
+  label: string;
+  to: string;
+  section: NavSection;
+}
+
+export const NAV_ITEMS: readonly NavItem[] = [
+  { label: '首页', to: '/', section: 'home' },
+  { label: '直播', to: '/live', section: 'live' },
+  { label: '点播', to: '/vod', section: 'vod' },
+  { label: '上传工作台', to: '/studio/upload', section: 'upload' },
+  { label: '开播控台', to: '/studio/live', section: 'liveStudio' },
+  { label: 'QoE监控', to: '/monitor/qoe', section: 'qoe' },
+];
+
+export function parseQueryString(search: string): Record<string, string> {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const result: Record<string, string> = {};
+  for (const [key, value] of params.entries()) {
+    result[key] = value;
+  }
+  return result;
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function normalizePathname(pathname: string): string {
+  if (!pathname || pathname === '/') {
+    return '/';
+  }
+  const trimmed = pathname.replace(/\/+$/, '');
+  return trimmed === '' ? '/' : trimmed;
+}
+
+export function matchRoute(pathname: string, search = ''): RouteMatch {
+  const normalized = normalizePathname(pathname);
+  const query = parseQueryString(search);
+  const base = {
+    pathname: normalized,
+    query,
+    search,
+  };
+
+  if (normalized === '/') {
+    return { ...base, name: 'home', params: {} };
+  }
+  if (normalized === '/live') {
+    return { ...base, name: 'live', params: {} };
+  }
+  const liveMatch = /^\/live\/([^/]+)$/.exec(normalized);
+  if (liveMatch?.[1]) {
+    return { ...base, name: 'liveRoom', params: { roomId: safeDecode(liveMatch[1]) } };
+  }
+  if (normalized === '/vod') {
+    return { ...base, name: 'vod', params: {} };
+  }
+  const vodMatch = /^\/vod\/([^/]+)$/.exec(normalized);
+  if (vodMatch?.[1]) {
+    return { ...base, name: 'vodDetail', params: { videoId: safeDecode(vodMatch[1]) } };
+  }
+  if (normalized === '/studio/upload') {
+    return { ...base, name: 'upload', params: {} };
+  }
+  if (normalized === '/studio/live') {
+    return { ...base, name: 'liveStudio', params: {} };
+  }
+  if (normalized === '/monitor/qoe') {
+    return { ...base, name: 'qoe', params: {} };
+  }
+  return { ...base, name: 'notFound', params: {} };
+}
+
+export function buildLivePath(roomId?: string): string {
+  if (!roomId) {
+    return '/live';
+  }
+  return `/live/${encodeURIComponent(roomId)}`;
+}
+
+export function buildVodPath(videoId?: string, episode?: number): string {
+  if (!videoId) {
+    return '/vod';
+  }
+  const base = `/vod/${encodeURIComponent(videoId)}`;
+  if (typeof episode === 'number' && Number.isFinite(episode) && episode > 0) {
+    return `${base}?ep=${Math.floor(episode)}`;
+  }
+  return base;
+}
+
+export function resolveNavSection(name: RouteName): NavSection | null {
+  switch (name) {
+    case 'home':
+      return 'home';
+    case 'live':
+    case 'liveRoom':
+      return 'live';
+    case 'vod':
+    case 'vodDetail':
+      return 'vod';
+    case 'upload':
+      return 'upload';
+    case 'liveStudio':
+      return 'liveStudio';
+    case 'qoe':
+      return 'qoe';
+    default:
+      return null;
+  }
+}
+
+export function isNavItemActive(item: NavItem, route: RouteMatch): boolean {
+  return resolveNavSection(route.name) === item.section;
+}

@@ -1,0 +1,321 @@
+/**
+ * Portal API client for bff-web (`/api/*`) and qoe-ingest (`/qoe/*`).
+ * Vite proxies both prefixes to the local Go microservices in development.
+ */
+
+import type {
+  ApiErrorBody,
+  RawCompleteVodUploadResponse,
+  RawCreateLiveRoomResponse,
+  RawCreateVodUploadResponse,
+  RawEnterLiveRoomResponse,
+  RawGetVodPlaybackResponse,
+  RawJoinLinkMicResponse,
+  RawListVodVideosResponse,
+  RawQoeReportResponse,
+  RawSendDanmakuResponse,
+  RawSendGiftResponse,
+} from './types.ts';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly reason: string;
+  readonly code: number;
+  readonly body: ApiErrorBody | null;
+  readonly isNetworkError: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      reason?: string;
+      code?: number;
+      body?: ApiErrorBody | null;
+      isNetworkError?: boolean;
+    },
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.reason = options.reason ?? '';
+    this.code = options.code ?? options.status;
+    this.body = options.body ?? null;
+    this.isNetworkError = options.isNetworkError === true;
+  }
+}
+
+export function isNotFoundError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.reason.includes('NOT_FOUND'));
+}
+
+export function buildQuery(
+  params: Record<string, string | number | boolean | undefined | null>,
+): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') {
+      continue;
+    }
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text === '' ? '' : `?${text}`;
+}
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof globalThis.fetch;
+  timeoutMs?: number;
+}
+
+export interface ListVodVideosParams {
+  page?: number;
+  pageSize?: number;
+  ownerUid?: string;
+  onlyReady?: boolean;
+}
+
+export interface StreamParams {
+  region?: string;
+  isp?: string;
+  hevcSupported?: boolean;
+}
+
+export interface CreateVodUploadBody {
+  title: string;
+  filename: string;
+  sizeBytes: number;
+  sha256: string;
+  enableDrm: boolean;
+}
+
+export interface CreateLiveRoomBody {
+  title: string;
+  maxMicSlots: number;
+}
+
+export interface SendDanmakuBody {
+  content: string;
+  color?: string;
+  mode?: number;
+}
+
+export interface SendGiftBody {
+  receiverUid: string;
+  giftId: string;
+  quantity: number;
+  unitPriceCents: number;
+  idempotencyKey: string;
+}
+
+export interface QoeReportEvent {
+  session_id: string;
+  resource_id: string;
+  user_uid: string;
+  cdn_provider: string;
+  region: string;
+  isp: string;
+  player_kernel: string;
+  codec: string;
+  ttff_ms: number;
+  stall_count: number;
+  stall_duration_ms: number;
+  error_code: number;
+  switched_cdn: boolean;
+  timestamp_ms: number;
+}
+
+export class PortalApiClient {
+  private readonly baseUrl: string;
+  private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly timeoutMs: number;
+
+  constructor(options: ApiClientOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+    this.fetchImpl =
+      options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+    this.timeoutMs =
+      typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+        ? options.timeoutMs
+        : 8000;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), this.timeoutMs);
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    };
+    if (init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)) {
+      for (const [key, value] of Object.entries(init.headers)) {
+        if (typeof value === 'string') {
+          headers[key] = value;
+        }
+      }
+    }
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+          ...init,
+          headers,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        const aborted =
+          controller.signal.aborted ||
+          (error instanceof Error && error.name === 'AbortError');
+        throw new ApiError(
+          aborted
+            ? `请求超时：${path}`
+            : `网络不可达：${error instanceof Error ? error.message : String(error)}`,
+          {
+            status: 0,
+            reason: aborted ? 'TIMEOUT' : 'NETWORK_ERROR',
+            code: 0,
+            isNetworkError: true,
+          },
+        );
+      }
+
+      const text = await response.text();
+      let parsed: unknown = null;
+      if (text !== '') {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (!response.ok) {
+        const body =
+          parsed !== null && typeof parsed === 'object'
+            ? (parsed as ApiErrorBody)
+            : null;
+        const message =
+          typeof body?.message === 'string' && body.message !== ''
+            ? body.message
+            : `HTTP ${response.status}`;
+        throw new ApiError(message, {
+          status: response.status,
+          reason: typeof body?.reason === 'string' ? body.reason : '',
+          code: typeof body?.code === 'number' ? body.code : response.status,
+          body,
+        });
+      }
+      return (parsed ?? {}) as T;
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+  }
+
+  async listVodVideos(
+    params: ListVodVideosParams = {},
+  ): Promise<RawListVodVideosResponse> {
+    const query = buildQuery({
+      'page.page': params.page ?? 1,
+      'page.pageSize': params.pageSize ?? 100,
+      ownerUid: params.ownerUid,
+      onlyReady: params.onlyReady,
+    });
+    return this.request<RawListVodVideosResponse>(`/api/v1/vod/videos${query}`);
+  }
+
+  async getVodPlayback(
+    videoId: string,
+    params: StreamParams = {},
+  ): Promise<RawGetVodPlaybackResponse> {
+    const query = buildQuery({
+      region: params.region,
+      isp: params.isp,
+      hevcSupported: params.hevcSupported,
+    });
+    return this.request<RawGetVodPlaybackResponse>(
+      `/api/v1/vod/videos/${encodeURIComponent(videoId)}/playback${query}`,
+    );
+  }
+
+  async createVodUpload(body: CreateVodUploadBody): Promise<RawCreateVodUploadResponse> {
+    return this.request<RawCreateVodUploadResponse>('/api/v1/vod/uploads', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async completeVodUpload(
+    videoId: string,
+    rawObjectKey: string,
+  ): Promise<RawCompleteVodUploadResponse> {
+    return this.request<RawCompleteVodUploadResponse>(
+      `/api/v1/vod/videos/${encodeURIComponent(videoId)}/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rawObjectKey }),
+      },
+    );
+  }
+
+  async createLiveRoom(body: CreateLiveRoomBody): Promise<RawCreateLiveRoomResponse> {
+    return this.request<RawCreateLiveRoomResponse>('/api/v1/live/rooms', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async enterLiveRoom(
+    roomId: string,
+    params: StreamParams = {},
+  ): Promise<RawEnterLiveRoomResponse> {
+    const query = buildQuery({
+      region: params.region,
+      isp: params.isp,
+      hevcSupported: params.hevcSupported,
+    });
+    return this.request<RawEnterLiveRoomResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter${query}`,
+    );
+  }
+
+  async joinLinkMic(roomId: string): Promise<RawJoinLinkMicResponse> {
+    return this.request<RawJoinLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/join`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
+  async sendDanmaku(
+    roomId: string,
+    body: SendDanmakuBody,
+  ): Promise<RawSendDanmakuResponse> {
+    return this.request<RawSendDanmakuResponse>(
+      `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/danmaku`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async sendGift(roomId: string, body: SendGiftBody): Promise<RawSendGiftResponse> {
+    return this.request<RawSendGiftResponse>(
+      `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/gifts`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async reportQoe(events: QoeReportEvent[]): Promise<RawQoeReportResponse> {
+    return this.request<RawQoeReportResponse>('/qoe/v1/report', {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+    });
+  }
+}
+
+export const api = new PortalApiClient();

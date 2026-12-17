@@ -1,0 +1,623 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
+import {
+  Flag,
+  Lock,
+  Play,
+  Share2,
+  Star,
+  ThumbsUp,
+} from 'lucide-react';
+import type { RouteMatch } from '../lib/routes.ts';
+import { buildVodPath } from '../lib/routes.ts';
+import type { VodPlaybackSession } from '../lib/types.ts';
+import type { VodDisplayModel } from '../lib/sessions.ts';
+import {
+  DEMO_VOD_IDS,
+  episodeDurationFor,
+  episodeTitleFor,
+  resolveVodDisplay,
+  resolveVodSession,
+} from '../lib/sessions.ts';
+import { getEpisodeTitle, getRelatedVodIds } from '../lib/catalog.ts';
+import { api } from '../lib/api.ts';
+import { normalizeVodPlayback } from '../lib/adapters.ts';
+import {
+  formatCount,
+  formatDuration,
+  formatViews,
+  maskUidLabel,
+} from '../lib/format.ts';
+import { probeHevcHardwareSupport } from '@media/player-sdk';
+import type { HevcProbeResult } from '@media/player-sdk';
+import { PlayerStage } from '../components/PlayerStage.tsx';
+import type { LineOption, QualityOption } from '../components/PlayerStage.tsx';
+import type { DanmakuItem } from '../components/DanmakuLayer.tsx';
+import { MediaCover } from '../components/MediaCover.tsx';
+import { ToastViewport, useToast } from '../components/Toast.tsx';
+import { Spinner } from '../components/ui.tsx';
+import { copyToClipboard } from '../utils/clipboard.ts';
+import { errorText, providerLabel, sleep } from '../utils/misc.ts';
+
+export interface VodPlayerPageProps {
+  route: RouteMatch;
+  navigate: (to: string, options?: { replace?: boolean }) => void;
+  reducedMotion: boolean;
+}
+
+const VOD_QUALITIES: readonly QualityOption[] = [
+  { id: 'uhd-hevc', label: '4K H.265', detail: '3840×2160 · HDR10 · HEVC 硬解' },
+  { id: '1080p', label: '1080P', detail: '1920×1080 · H.264 · 6 Mbps' },
+  { id: '720p', label: '720P', detail: '1280×720 · H.264 · 2.5 Mbps' },
+];
+
+const SUBTITLES = ['中/英', '中', '英', '关闭'] as const;
+
+const DEMO_DANMAKU: readonly DanmakuItem[] = [
+  { id: 'vod-dm-1', text: '名场面打卡！', color: '#F8FAFC' },
+  { id: 'vod-dm-2', text: '这段配乐太震撼了', color: '#22D3EE' },
+  { id: 'vod-dm-3', text: '4K HDR 画质绝了', color: '#FDE047' },
+];
+
+export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageProps) {
+  const videoId = (route.params.videoId ?? '').trim() || DEMO_VOD_IDS[0] || 'vod_demo_star_03';
+  const { toasts, push, dismiss } = useToast();
+
+  const [session, setSession] = useState<VodPlaybackSession | null>(null);
+  const [display, setDisplay] = useState<VodDisplayModel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [hevcProbe, setHevcProbe] = useState<HevcProbeResult | null>(null);
+
+  const [episode, setEpisode] = useState(1);
+  const [playing, setPlaying] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(0.85);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1.25);
+  const [subtitleIndex, setSubtitleIndex] = useState(0);
+  const [qualityId, setQualityId] = useState('uhd-hevc');
+  const [qualityLoading, setQualityLoading] = useState(false);
+  const [activeLineId, setActiveLineId] = useState('');
+  const [lineLoading, setLineLoading] = useState(false);
+  const [danmakuEnabled, setDanmakuEnabled] = useState(true);
+  const [liked, setLiked] = useState(false);
+  const [likes, setLikes] = useState(84000);
+  const [favorited, setFavorited] = useState(false);
+  const [hevcProbeError, setHevcProbeError] = useState<string | null>(null);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Load VOD playback session (real BFF -> graceful curated fallback).
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setSession(null);
+    setDisplay(null);
+    setPlaying(true);
+    setCurrentTime(0);
+    setQualityId('uhd-hevc');
+    setActiveLineId('');
+    setLineLoading(false);
+    setQualityLoading(false);
+    setSubtitleIndex(0);
+    setLiked(false);
+    setFavorited(false);
+    setLikes(84000);
+    setHevcProbeError(null);
+
+    void (async () => {
+      let hevcSupported = false;
+      try {
+        const probe = await probeHevcHardwareSupport();
+        if (!cancelled) {
+          setHevcProbe(probe);
+        }
+        hevcSupported = probe.hevcSupported;
+      } catch (error) {
+        if (!cancelled) {
+          setHevcProbeError(errorText(error, 'HEVC 探测失败'));
+        }
+      }
+      const nextSession = await resolveVodSession(api, videoId, {
+        region: 'east',
+        isp: 'telecom',
+        hevcSupported,
+        fallbackDisplayText: `UID ${maskUidLabel('882941')}`,
+      });
+      if (cancelled) {
+        return;
+      }
+      const nextDisplay = resolveVodDisplay(videoId, nextSession);
+      const queryEp = Number.parseInt(route.query.ep ?? '', 10);
+      const initialEp =
+        Number.isFinite(queryEp) && queryEp >= 1 && queryEp <= Math.max(1, nextDisplay.episodes)
+          ? Math.floor(queryEp)
+          : nextDisplay.defaultEpisode;
+      setSession(nextSession);
+      setDisplay(nextDisplay);
+      setEpisode(initialEp);
+      setLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  const duration = useMemo(() => {
+    if (!display) {
+      return 0;
+    }
+    return episodeDurationFor(display, episode);
+  }, [display, episode]);
+
+  const episodeTitle = useMemo(() => {
+    if (!display) {
+      return '加载中…';
+    }
+    if (display.demoAsset) {
+      return getEpisodeTitle(display.demoAsset, episode);
+    }
+    return episodeTitleFor(display, episode);
+  }, [display, episode]);
+
+  // Playback clock simulation.
+  useEffect(() => {
+    if (!playing || duration <= 0) {
+      return undefined;
+    }
+    let last = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const delta = Math.min(0.5, Math.max(0, (now - last) / 1000));
+      last = now;
+      setCurrentTime((prev) => Math.min(duration, prev + delta * playbackRate));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [playing, duration, playbackRate]);
+
+  useEffect(() => {
+    if (playing && duration > 0 && currentTime >= duration) {
+      setPlaying(false);
+      setCurrentTime(duration);
+    }
+  }, [currentTime, duration, playing]);
+
+  const lines: LineOption[] = useMemo(() => {
+    if (!session) {
+      return [];
+    }
+    const source = session.dashLines.length > 0 ? session.dashLines : session.hlsLines;
+    return source
+      .slice()
+      .sort((left, right) => left.priority - right.priority)
+      .map((line, index) => ({
+        id: `vod-${index}-${line.provider}`,
+        provider: line.provider,
+        label: `线路${index + 1} · ${providerLabel(line.provider)}`,
+        url: line.url,
+        priority: line.priority,
+      }));
+  }, [session]);
+
+  const lineSignature = lines.map((line) => line.id).join(',');
+  useEffect(() => {
+    if (lines.length === 0) {
+      setActiveLineId('');
+      return;
+    }
+    if (!lines.some((line) => line.id === activeLineId)) {
+      setActiveLineId(lines[0]?.id ?? '');
+    }
+  }, [lineSignature, activeLineId, lines]);
+
+  const qualityOptions = useMemo<readonly QualityOption[]>(() => {
+    if (!display) {
+      return VOD_QUALITIES;
+    }
+    return VOD_QUALITIES.map((option) => {
+      if (option.id === 'uhd-hevc') {
+        return {
+          ...option,
+          detail: `${display.resolution} · HEVC 硬解${hevcProbe?.hevcSupported ? '（已启用）' : '（设备不支持时回退 H.264）'}`,
+        };
+      }
+      return option;
+    });
+  }, [display, hevcProbe]);
+
+  const watermarkText = session?.watermark?.displayText ?? `UID ${maskUidLabel('882941')}`;
+  const watermarkConfig = session?.watermark ?? {
+    displayText: watermarkText,
+    opacity: 0.2,
+    fontSizePx: 16,
+    driftIntervalMs: 4000,
+  };
+
+  const drmLabel = display
+    ? display.drm
+      ? 'DRM · 4K HDR'
+      : display.resolution.includes('4K')
+        ? '4K HDR'
+        : '1080P HDR'
+    : undefined;
+
+  const related = useMemo(() => getRelatedVodIds(videoId, 4), [videoId]);
+
+  const handleTogglePlay = (): void => {
+    if (!playing && currentTime >= duration - 0.5) {
+      setCurrentTime(0);
+      setPlaying(true);
+      return;
+    }
+    setPlaying((prev) => !prev);
+  };
+
+  const handleSeek = (seconds: number): void => {
+    if (!Number.isFinite(seconds)) {
+      return;
+    }
+    setCurrentTime(Math.max(0, Math.min(duration, seconds)));
+  };
+
+  const handlePlaybackRateChange = (rate: number): void => {
+    setPlaybackRate(rate);
+    push({ tone: 'info', title: `播放倍速已切换为 ${rate}x` });
+  };
+
+  const handleCycleSubtitle = (): void => {
+    const nextIndex = (subtitleIndex + 1) % SUBTITLES.length;
+    setSubtitleIndex(nextIndex);
+    push({ tone: 'info', title: `字幕已切换：${SUBTITLES[nextIndex] ?? '关闭'}` });
+  };
+
+  const handleSelectQuality = async (id: string): Promise<void> => {
+    if (qualityLoading || id === qualityId) {
+      return;
+    }
+    const option = qualityOptions.find((item) => item.id === id);
+    setQualityLoading(true);
+    try {
+      await sleep(420);
+      if (!option) {
+        throw new Error('目标清晰度不可用');
+      }
+      if (session?.source === 'backend') {
+        const raw = await api.getVodPlayback(videoId, {
+          region: 'east',
+          isp: 'telecom',
+          hevcSupported: id === 'uhd-hevc',
+        });
+        const refreshed = normalizeVodPlayback(raw);
+        if (!refreshed.video) {
+          throw new Error('BFF 未返回有效媒资信息');
+        }
+        setSession(refreshed);
+      }
+      setQualityId(id);
+      push({ tone: 'success', title: '清晰度已切换', message: `${option.label} · ${option.detail ?? ''}` });
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '清晰度切换失败',
+        message: `${errorText(error)}，已保持当前清晰度`,
+      });
+    } finally {
+      setQualityLoading(false);
+    }
+  };
+
+  const handleSelectLine = async (id: string): Promise<void> => {
+    if (lineLoading || id === activeLineId) {
+      return;
+    }
+    const target = lines.find((line) => line.id === id);
+    setLineLoading(true);
+    try {
+      await sleep(420);
+      if (!target || !target.url) {
+        throw new Error('目标线路不可用');
+      }
+      if (session?.source === 'backend') {
+        const raw = await api.getVodPlayback(videoId, {
+          region: target.provider,
+          isp: 'telecom',
+          hevcSupported: qualityId === 'uhd-hevc',
+        });
+        const refreshed = normalizeVodPlayback(raw);
+        if (!refreshed.video || (refreshed.dashLines.length === 0 && refreshed.hlsLines.length === 0)) {
+          throw new Error('BFF 返回空签名线路');
+        }
+        setSession(refreshed);
+      }
+      setActiveLineId(id);
+      push({ tone: 'success', title: 'CDN 线路已切换', message: `当前线路：${target.label}` });
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '线路切换失败',
+        message: `${errorText(error)}，已保持当前线路`,
+      });
+    } finally {
+      setLineLoading(false);
+    }
+  };
+
+  const selectEpisode = (next: number): void => {
+    if (!display) {
+      return;
+    }
+    const bounded = Math.max(1, Math.min(Math.max(1, display.episodes), next));
+    if (bounded === episode) {
+      return;
+    }
+    setEpisode(bounded);
+    setCurrentTime(0);
+    setPlaying(true);
+    navigate(buildVodPath(videoId, bounded), { replace: true });
+    push({
+      tone: 'info',
+      title: `已切换至第 ${String(bounded).padStart(2, '0')} 集`,
+      message: display.demoAsset ? getEpisodeTitle(display.demoAsset, bounded) : episodeTitleFor(display, bounded),
+    });
+  };
+
+  const handleLike = (): void => {
+    setLiked((prev) => {
+      const next = !prev;
+      setLikes((count) => Math.max(0, count + (next ? 1 : -1)));
+      return next;
+    });
+  };
+
+  const handleFavorite = (): void => {
+    setFavorited((prev) => {
+      const next = !prev;
+      push({
+        tone: next ? 'success' : 'info',
+        title: next ? '已加入我的片单' : '已取消收藏',
+        message: next ? episodeTitle : undefined,
+      });
+      return next;
+    });
+  };
+
+  const handleShare = async (): Promise<void> => {
+    const url = typeof window !== 'undefined' ? window.location.href : `/vod/${videoId}`;
+    const ok = await copyToClipboard(url);
+    push({
+      tone: ok ? 'success' : 'error',
+      title: ok ? '播放链接已复制' : '复制失败',
+      message: ok ? url : '请手动复制浏览器地址栏链接',
+    });
+  };
+
+  const handleReport = (): void => {
+    push({ tone: 'info', title: '举报已提交', message: '我们将在 24 小时内核查该片源内容' });
+  };
+
+  const goRelated = (id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    navigate(buildVodPath(id));
+  };
+
+  if (loading && (!display || !session)) {
+    return (
+      <div className="page vod-page">
+        <div className="vod-loading-card" role="status">
+          <Spinner size={26} />
+          <div>
+            <h1>正在加载点播片源</h1>
+            <p>正在向 bff-web 请求播放凭证、DRM 水印与签名 CDN 线路…</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!display || !session) {
+    return null;
+  }
+
+  const episodeList = Array.from({ length: Math.max(1, Math.min(24, display.episodes)) }, (_, index) => index + 1);
+
+  return (
+    <div className="page vod-page">
+      <div className="vod-layout">
+        <div className="vod-main">
+          <div className="vod-player-shell">
+            <PlayerStage
+              mode="vod"
+              title={episodeTitle}
+              cover={display.cover}
+              sceneSeed={`${display.videoId}-ep-${episode}`}
+              splitScene={false}
+              playing={playing}
+              onTogglePlay={handleTogglePlay}
+              currentTime={currentTime}
+              duration={duration}
+              onSeek={handleSeek}
+              volume={volume}
+              muted={muted}
+              onToggleMute={() => setMuted((prev) => !prev)}
+              onVolumeChange={(value) => {
+                setVolume(value);
+                setMuted(value <= 0);
+              }}
+              playbackRate={playbackRate}
+              onPlaybackRateChange={handlePlaybackRateChange}
+              qualities={qualityOptions}
+              activeQualityId={qualityId}
+              qualityLoading={qualityLoading}
+              onSelectQuality={(id) => void handleSelectQuality(id)}
+              lines={lines}
+              activeLineId={activeLineId}
+              lineLoading={lineLoading}
+              onSelectLine={(id) => void handleSelectLine(id)}
+              danmakuEnabled={danmakuEnabled}
+              onToggleDanmaku={() => setDanmakuEnabled((prev) => !prev)}
+              danmakuItems={DEMO_DANMAKU}
+              watermarkText={watermarkText}
+              watermarkConfig={watermarkConfig}
+              onWatermarkTamper={(reason) => {
+                setPlaying(false);
+                push({
+                  tone: 'error',
+                  title: '检测到水印层被篡改',
+                  message: `原因：${reason}，播放已自动暂停并锁定`,
+                });
+              }}
+              drmLabel={drmLabel}
+              reducedMotion={reducedMotion}
+              showSpritePreview
+              subtitleLabel={SUBTITLES[subtitleIndex]}
+              onCycleSubtitle={handleCycleSubtitle}
+              onBack={() => navigate('/vod')}
+            />
+          </div>
+
+          <section className="vod-info" aria-label="影片信息">
+            <div className="vod-title-row">
+              <div className="vod-title-block">
+                <h1 className="vod-title">{episodeTitle}</h1>
+                <div className="vod-meta-line">
+                  <span className="tabular-nums">{display.rating.toFixed(1)} 分</span>
+                  <span>{formatViews(display.views)}</span>
+                  <span className="tabular-nums">{display.year}</span>
+                  <span className="vod-protected-note">
+                    <Lock size={12} aria-hidden="true" />
+                    {display.drm ? 'DRM PROTECTED' : '演示片源'}
+                  </span>
+                </div>
+              </div>
+              <div className="vod-action-row">
+                <button
+                  type="button"
+                  className={`vod-action-btn ${liked ? 'is-active' : ''}`.trim()}
+                  aria-pressed={liked}
+                  onClick={handleLike}
+                >
+                  <ThumbsUp size={17} aria-hidden="true" />
+                  <span>点赞</span>
+                  <span className="tabular-nums">{formatCount(likes)}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`vod-action-btn ${favorited ? 'is-active' : ''}`.trim()}
+                  aria-pressed={favorited}
+                  onClick={handleFavorite}
+                >
+                  <Star size={17} aria-hidden="true" />
+                  <span>{favorited ? '已收藏' : '收藏'}</span>
+                </button>
+                <button type="button" className="vod-action-btn" onClick={() => void handleShare()}>
+                  <Share2 size={17} aria-hidden="true" />
+                  <span>分享</span>
+                </button>
+                <button type="button" className="vod-action-btn" onClick={handleReport}>
+                  <Flag size={17} aria-hidden="true" />
+                  <span>举报</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="vod-tags">
+              {display.tags.map((tag) => (
+                <span key={tag} className="vod-tag">
+                  {tag}
+                </span>
+              ))}
+              {session.hevcEnabled ? <span className="vod-tag vod-tag-cyan">HEVC 硬解已启用</span> : null}
+            </div>
+
+            <p className="vod-description">{display.description}</p>
+
+            {hevcProbe ? (
+              <div className="vod-probe-note">
+                <span className={`probe-dot ${hevcProbe.hevcSupported ? 'is-ok' : 'is-warn'}`.trim()} aria-hidden="true" />
+                <span>
+                  MediaCapabilities HEVC 硬解探测：{hevcProbe.hevcSupported ? '支持' : '不支持'}
+                  {hevcProbe.hevcSupported ? '（将优先选择 H.265 流）' : '（已回退 H.264）'}
+                </span>
+              </div>
+            ) : null}
+            {hevcProbeError ? <div className="vod-probe-note">HEVC 探测异常：{hevcProbeError}</div> : null}
+          </section>
+        </div>
+
+        <aside className="vod-side-panel" aria-label="选集与相关推荐">
+          <section className="vod-episodes" aria-label="选集">
+            <h2 className="side-section-title">
+              选集 (1-{episodeList.length})
+            </h2>
+            <div className="episode-grid" role="group" aria-label="剧集列表">
+              {episodeList.map((ep) => {
+                const active = ep === episode;
+                return (
+                  <button
+                    key={ep}
+                    type="button"
+                    className={`episode-btn ${active ? 'is-active' : ''}`.trim()}
+                    aria-label={`播放第 ${String(ep).padStart(2, '0')} 集`}
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => selectEpisode(ep)}
+                  >
+                    <span className="episode-number tabular-nums">{String(ep).padStart(2, '0')}</span>
+                    {active ? <span className="episode-playing">播放中</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="vod-related" aria-label="相关推荐">
+            <h2 className="side-section-title">相关推荐</h2>
+            <ul className="related-list">
+              {related.map((asset) => (
+                <li key={asset.id}>
+                  <a
+                    href={buildVodPath(asset.id)}
+                    className="related-card"
+                    onClick={goRelated(asset.id)}
+                  >
+                    <div className="related-cover-wrap">
+                      <MediaCover cover={asset.cover} className="related-cover" />
+                      <span className="related-duration tabular-nums">{formatDuration(asset.durationSec)}</span>
+                    </div>
+                    <div className="related-info">
+                      <span className="related-title">{asset.title}</span>
+                      <span className="related-meta tabular-nums">{formatViews(asset.views)}</span>
+                    </div>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <div className="vod-side-cta">
+            <a href={buildVodPath(videoId)} className="btn btn-secondary btn-sm" onClick={(event) => {
+              event.preventDefault();
+              if (!playing) {
+                setPlaying(true);
+              }
+            }}>
+              <Play size={14} aria-hidden="true" />
+              <span>继续播放本集</span>
+            </a>
+          </div>
+        </aside>
+      </div>
+
+      <ToastViewport toasts={toasts} onDismiss={dismiss} />
+    </div>
+  );
+}

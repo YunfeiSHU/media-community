@@ -14,6 +14,9 @@
 | **02** | PC 端 · 直播与连麦 PK 房间 | [`02-pc-live-cohost-room.jpg`](../design/mockups/02-pc-live-cohost-room.jpg) | 72/28 双栏剧场、LiveKit 双人分屏 PK 进度条、Canvas 悬浮弹幕、CDN 线路切换、H.265 清晰度、防录屏暗/明水印、礼物栏与申请连麦入口 |
 | **03** | PC 端 · 4K 点播影院与选集 | [`03-pc-vod-player.jpg`](../design/mockups/03-pc-vod-player.jpg) | Shaka Player 定制控件、雪碧图悬浮预览、DRM 版权角标、倍速/字幕/清晰度、选集网格与相关推荐 |
 | **04** | 移动端 H5 · 竖屏直播 + 点播双屏 | [`04-mobile-h5-showcase.jpg`](../design/mockups/04-mobile-h5-showcase.jpg) | iOS Safari 安全区适配（刘海 + Home Indicator）、竖屏沉浸直播与半透明互动层、吸顶 16:9 点播详情页 |
+| **05** | PC 端 · 点播上传与转码工作台 | [`05-pc-vod-upload-studio.jpg`](../design/mockups/05-pc-vod-upload-studio.jpg) | 拖拽分片上传、SHA256 秒传校验、Multi-DRM / 双水印 / H.265 开关、Temporal DAG 4 步转码流水线与媒资库列表 |
+| **06** | PC 端 · 主播开播与连麦控台 | [`06-pc-live-anchor-studio.jpg`](../design/mockups/06-pc-live-anchor-studio.jpg) | LiveKit 实时预览与网络遥测、RTMP 推流地址/密钥复制、Egress 混流状态、9 席位连麦审批、PK 与 3s 紧急断流 |
+| **07** | PC 端 · 播放质量与多云 CDN 调度中心 | [`07-pc-qoe-cdn-monitor.jpg`](../design/mockups/07-pc-qoe-cdn-monitor.jpg) | 首帧 TTFF / 卡顿率 / HEVC 灰度 / P99 KPI、GSLB 多云权重矩阵与故障自动切流演练、QoE 趋势图与全链路服务健康度 |
 
 ---
 

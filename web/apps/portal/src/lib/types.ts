@@ -1,0 +1,288 @@
+/**
+ * Shared domain / API types for the STREAMING portal.
+ * Wire types mirror protojson (camelCase fields, int64 encoded as strings).
+ */
+
+export type Int64Like = string | number;
+
+export interface ApiErrorBody {
+  code?: number;
+  reason?: string;
+  message?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface RawSignedStreamLine {
+  provider?: string;
+  priority?: number | string;
+  url?: string;
+  expiresAtUnix?: Int64Like;
+  codec?: string;
+}
+
+export interface RawLiveRoom {
+  roomId?: string;
+  anchorUid?: string;
+  title?: string;
+  streamKey?: string;
+  status?: string | number;
+  srsApp?: string;
+  srsStream?: string;
+  livekitRoomName?: string;
+  egressId?: string;
+  dvrVideoId?: string;
+  maxMicSlots?: number | string;
+  activeMicUids?: string[];
+  startedAtUnix?: Int64Like;
+}
+
+export interface RawCreateLiveRoomResponse {
+  room?: RawLiveRoom;
+  pushUrl?: string;
+}
+
+export interface RawWsToken {
+  wsUrl?: string;
+  token?: string;
+  channels?: string[];
+  expiresAtUnix?: Int64Like;
+}
+
+export interface RawEnterLiveRoomResponse {
+  room?: RawLiveRoom;
+  flvLines?: RawSignedStreamLine[];
+  hlsLines?: RawSignedStreamLine[];
+  ws?: RawWsToken | null;
+  degradedModules?: string[];
+}
+
+export interface RawMediaProfile {
+  quality?: string;
+  width?: number | string;
+  height?: number | string;
+  bitrateKbps?: number | string;
+  codec?: string | number;
+  playlistPath?: string;
+}
+
+export interface RawVideoAsset {
+  videoId?: string;
+  ownerUid?: string;
+  title?: string;
+  description?: string;
+  status?: string | number;
+  auditStatus?: string | number;
+  durationMs?: Int64Like;
+  coverUrl?: string;
+  spriteUrl?: string;
+  dashManifestPath?: string;
+  hlsManifestPath?: string;
+  drmEnabled?: boolean;
+  watermarkSeed?: string;
+  profiles?: RawMediaProfile[];
+  createdAtUnix?: Int64Like;
+}
+
+export interface RawDrmWatermark {
+  displayText?: string;
+  opacity?: number | string;
+  fontSizePx?: number | string;
+  driftIntervalMs?: number | string;
+  forensicallyEmbeddedSeed?: string;
+}
+
+export interface RawPlayToken {
+  playToken?: string;
+  expiresAtUnix?: Int64Like;
+  watermark?: RawDrmWatermark;
+}
+
+export interface RawGetVodPlaybackResponse {
+  video?: RawVideoAsset;
+  dashLines?: RawSignedStreamLine[];
+  hlsLines?: RawSignedStreamLine[];
+  drm?: RawPlayToken | null;
+  hevcEnabled?: boolean;
+  degradedModules?: string[];
+}
+
+export interface RawListVodVideosResponse {
+  videos?: RawVideoAsset[];
+  page?: {
+    page?: number;
+    pageSize?: number;
+    total?: Int64Like;
+  };
+}
+
+export interface RawCreateVodUploadResponse {
+  videoId?: string;
+  instantHit?: boolean;
+  uploadUrl?: string;
+  tusEndpoint?: string;
+  rawObjectKey?: string;
+  expiresAtUnix?: Int64Like;
+}
+
+export interface RawCompleteVodUploadResponse {
+  workflowId?: string;
+  status?: string | number;
+}
+
+export interface RawJoinLinkMicResponse {
+  livekitRoomName?: string;
+  rtcToken?: string;
+}
+
+export interface RawSendDanmakuResponse {
+  accepted?: boolean;
+  throttled?: boolean;
+  moderated?: boolean;
+  messageId?: string;
+}
+
+export interface RawSendGiftResponse {
+  ledgerId?: string;
+  remainingBalanceCents?: Int64Like;
+  deduplicated?: boolean;
+}
+
+export interface RawQoeReportResponse {
+  accepted?: number;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Normalized domain models                                                    */
+/* -------------------------------------------------------------------------- */
+
+export interface SignedStreamLine {
+  provider: string;
+  priority: number;
+  url: string;
+  expiresAtUnix: number;
+  codec: string;
+}
+
+export type LiveRoomStatus = 'idle' | 'live' | 'linkMic' | 'banned' | 'unknown';
+
+export interface LiveRoom {
+  roomId: string;
+  anchorUid: string;
+  title: string;
+  streamKey: string;
+  status: LiveRoomStatus;
+  srsApp: string;
+  srsStream: string;
+  livekitRoomName: string;
+  egressId: string;
+  dvrVideoId: string;
+  maxMicSlots: number;
+  activeMicUids: string[];
+  startedAtUnix: number;
+}
+
+export interface WsTokenInfo {
+  wsUrl: string;
+  token: string;
+  channels: string[];
+  expiresAtUnix: number;
+}
+
+export interface LiveRoomSession {
+  room: LiveRoom;
+  flvLines: SignedStreamLine[];
+  hlsLines: SignedStreamLine[];
+  ws: WsTokenInfo | null;
+  degradedModules: string[];
+  /** Where the session data originated. */
+  source: 'backend' | 'created' | 'demo';
+  requestedRoomId: string;
+}
+
+export type VideoStatus =
+  | 'uploading'
+  | 'transcoding'
+  | 'auditing'
+  | 'ready'
+  | 'blocked'
+  | 'failed'
+  | 'unknown';
+
+export type AuditStatus = 'pending' | 'approved' | 'rejected' | 'unknown';
+
+export interface MediaProfile {
+  quality: string;
+  width: number;
+  height: number;
+  bitrateKbps: number;
+  codec: 'h264' | 'h265' | 'unknown';
+  playlistPath: string;
+}
+
+export interface VideoAsset {
+  videoId: string;
+  ownerUid: string;
+  title: string;
+  description: string;
+  status: VideoStatus;
+  auditStatus: AuditStatus;
+  durationMs: number;
+  coverUrl: string;
+  spriteUrl: string;
+  dashManifestPath: string;
+  hlsManifestPath: string;
+  drmEnabled: boolean;
+  watermarkSeed: string;
+  profiles: MediaProfile[];
+  createdAtUnix: number;
+}
+
+export interface WatermarkConfig {
+  displayText: string;
+  opacity: number;
+  fontSizePx: number;
+  driftIntervalMs: number;
+}
+
+export interface VodPlaybackSession {
+  video: VideoAsset | null;
+  dashLines: SignedStreamLine[];
+  hlsLines: SignedStreamLine[];
+  drmPlayToken: string | null;
+  watermark: WatermarkConfig | null;
+  hevcEnabled: boolean;
+  degradedModules: string[];
+  source: 'backend' | 'demo';
+}
+
+export interface UploadSession {
+  videoId: string;
+  instantHit: boolean;
+  uploadUrl: string;
+  tusEndpoint: string;
+  rawObjectKey: string;
+  expiresAtUnix: number;
+}
+
+export interface CompleteUploadResult {
+  workflowId: string;
+  status: VideoStatus;
+}
+
+export interface JoinLinkMicResult {
+  livekitRoomName: string;
+  rtcToken: string;
+}
+
+export interface DanmakuResult {
+  accepted: boolean;
+  throttled: boolean;
+  moderated: boolean;
+  messageId: string;
+}
+
+export interface GiftResult {
+  ledgerId: string;
+  remainingBalanceCents: number;
+  deduplicated: boolean;
+}

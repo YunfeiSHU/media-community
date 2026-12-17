@@ -1,0 +1,208 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ApiError, PortalApiClient, buildQuery, isNotFoundError } from '../lib/api.ts';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+test('buildQuery skips empty values and encodes params', () => {
+  assert.equal(buildQuery({}), '');
+  assert.equal(
+    buildQuery({ 'page.page': 2, 'page.pageSize': 20, ownerUid: 'u 1', onlyReady: true, skip: undefined, nil: null, blank: '' }),
+    '?page.page=2&page.pageSize=20&ownerUid=u+1&onlyReady=true',
+  );
+});
+
+test('ApiError and isNotFoundError identify 404 / NOT_FOUND errors', () => {
+  const error = new ApiError('missing room', { status: 404, reason: 'ROOM_NOT_FOUND', code: 5 });
+  assert.equal(error.name, 'ApiError');
+  assert.equal(error.status, 404);
+  assert.equal(error.reason, 'ROOM_NOT_FOUND');
+  assert.equal(error.code, 5);
+  assert.equal(error.isNetworkError, false);
+  assert.equal(isNotFoundError(error), true);
+  assert.equal(isNotFoundError(new ApiError('timeout', { status: 0, isNetworkError: true })), false);
+  assert.equal(isNotFoundError(new Error('boom')), false);
+});
+
+test('PortalApiClient calls all BFF and QoE endpoints with expected payloads', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({ ok: true });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test/', fetchImpl, timeoutMs: 2000 });
+
+  await client.listVodVideos({ page: 2, pageSize: 50, ownerUid: 'uid_1', onlyReady: true });
+  assert.equal(
+    calls[0]?.url,
+    'http://bff.test/api/v1/vod/videos?page.page=2&page.pageSize=50&ownerUid=uid_1&onlyReady=true',
+  );
+  assert.equal(calls[0]?.init?.method, undefined);
+  assert.equal(new Headers(calls[0]?.init?.headers).get('accept'), 'application/json');
+
+  await client.getVodPlayback('vod/1', { region: 'east', isp: 'telecom', hevcSupported: true });
+  assert.equal(
+    calls[1]?.url,
+    'http://bff.test/api/v1/vod/videos/vod%2F1/playback?region=east&isp=telecom&hevcSupported=true',
+  );
+
+  await client.createVodUpload({
+    title: 'Test',
+    filename: 'a.mp4',
+    sizeBytes: 1024,
+    sha256: 'abc',
+    enableDrm: true,
+  });
+  assert.equal(calls[2]?.url, 'http://bff.test/api/v1/vod/uploads');
+  assert.equal(calls[2]?.init?.method, 'POST');
+  assert.equal(new Headers(calls[2]?.init?.headers).get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(String(calls[2]?.init?.body)), {
+    title: 'Test',
+    filename: 'a.mp4',
+    sizeBytes: 1024,
+    sha256: 'abc',
+    enableDrm: true,
+  });
+
+  await client.completeVodUpload('vod_1', 'raw/vod_1/a.mp4');
+  assert.equal(calls[3]?.url, 'http://bff.test/api/v1/vod/videos/vod_1/complete');
+  assert.deepEqual(JSON.parse(String(calls[3]?.init?.body)), { rawObjectKey: 'raw/vod_1/a.mp4' });
+
+  await client.createLiveRoom({ title: 'Live', maxMicSlots: 9 });
+  assert.equal(calls[4]?.url, 'http://bff.test/api/v1/live/rooms');
+  assert.deepEqual(JSON.parse(String(calls[4]?.init?.body)), { title: 'Live', maxMicSlots: 9 });
+
+  await client.enterLiveRoom('room_1', { region: 'east', isp: 'unicom', hevcSupported: false });
+  assert.equal(
+    calls[5]?.url,
+    'http://bff.test/api/v1/live/rooms/room_1/enter?region=east&isp=unicom&hevcSupported=false',
+  );
+
+  await client.joinLinkMic('room_1');
+  assert.equal(calls[6]?.url, 'http://bff.test/api/v1/live/rooms/room_1/link-mic/join');
+  assert.equal(calls[6]?.init?.method, 'POST');
+
+  await client.sendDanmaku('room_1', { content: 'hi', color: '#F8FAFC', mode: 1 });
+  assert.equal(calls[7]?.url, 'http://bff.test/api/v1/interact/rooms/room_1/danmaku');
+  assert.deepEqual(JSON.parse(String(calls[7]?.init?.body)), { content: 'hi', color: '#F8FAFC', mode: 1 });
+
+  await client.sendGift('room_1', {
+    receiverUid: 'anchor',
+    giftId: 'heart',
+    quantity: 1,
+    unitPriceCents: 100,
+    idempotencyKey: 'key_1',
+  });
+  assert.equal(calls[8]?.url, 'http://bff.test/api/v1/interact/rooms/room_1/gifts');
+
+  const events = [
+    {
+      session_id: 's1',
+      resource_id: 'r1',
+      user_uid: 'u1',
+      cdn_provider: 'aliyun',
+      region: 'east',
+      isp: 'telecom',
+      player_kernel: 'shaka',
+      codec: 'hevc',
+      ttff_ms: 412,
+      stall_count: 0,
+      stall_duration_ms: 0,
+      error_code: 0,
+      switched_cdn: false,
+      timestamp_ms: 1700000000000,
+    },
+  ];
+  await client.reportQoe(events);
+  assert.equal(calls[9]?.url, 'http://bff.test/qoe/v1/report');
+  assert.deepEqual(JSON.parse(String(calls[9]?.init?.body)), { events });
+});
+
+test('PortalApiClient surfaces structured HTTP errors', async () => {
+  const client = new PortalApiClient({
+    fetchImpl: async () =>
+      jsonResponse({ code: 5, reason: 'NOT_FOUND', message: 'room not found' }, 404),
+  });
+  await assert.rejects(
+    () => client.enterLiveRoom('missing'),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 404);
+      assert.equal(error.reason, 'NOT_FOUND');
+      assert.equal(error.code, 5);
+      assert.equal(error.message, 'room not found');
+      assert.equal(isNotFoundError(error), true);
+      return true;
+    },
+  );
+
+  const plainClient = new PortalApiClient({
+    fetchImpl: async () => new Response('upstream exploded', { status: 503 }),
+  });
+  await assert.rejects(
+    () => plainClient.listVodVideos(),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 503);
+      assert.equal(error.message, 'HTTP 503');
+      assert.equal(error.body, null);
+      return true;
+    },
+  );
+});
+
+test('PortalApiClient maps network failures and timeouts to ApiError', async () => {
+  const networkClient = new PortalApiClient({
+    fetchImpl: async () => {
+      throw new Error('socket hang up');
+    },
+  });
+  await assert.rejects(
+    () => networkClient.listVodVideos(),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 0);
+      assert.equal(error.reason, 'NETWORK_ERROR');
+      assert.equal(error.isNetworkError, true);
+      assert.match(error.message, /网络不可达/);
+      return true;
+    },
+  );
+
+  const timeoutClient = new PortalApiClient({
+    timeoutMs: 15,
+    fetchImpl: async (_input, init) =>
+      await new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          return;
+        }
+        const onAbort = (): void => {
+          const abortError = new Error('aborted');
+          abortError.name = 'AbortError';
+          reject(abortError);
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }),
+  });
+  await assert.rejects(
+    () => timeoutClient.listVodVideos(),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.status, 0);
+      assert.equal(error.reason, 'TIMEOUT');
+      assert.equal(error.isNetworkError, true);
+      assert.match(error.message, /请求超时/);
+      return true;
+    },
+  );
+});

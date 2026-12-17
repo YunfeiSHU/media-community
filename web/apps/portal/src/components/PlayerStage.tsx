@@ -1,0 +1,759 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import {
+  Captions,
+  Check,
+  ChevronLeft,
+  Layers,
+  Lock,
+  Maximize,
+  MessageSquare,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { CoverSpec } from '../lib/catalog.ts';
+import type { WatermarkConfig } from '../lib/types.ts';
+import { clamp, formatClock } from '../lib/format.ts';
+import { computePkProgress } from '@media/player-sdk';
+import type { GiftEffectEntry } from '@media/danmaku-engine';
+import { useDemoVideoStream } from '../hooks/useDemoVideoStream.ts';
+import { DanmakuLayer } from './DanmakuLayer.tsx';
+import type { DanmakuItem } from './DanmakuLayer.tsx';
+import { WatermarkLayer } from './WatermarkLayer.tsx';
+import { SpritePreview } from './SpritePreview.tsx';
+import { Spinner } from './ui.tsx';
+import { giftIconForKey } from './giftIcons.ts';
+import { formatCompactK } from '../utils/misc.ts';
+
+export interface QualityOption {
+  id: string;
+  label: string;
+  detail?: string;
+}
+
+export interface LineOption {
+  id: string;
+  provider: string;
+  label: string;
+  url?: string;
+  priority?: number;
+}
+
+export interface PkOverlayData {
+  homeName: string;
+  awayName: string;
+  homeScore: number;
+  awayScore: number;
+  countdownSeconds: number;
+}
+
+export interface PlayerStageProps {
+  mode: 'live' | 'vod';
+  title: string;
+  cover?: CoverSpec;
+  sceneSeed?: string;
+  splitScene?: boolean;
+  playing: boolean;
+  onTogglePlay: () => void;
+  currentTime: number;
+  duration: number;
+  onSeek: (seconds: number) => void;
+  volume: number;
+  muted: boolean;
+  onToggleMute: () => void;
+  onVolumeChange: (value: number) => void;
+  playbackRate: number;
+  onPlaybackRateChange: (rate: number) => void;
+  qualities: readonly QualityOption[];
+  activeQualityId: string;
+  qualityLoading: boolean;
+  onSelectQuality: (id: string) => void;
+  lines: readonly LineOption[];
+  activeLineId: string;
+  lineLoading: boolean;
+  onSelectLine: (id: string) => void;
+  danmakuEnabled: boolean;
+  onToggleDanmaku: () => void;
+  danmakuItems: readonly DanmakuItem[];
+  watermarkText: string;
+  watermarkConfig?: WatermarkConfig | null;
+  onWatermarkTamper?: (reason: string) => void;
+  drmLabel?: string;
+  pk?: PkOverlayData | null;
+  giftBanners?: readonly GiftEffectEntry[];
+  giftFullscreen?: GiftEffectEntry | null;
+  effectsEnabled?: boolean;
+  onToggleEffects?: () => void;
+  reducedMotion: boolean;
+  showSpritePreview?: boolean;
+  subtitleLabel?: string;
+  onCycleSubtitle?: () => void;
+  overlayTopLeft?: ReactNode;
+  onBack?: () => void;
+  eyebrow?: string;
+}
+
+type OpenMenu = 'quality' | 'line' | 'speed' | null;
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
+const FALLBACK_COVER: CoverSpec = {
+  scene: 'stage',
+  hue: 345,
+  accent: '#E11D48',
+  secondary: '#06B6D4',
+  seed: 'player-stage',
+};
+
+export function PlayerStage(props: PlayerStageProps) {
+  const {
+    mode,
+    title,
+    playing,
+    onTogglePlay,
+    currentTime,
+    duration,
+    onSeek,
+    volume,
+    muted,
+    onToggleMute,
+    onVolumeChange,
+    playbackRate,
+    onPlaybackRateChange,
+    qualities,
+    activeQualityId,
+    qualityLoading,
+    onSelectQuality,
+    lines,
+    activeLineId,
+    lineLoading,
+    onSelectLine,
+    danmakuEnabled,
+    onToggleDanmaku,
+    danmakuItems,
+    watermarkText,
+    watermarkConfig,
+    onWatermarkTamper,
+    drmLabel,
+    pk,
+    giftBanners = [],
+    giftFullscreen = null,
+    effectsEnabled = true,
+    onToggleEffects,
+    reducedMotion,
+    showSpritePreview = false,
+    subtitleLabel,
+    onCycleSubtitle,
+    overlayTopLeft,
+    onBack,
+  } = props;
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const progressRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const hideTimerRef = useRef<number | null>(null);
+
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+
+  const cover = props.cover ?? FALLBACK_COVER;
+  const seed = props.sceneSeed ?? title ?? 'player';
+  const splitScene = props.splitScene ?? mode === 'live';
+  const { videoRef, hostRef } = useDemoVideoStream({
+    mode,
+    cover,
+    seed,
+    split: splitScene,
+    playing,
+    reducedMotion,
+  });
+
+  const activeQuality = qualities.find((item) => item.id === activeQualityId) ?? qualities[0];
+  const activeLine = lines.find((item) => item.id === activeLineId) ?? lines[0];
+  const anyLoading = qualityLoading || lineLoading;
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHide = useCallback(() => {
+    clearHideTimer();
+    if (!playing || openMenu !== null || anyLoading) {
+      return;
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      setControlsVisible(false);
+    }, 3000);
+  }, [anyLoading, clearHideTimer, mode, openMenu, playing]);
+
+  const showControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleHide();
+  }, [scheduleHide]);
+
+  useEffect(() => {
+    showControls();
+    return () => clearHideTimer();
+  }, [showControls, clearHideTimer]);
+
+  useEffect(() => {
+    if (openMenu === null) {
+      return undefined;
+    }
+    const onPointerDown = (event: PointerEvent): void => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setOpenMenu(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu]);
+
+  useEffect(() => {
+    const onChange = (): void => {
+      setIsFullscreen(document.fullscreenElement === stageRef.current);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const element = stageRef.current;
+    if (!element) {
+      return;
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+      return;
+    }
+    const request = element.requestFullscreen;
+    if (typeof request === 'function') {
+      void request.call(element).catch(() => undefined);
+    }
+  }, []);
+
+  const ratioFromPointer = (event: ReactPointerEvent<HTMLDivElement>): number => {
+    const target = progressRef.current ?? event.currentTarget;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0) {
+      return 0;
+    }
+    return clamp((event.clientX - rect.left) / rect.width, 0, 1);
+  };
+
+  const handleSeekPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (mode !== 'vod') {
+      return;
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    draggingRef.current = true;
+    const ratio = ratioFromPointer(event);
+    setHoverRatio(ratio);
+    onSeek(ratio * duration);
+    showControls();
+  };
+
+  const handleSeekPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (mode !== 'vod') {
+      return;
+    }
+    const ratio = ratioFromPointer(event);
+    setHoverRatio(ratio);
+    if (draggingRef.current) {
+      onSeek(ratio * duration);
+    }
+  };
+
+  const handleSeekPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (mode !== 'vod') {
+      return;
+    }
+    draggingRef.current = false;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const handleProgressKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (mode !== 'vod') {
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      onSeek(clamp(currentTime - 5, 0, duration));
+      showControls();
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      onSeek(clamp(currentTime + 5, 0, duration));
+      showControls();
+    }
+  };
+
+  const progressRatio = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
+  const hoverFrame = hoverRatio === null ? 0 : Math.floor(hoverRatio * 60);
+
+  const pkProgress = useMemo(() => {
+    if (!pk) {
+      return null;
+    }
+    return computePkProgress(pk.homeScore, pk.awayScore);
+  }, [pk]);
+
+  const showControlsClass = controlsVisible ? 'is-visible' : 'is-hidden';
+
+  return (
+    <div
+      ref={stageRef}
+      className={`player-stage ${reducedMotion ? 'reduce-motion' : ''} ${isFullscreen ? 'is-fullscreen' : ''}`.trim()}
+      onPointerMove={showControls}
+      onKeyDown={showControls}
+      aria-label={`${title} 播放器`}
+    >
+      {/* z-10: video render layer (real <video> fed by local Canvas captureStream) */}
+      <div
+        ref={hostRef}
+        className="player-layer layer-video z-10"
+        onClick={onTogglePlay}
+        onDoubleClick={toggleFullscreen}
+      >
+        <video ref={videoRef} className="player-video" playsInline muted />
+      </div>
+
+      {/* z-20: anti-screen-recording dynamic watermark */}
+      <WatermarkLayer
+        displayText={watermarkText}
+        config={watermarkConfig}
+        paused={!playing}
+        onTamperDetected={(reason) => {
+          if (onWatermarkTamper) {
+            onWatermarkTamper(reason);
+          }
+        }}
+      />
+
+      {/* z-30: canvas danmaku layer */}
+      <DanmakuLayer items={danmakuItems} enabled={danmakuEnabled} reducedMotion={reducedMotion} />
+
+      {/* z-40: PK energy bar + gift effect queue */}
+      <div className="player-layer layer-effects z-40" aria-hidden={!pk && giftBanners.length === 0 && !giftFullscreen}>
+        {pk && pkProgress ? (
+          <div className="pk-overlay" role="group" aria-label="连麦 PK 实时能量条">
+            <div className="pk-head">
+              <span className="pk-side pk-side-home">
+                <span className="pk-name">{pk.homeName}</span>
+                <span className="pk-score tabular-nums">{formatCompactK(pk.homeScore)}</span>
+              </span>
+              <span className="pk-vs-badge">
+                <span>VS</span>
+                <span className="tabular-nums">{formatClock(pk.countdownSeconds)}</span>
+              </span>
+              <span className="pk-side pk-side-away">
+                <span className="pk-score tabular-nums">{formatCompactK(pk.awayScore)}</span>
+                <span className="pk-name">{pk.awayName}</span>
+              </span>
+            </div>
+            <div className="pk-track">
+              <div
+                className="pk-bar pk-bar-home"
+                style={{ width: `${pkProgress.homePercent}%`, background: pkProgress.homeColor }}
+              >
+                <span className="tabular-nums">{Math.round(pkProgress.homePercent)}%</span>
+              </div>
+              <div
+                className="pk-bar pk-bar-away"
+                style={{ width: `${pkProgress.awayPercent}%`, background: pkProgress.awayColor }}
+              >
+                <span className="tabular-nums">{Math.round(pkProgress.awayPercent)}%</span>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {giftBanners.length > 0 ? (
+          <div className="gift-banners" aria-live="polite">
+            {giftBanners.map((entry) => {
+              const Icon = giftIconForKey(entry.giftId);
+              return (
+                <div
+                  key={entry.id}
+                  className={`gift-banner ${entry.animated && effectsEnabled ? 'is-animated' : 'is-static'}`}
+                  style={{ borderColor: `${entry.accentColor}88` }}
+                >
+                  <span className="gift-banner-icon" style={{ background: `${entry.accentColor}26`, color: entry.accentColor }}>
+                    <Icon size={16} aria-hidden="true" />
+                  </span>
+                  <span className="gift-banner-text">
+                    <strong>{entry.senderName}</strong> 送出 {entry.giftName}
+                  </span>
+                  <span className="gift-banner-count tabular-nums">×{entry.comboCount}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {giftFullscreen ? (
+          <div
+            className={`gift-fullscreen ${giftFullscreen.animated && effectsEnabled ? 'is-animated' : 'is-static'}`}
+            aria-live="polite"
+          >
+            <div className="gift-fullscreen-rings" aria-hidden="true" />
+            <div
+              className="gift-fullscreen-icon"
+              style={{ background: `radial-gradient(circle at 30% 25%, ${giftFullscreen.accentColor}, #7f1d1d)`, color: '#fff' }}
+            >
+              {(() => {
+                const Icon = giftIconForKey(giftFullscreen.giftId);
+                return <Icon size={54} aria-hidden="true" />;
+              })()}
+            </div>
+            <div className="gift-fullscreen-title">
+              {giftFullscreen.senderName} 送出 {giftFullscreen.giftName}
+            </div>
+            <div className="gift-fullscreen-combo tabular-nums">×{giftFullscreen.comboCount}</div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* z-50: top badges + bottom custom control bar */}
+      <div className={`player-layer layer-controls z-50 ${showControlsClass}`.trim()} aria-hidden={!controlsVisible}>
+        <div className="player-top-row">
+          <div className="player-top-left">
+            {onBack ? (
+              <button type="button" className="player-back-btn" aria-label="返回" onClick={onBack}>
+                <ChevronLeft size={18} aria-hidden="true" />
+              </button>
+            ) : null}
+            {overlayTopLeft}
+          </div>
+          <div className="player-top-right">
+            {drmLabel ? (
+              <span className="player-badge player-badge-drm">
+                <Lock size={13} aria-hidden="true" />
+                <span>{drmLabel}</span>
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {!playing ? (
+          <button
+            type="button"
+            className="center-play-button"
+            aria-label="播放视频"
+            onClick={(event) => {
+              event.stopPropagation();
+              onTogglePlay();
+            }}
+          >
+            <Play size={28} aria-hidden="true" fill="currentColor" />
+          </button>
+        ) : null}
+
+        <div className="player-controls-panel">
+          <div
+            ref={progressRef}
+            className={`progress-track ${mode === 'live' ? 'is-live' : ''}`.trim()}
+            role={mode === 'vod' ? 'slider' : undefined}
+            tabIndex={mode === 'vod' ? 0 : -1}
+            aria-label={mode === 'vod' ? '播放进度' : '直播进度'}
+            aria-valuemin={mode === 'vod' ? 0 : undefined}
+            aria-valuemax={mode === 'vod' ? Math.round(duration) : undefined}
+            aria-valuenow={mode === 'vod' ? Math.round(currentTime) : undefined}
+            aria-valuetext={mode === 'vod' ? `${formatClock(currentTime)} / ${formatClock(duration)}` : undefined}
+            onPointerDown={handleSeekPointerDown}
+            onPointerMove={handleSeekPointerMove}
+            onPointerUp={handleSeekPointerUp}
+            onPointerCancel={handleSeekPointerUp}
+            onPointerLeave={() => {
+              if (!draggingRef.current) {
+                setHoverRatio(null);
+              }
+            }}
+            onKeyDown={handleProgressKeyDown}
+          >
+            <div className="progress-rail" />
+            <div className="progress-fill" style={{ width: `${progressRatio * 100}%` }} />
+            <div className="progress-thumb" style={{ left: `${progressRatio * 100}%` }} />
+            {mode === 'vod' && hoverRatio !== null && showSpritePreview ? (
+              <div
+                className="sprite-preview-pop"
+                style={{ left: `${clamp(hoverRatio * 100, 8, 92)}%` }}
+              >
+                <SpritePreview cover={cover} seed={seed} frameIndex={hoverFrame} />
+                <span className="sprite-preview-time tabular-nums">{formatClock(hoverRatio * duration)}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="controls-row">
+            <div className="controls-left">
+              <button
+                type="button"
+                className="control-btn control-btn-primary"
+                aria-label={playing ? '暂停' : '播放'}
+                onClick={onTogglePlay}
+              >
+                {playing ? <Pause size={20} aria-hidden="true" fill="currentColor" /> : <Play size={20} aria-hidden="true" fill="currentColor" />}
+              </button>
+              {mode === 'vod' ? (
+                <>
+                  <button
+                    type="button"
+                    className="control-btn control-skip-btn"
+                    aria-label="后退 10 秒"
+                    onClick={() => onSeek(clamp(currentTime - 10, 0, duration))}
+                  >
+                    <RotateCcw size={17} aria-hidden="true" />
+                    <span className="skip-num tabular-nums">10</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="control-btn control-skip-btn"
+                    aria-label="前进 10 秒"
+                    onClick={() => onSeek(clamp(currentTime + 10, 0, duration))}
+                  >
+                    <RotateCw size={17} aria-hidden="true" />
+                    <span className="skip-num tabular-nums">10</span>
+                  </button>
+                </>
+              ) : null}
+              <button type="button" className="control-btn" aria-label={muted ? '取消静音' : '静音'} onClick={onToggleMute}>
+                {muted || volume <= 0 ? <VolumeX size={19} aria-hidden="true" /> : <Volume2 size={19} aria-hidden="true" />}
+              </button>
+              <input
+                type="range"
+                className="volume-slider"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                aria-label="音量调节"
+                onChange={(event) => onVolumeChange(Number(event.target.value))}
+              />
+              <span className="time-display tabular-nums">
+                {mode === 'vod'
+                  ? `${formatClock(currentTime)} / ${formatClock(duration)}`
+                  : formatClock(currentTime)}
+              </span>
+            </div>
+
+            <div className="controls-right" ref={popoverRef}>
+              {mode === 'vod' && activeLine ? (
+                <button
+                  type="button"
+                  className="control-pill"
+                  aria-label="切换 CDN 线路"
+                  aria-expanded={openMenu === 'line'}
+                  onClick={() => setOpenMenu(openMenu === 'line' ? null : 'line')}
+                >
+                  {lineLoading ? <Spinner size={14} /> : <Layers size={14} aria-hidden="true" />}
+                  <span>{activeLine.label}</span>
+                </button>
+              ) : null}
+              {mode === 'live' && activeLine ? (
+                <button
+                  type="button"
+                  className="control-pill"
+                  aria-label="切换 CDN 线路"
+                  aria-expanded={openMenu === 'line'}
+                  onClick={() => setOpenMenu(openMenu === 'line' ? null : 'line')}
+                >
+                  {lineLoading ? <Spinner size={14} /> : <Layers size={14} aria-hidden="true" />}
+                  <span>{activeLine.label}</span>
+                </button>
+              ) : null}
+              {mode === 'vod' ? (
+                <button
+                  type="button"
+                  className="control-pill tabular-nums"
+                  aria-label="切换播放倍速"
+                  aria-expanded={openMenu === 'speed'}
+                  onClick={() => setOpenMenu(openMenu === 'speed' ? null : 'speed')}
+                >
+                  {playbackRate}x
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="control-pill"
+                aria-label="切换清晰度"
+                aria-expanded={openMenu === 'quality'}
+                onClick={() => setOpenMenu(openMenu === 'quality' ? null : 'quality')}
+              >
+                {qualityLoading ? <Spinner size={14} /> : null}
+                <span>{activeQuality?.label ?? '清晰度'}</span>
+              </button>
+              {onCycleSubtitle ? (
+                <button
+                  type="button"
+                  className="control-pill"
+                  aria-label="切换字幕"
+                  onClick={onCycleSubtitle}
+                >
+                  <Captions size={15} aria-hidden="true" />
+                  <span>{subtitleLabel ?? '中/英'}</span>
+                </button>
+              ) : null}
+              {mode === 'live' ? (
+                <button
+                  type="button"
+                  className={`control-pill ${danmakuEnabled ? 'is-active' : 'is-off'}`}
+                  aria-label="开启或关闭弹幕"
+                  aria-pressed={danmakuEnabled}
+                  onClick={onToggleDanmaku}
+                >
+                  <MessageSquare size={14} aria-hidden="true" />
+                  <span>弹幕 {danmakuEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+              ) : null}
+              {mode === 'live' && onToggleEffects ? (
+                <button
+                  type="button"
+                  className={`control-pill ${effectsEnabled ? 'is-active' : 'is-off'}`}
+                  aria-label="开启或关闭礼物特效"
+                  aria-pressed={effectsEnabled}
+                  onClick={onToggleEffects}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  <span>特效 {effectsEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="control-btn"
+                aria-label={isFullscreen ? '退出全屏' : '进入全屏'}
+                onClick={toggleFullscreen}
+              >
+                {isFullscreen ? <Minimize size={19} aria-hidden="true" /> : <Maximize size={19} aria-hidden="true" />}
+              </button>
+
+              {openMenu !== null ? (
+                <div className="player-popover z-60" role="menu" aria-label={
+                  openMenu === 'quality' ? '清晰度选择' : openMenu === 'line' ? 'CDN 线路选择' : '倍速选择'
+                }>
+                  {openMenu === 'quality' ? (
+                    <>
+                      <div className="popover-head">
+                        <span>清晰度</span>
+                        {qualityLoading ? <span className="popover-loading"><Spinner size={13} /> 切换中…</span> : null}
+                      </div>
+                      {qualities.map((option) => {
+                        const active = option.id === activeQualityId;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`popover-item ${active ? 'is-active' : ''}`.trim()}
+                            disabled={qualityLoading}
+                            onClick={() => {
+                              setOpenMenu(null);
+                              onSelectQuality(option.id);
+                            }}
+                          >
+                            <span className="popover-item-main">
+                              <span>{option.label}</span>
+                              {option.detail ? <span className="popover-item-detail">{option.detail}</span> : null}
+                            </span>
+                            {active ? <Check size={16} aria-hidden="true" /> : null}
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : null}
+
+                  {openMenu === 'line' ? (
+                    <>
+                      <div className="popover-head">
+                        <span>CDN 线路</span>
+                        {lineLoading ? <span className="popover-loading"><Spinner size={13} /> 切换中…</span> : null}
+                      </div>
+                      {lines.length === 0 ? (
+                        <div className="popover-empty">暂无可用线路</div>
+                      ) : (
+                        lines.map((line) => {
+                          const active = line.id === activeLineId;
+                          return (
+                            <button
+                              key={line.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              className={`popover-item ${active ? 'is-active' : ''}`.trim()}
+                              disabled={lineLoading}
+                              onClick={() => {
+                                setOpenMenu(null);
+                                onSelectLine(line.id);
+                              }}
+                            >
+                              <span className="popover-item-main">
+                                <span>{line.label}</span>
+                                <span className="popover-item-detail">{line.url ? line.url.replace(/^https?:\/\//, '').split('/')[0] : line.provider}</span>
+                              </span>
+                              {active ? <Check size={16} aria-hidden="true" /> : null}
+                            </button>
+                          );
+                        })
+                      )}
+                    </>
+                  ) : null}
+
+                  {openMenu === 'speed' ? (
+                    <>
+                      <div className="popover-head">
+                        <span>播放倍速</span>
+                      </div>
+                      {SPEED_OPTIONS.map((speed) => {
+                        const active = speed === playbackRate;
+                        return (
+                          <button
+                            key={speed}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`popover-item ${active ? 'is-active' : ''}`.trim()}
+                            onClick={() => {
+                              setOpenMenu(null);
+                              onPlaybackRateChange(speed);
+                            }}
+                          >
+                            <span>{speed}x</span>
+                            {active ? <Check size={16} aria-hidden="true" /> : null}
+                          </button>
+                        );
+                      })}
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
