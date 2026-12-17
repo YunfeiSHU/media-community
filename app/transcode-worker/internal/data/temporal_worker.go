@@ -38,6 +38,7 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		return nil, fmt.Errorf("temporal worker: dial %s: %w", addr, err)
 	}
 	act := NewVodTranscodeActivity()
+	distAct := NewDistributedTranscodeActivities()
 	registerWorker := func(q string) worker.Worker {
 		w := worker.New(sdkClient, q, worker.Options{})
 		w.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
@@ -49,8 +50,12 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		w.RegisterWorkflowWithOptions(biz.VodHeatUpgradeWorkflow, workflow.RegisterOptions{
 			Name: biz.VodHeatUpgradeWorkflowName,
 		})
+		w.RegisterWorkflowWithOptions(biz.VodDistributedTranscodeWorkflow, workflow.RegisterOptions{
+			Name: biz.VodDistributedTranscodeWorkflowName,
+		})
 		registerHeartbeatActivity(w, act, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
 		registerHeartbeatActivity(w, act, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
+		registerDistributedActivities(w, distAct)
 		return w
 	}
 	primary := registerWorker(taskQueue)
@@ -96,6 +101,64 @@ func registerHeartbeatActivity(
 		return run(ctx, input)
 	}, activity.RegisterOptions{
 		Name: activityName,
+	})
+}
+
+func startActivityHeartbeat(ctx context.Context, label string) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				activity.RecordHeartbeat(ctx, label+"-running")
+			}
+		}
+	}()
+	activity.RecordHeartbeat(ctx, label+"-started")
+	return func() {
+		close(done)
+	}
+}
+
+func registerDistributedActivities(w worker.Worker, act *DistributedTranscodeActivities) {
+	if w == nil {
+		return
+	}
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.SplitGOPInput) (biz.SplitGOPOutput, error) {
+		stop := startActivityHeartbeat(ctx, "split-gop")
+		defer stop()
+		if act == nil {
+			return biz.SplitGOPOutput{}, fmt.Errorf("split gop activity is nil")
+		}
+		return act.SplitGOP(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.SplitGOPActivityName,
+	})
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.EncodeChunkInput) (biz.EncodeChunkOutput, error) {
+		stop := startActivityHeartbeat(ctx, "encode-chunk")
+		defer stop()
+		if act == nil {
+			return biz.EncodeChunkOutput{}, fmt.Errorf("encode chunk activity is nil")
+		}
+		return act.EncodeChunk(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.EncodeChunkActivityName,
+	})
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.AssembleCMAFInput) error {
+		stop := startActivityHeartbeat(ctx, "assemble-cmaf")
+		defer stop()
+		if act == nil {
+			return fmt.Errorf("assemble cmaf activity is nil")
+		}
+		return act.AssembleCMAF(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.AssembleCMAFActivityName,
 	})
 }
 

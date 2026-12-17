@@ -22,6 +22,8 @@ const (
 	VodHeatUpgradeWorkflowName = "VodHeatUpgradeWorkflow"
 	// VodTranscodeHQTaskQueue is the low-priority task queue for stage-2 HQ transcoding.
 	VodTranscodeHQTaskQueue = "vod-transcode-hq"
+	// VodDistributedTranscodeWorkflowName is the GOP-sliced distributed transcode workflow type.
+	VodDistributedTranscodeWorkflowName = "VodDistributedTranscodeWorkflow"
 )
 
 // VodTranscodeInput is the workflow input passed from media-vod to transcode-worker.
@@ -97,10 +99,11 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 // Go SDK when TEMPORAL_ADDR is configured, falling back to LocalTemporalClient
 // for local development and tests.
 type TemporalWorkflowClient struct {
-	sdk             client.Client
-	taskQueue       string
-	tieredTranscode bool
-	fallback        *LocalTemporalClient
+	sdk                  client.Client
+	taskQueue            string
+	tieredTranscode      bool
+	distributedTranscode bool
+	fallback             *LocalTemporalClient
 }
 
 var _ biz.WorkflowClient = (*TemporalWorkflowClient)(nil)
@@ -115,8 +118,9 @@ func NewTemporalWorkflowClient() (*TemporalWorkflowClient, error) {
 		taskQueue = VodTranscodeTaskQueue
 	}
 	c := &TemporalWorkflowClient{
-		taskQueue:       taskQueue,
-		tieredTranscode: tieredTranscodeEnabled(),
+		taskQueue:            taskQueue,
+		tieredTranscode:      tieredTranscodeEnabled(),
+		distributedTranscode: distributedTranscodeEnabled(),
 	}
 	if addr == "" {
 		c.fallback = NewLocalTemporalClient()
@@ -136,14 +140,20 @@ func NewTemporalWorkflowClientWithClient(sdkClient client.Client, taskQueue stri
 		taskQueue = VodTranscodeTaskQueue
 	}
 	return &TemporalWorkflowClient{
-		sdk:             sdkClient,
-		taskQueue:       taskQueue,
-		tieredTranscode: tieredTranscodeEnabled(),
+		sdk:                  sdkClient,
+		taskQueue:            taskQueue,
+		tieredTranscode:      tieredTranscodeEnabled(),
+		distributedTranscode: distributedTranscodeEnabled(),
 	}
 }
 
 func tieredTranscodeEnabled() bool {
 	raw := strings.TrimSpace(os.Getenv("VOD_TIERED_TRANSCODE"))
+	return strings.EqualFold(raw, "true") || raw == "1"
+}
+
+func distributedTranscodeEnabled() bool {
+	raw := strings.TrimSpace(os.Getenv("VOD_DISTRIBUTED_TRANSCODE"))
 	return strings.EqualFold(raw, "true") || raw == "1"
 }
 
@@ -186,6 +196,9 @@ func (c *TemporalWorkflowClient) StartVodTranscodeDAG(ctx context.Context, video
 	if c.tieredTranscode {
 		workflowName = VodFastPublishWorkflowName
 		input.Tier = "fast"
+	}
+	if c.distributedTranscode {
+		workflowName = VodDistributedTranscodeWorkflowName
 	}
 	run, err := c.sdk.ExecuteWorkflow(ctx, opts, workflowName, input)
 	if err != nil {

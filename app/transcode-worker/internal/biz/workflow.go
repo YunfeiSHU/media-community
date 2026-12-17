@@ -27,47 +27,67 @@ const (
 
 // VodTranscodeInput is the Temporal workflow/activity payload.
 type VodTranscodeInput struct {
-	VideoID      string `json:"video_id"`
-	RawObjectKey string `json:"raw_object_key"`
-	EnableDRM    bool   `json:"enable_drm"`
-	Tier         string `json:"tier,omitempty"`
-	HeatScore    int64  `json:"heat_score,omitempty"`
-	EnableHEVC   bool   `json:"enable_hevc,omitempty"`
+	VideoID          string  `json:"video_id"`
+	RawObjectKey     string  `json:"raw_object_key"`
+	EnableDRM        bool    `json:"enable_drm"`
+	Tier             string  `json:"tier,omitempty"`
+	HeatScore        int64   `json:"heat_score,omitempty"`
+	EnableHEVC       bool    `json:"enable_hevc,omitempty"`
+	UseNVENC         bool    `json:"use_nvenc,omitempty"`
+	MaxConcurrency   int     `json:"max_concurrency,omitempty"`
+	ChunkTargetSec   float64 `json:"chunk_target_sec,omitempty"`
+	ForceDistributed bool    `json:"force_distributed,omitempty"`
 }
 
 // MarshalJSON emits both snake_case and Go field-name keys for compatibility.
 func (i VodTranscodeInput) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{
-		"VideoID":        i.VideoID,
-		"video_id":       i.VideoID,
-		"RawObjectKey":   i.RawObjectKey,
-		"raw_object_key": i.RawObjectKey,
-		"EnableDRM":      i.EnableDRM,
-		"enable_drm":     i.EnableDRM,
-		"Tier":           i.Tier,
-		"tier":           i.Tier,
-		"HeatScore":      i.HeatScore,
-		"heat_score":     i.HeatScore,
-		"EnableHEVC":     i.EnableHEVC,
-		"enable_hevc":    i.EnableHEVC,
+		"VideoID":           i.VideoID,
+		"video_id":          i.VideoID,
+		"RawObjectKey":      i.RawObjectKey,
+		"raw_object_key":    i.RawObjectKey,
+		"EnableDRM":         i.EnableDRM,
+		"enable_drm":        i.EnableDRM,
+		"Tier":              i.Tier,
+		"tier":              i.Tier,
+		"HeatScore":         i.HeatScore,
+		"heat_score":        i.HeatScore,
+		"EnableHEVC":        i.EnableHEVC,
+		"enable_hevc":       i.EnableHEVC,
+		"UseNVENC":          i.UseNVENC,
+		"use_nvenc":         i.UseNVENC,
+		"MaxConcurrency":    i.MaxConcurrency,
+		"max_concurrency":   i.MaxConcurrency,
+		"ChunkTargetSec":    i.ChunkTargetSec,
+		"chunk_target_sec":  i.ChunkTargetSec,
+		"ForceDistributed":  i.ForceDistributed,
+		"force_distributed": i.ForceDistributed,
 	})
 }
 
 // UnmarshalJSON accepts both snake_case and Go field-name keys.
 func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		VideoID       string `json:"VideoID"`
-		VideoIDLow    string `json:"video_id"`
-		RawObjectKey  string `json:"RawObjectKey"`
-		RawObjectLow  string `json:"raw_object_key"`
-		EnableDRM     bool   `json:"EnableDRM"`
-		EnableDRMLow  bool   `json:"enable_drm"`
-		Tier          string `json:"Tier"`
-		TierLow       string `json:"tier"`
-		HeatScore     int64  `json:"HeatScore"`
-		HeatScoreLow  int64  `json:"heat_score"`
-		EnableHEVC    bool   `json:"EnableHEVC"`
-		EnableHEVCLow bool   `json:"enable_hevc"`
+		VideoID             string  `json:"VideoID"`
+		VideoIDLow          string  `json:"video_id"`
+		RawObjectKey        string  `json:"RawObjectKey"`
+		RawObjectLow        string  `json:"raw_object_key"`
+		EnableDRM           bool    `json:"EnableDRM"`
+		EnableDRMLow        bool    `json:"enable_drm"`
+		Tier                string  `json:"Tier"`
+		TierLow             string  `json:"tier"`
+		HeatScore           int64   `json:"HeatScore"`
+		HeatScoreLow        int64   `json:"heat_score"`
+		EnableHEVC          bool    `json:"EnableHEVC"`
+		EnableHEVCLow       bool    `json:"enable_hevc"`
+		UseNVENC            bool    `json:"UseNVENC"`
+		UseNVENCLow         bool    `json:"use_nvenc"`
+		MaxConcurrency      int     `json:"MaxConcurrency"`
+		MaxConcurrencyLow   int     `json:"max_concurrency"`
+		ChunkTargetSec      float64 `json:"ChunkTargetSec"`
+		ChunkTargetSecLow   float64 `json:"chunk_target_sec"`
+		ForceDistributed    bool    `json:"ForceDistributed"`
+		ForceDistributedLow bool    `json:"force_distributed"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -90,6 +110,16 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 		i.HeatScore = raw.HeatScoreLow
 	}
 	i.EnableHEVC = raw.EnableHEVC || raw.EnableHEVCLow
+	i.UseNVENC = raw.UseNVENC || raw.UseNVENCLow
+	i.MaxConcurrency = raw.MaxConcurrency
+	if i.MaxConcurrency == 0 {
+		i.MaxConcurrency = raw.MaxConcurrencyLow
+	}
+	i.ChunkTargetSec = raw.ChunkTargetSec
+	if i.ChunkTargetSec == 0 {
+		i.ChunkTargetSec = raw.ChunkTargetSecLow
+	}
+	i.ForceDistributed = raw.ForceDistributed || raw.ForceDistributedLow
 	return nil
 }
 

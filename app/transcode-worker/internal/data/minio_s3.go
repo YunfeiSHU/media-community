@@ -45,6 +45,14 @@ type VODPipelineConfig struct {
 	RawRetentionDays           int
 	RawTranscodedRetentionDays int
 	HQEnableHEVC               bool
+	TmpChunksBucket            string
+	TmpChunksRetentionDays     int
+	UseNVENC                   bool
+	DistributedMinDurationSec  float64
+	DistributedMinSizeBytes    int64
+	GOPChunkTargetSec          float64
+	MapMaxConcurrency          int
+	FFprobeBin                 string
 }
 
 const (
@@ -54,6 +62,13 @@ const (
 	defaultRawRetentionDays                  = 7
 	defaultRawTranscodedRetentionDays        = 1
 	defaultHQEnableHEVC                      = true
+	defaultTmpChunksBucket                   = "tmp-chunks"
+	defaultTmpChunksRetentionDays            = 1
+	defaultDistributedMinDurationSec         = 900.0
+	defaultDistributedMinSizeBytes    int64  = 500 << 20
+	defaultGOPChunkTargetSec                 = 45.0
+	defaultMapMaxConcurrency                 = 8
+	defaultFFprobeBin                        = "ffprobe"
 )
 
 // LoadVODPipelineConfigFromEnv reads the real pipeline configuration with
@@ -137,6 +152,14 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		RawRetentionDays:           envPositiveIntOrDefault("RAW_RETENTION_DAYS", defaultRawRetentionDays),
 		RawTranscodedRetentionDays: envPositiveIntOrDefault("RAW_TRANSCODED_RETENTION_DAYS", defaultRawTranscodedRetentionDays),
 		HQEnableHEVC:               envBoolOrDefault("VOD_HQ_ENABLE_HEVC", defaultHQEnableHEVC),
+		TmpChunksBucket:            envOrDefault("TMP_CHUNKS_BUCKET", defaultTmpChunksBucket),
+		TmpChunksRetentionDays:     envPositiveIntOrDefault("TMP_CHUNKS_RETENTION_DAYS", defaultTmpChunksRetentionDays),
+		UseNVENC:                   envBoolAnyOrDefault([]string{"VOD_USE_NVENC", "USE_NVENC"}, false),
+		DistributedMinDurationSec:  envPositiveFloat64OrDefault("VOD_DISTRIBUTED_MIN_DURATION_SEC", defaultDistributedMinDurationSec),
+		DistributedMinSizeBytes:    envPositiveInt64OrDefault("VOD_DISTRIBUTED_MIN_SIZE_BYTES", defaultDistributedMinSizeBytes),
+		GOPChunkTargetSec:          envPositiveFloat64OrDefault("VOD_GOP_CHUNK_TARGET_SEC", defaultGOPChunkTargetSec),
+		MapMaxConcurrency:          envPositiveIntOrDefault("VOD_MAP_MAX_CONCURRENCY", defaultMapMaxConcurrency),
+		FFprobeBin:                 envOrDefault("VOD_FFPROBE_BIN", defaultFFprobeBin),
 	}
 }
 
@@ -202,6 +225,41 @@ func envBoolOrDefault(key string, def bool) bool {
 	}
 	parsed, err := strconv.ParseBool(raw)
 	if err != nil {
+		return def
+	}
+	return parsed
+}
+
+func envBoolAnyOrDefault(keys []string, def bool) bool {
+	for _, key := range keys {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if parsed, err := strconv.ParseBool(raw); err == nil {
+				return parsed
+			}
+		}
+	}
+	return def
+}
+
+func envPositiveFloat64OrDefault(key string, def float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || parsed <= 0 {
+		return def
+	}
+	return parsed
+}
+
+func envPositiveInt64OrDefault(key string, def int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed <= 0 {
 		return def
 	}
 	return parsed
@@ -432,6 +490,123 @@ func (c *S3MinioClient) EnsureRawBucketLifecycle(ctx context.Context) error {
 		transcodedDays = defaultRawTranscodedRetentionDays
 	}
 	return c.PutBucketLifecycle(ctx, bucket, retentionDays, transcodedDays)
+}
+
+// BuildTmpChunksLifecycleXML renders an S3 lifecycle configuration that expires
+// all temporary chunk objects after retentionDays.
+func BuildTmpChunksLifecycleXML(retentionDays int) ([]byte, error) {
+	if retentionDays <= 0 {
+		return nil, fmt.Errorf("minio lifecycle: tmp chunks retentionDays must be positive, got %d", retentionDays)
+	}
+	config := s3LifecycleConfiguration{
+		Xmlns: s3XMLNamespace,
+		Rules: []s3LifecycleRule{
+			{
+				ID:         fmt.Sprintf("expire-tmp-chunks-after-%dd", retentionDays),
+				Status:     "Enabled",
+				Filter:     s3LifecycleFilter{Prefix: ""},
+				Expiration: &s3LifecycleExpiration{Days: retentionDays},
+			},
+		},
+	}
+	body, err := xml.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("minio lifecycle: marshal tmp chunks XML: %w", err)
+	}
+	out := make([]byte, 0, len(xml.Header)+len(body))
+	out = append(out, xml.Header...)
+	out = append(out, body...)
+	out = append(out, '\n')
+	return out, nil
+}
+
+// EnsureTmpChunksLifecycle installs the temporary chunks bucket lifecycle rule
+// so intermediate GOP chunk objects are automatically reclaimed.
+func (c *S3MinioClient) EnsureTmpChunksLifecycle(ctx context.Context, bucket string, retentionDays int) error {
+	if c == nil {
+		return fmt.Errorf("minio lifecycle: client is nil")
+	}
+	bucket = strings.Trim(bucket, "/")
+	if bucket == "" {
+		bucket = strings.Trim(c.cfg.TmpChunksBucket, "/")
+	}
+	if bucket == "" {
+		bucket = defaultTmpChunksBucket
+	}
+	if retentionDays <= 0 {
+		retentionDays = c.cfg.TmpChunksRetentionDays
+	}
+	if retentionDays <= 0 {
+		retentionDays = defaultTmpChunksRetentionDays
+	}
+	body, err := BuildTmpChunksLifecycleXML(retentionDays)
+	if err != nil {
+		return err
+	}
+	resp, err := c.doSignedRequest(ctx, http.MethodPut, bucket, "", "lifecycle=", body, map[string]string{
+		"Content-Type": "application/xml",
+	})
+	if err != nil {
+		return fmt.Errorf("minio put tmp chunks bucket lifecycle %s: %w", bucket, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("minio put tmp chunks bucket lifecycle %s failed (%d): %s", bucket, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// HeadObjectSize returns the byte size of a MinIO object via a SigV4-presigned
+// HEAD request without downloading the object body.
+func (c *S3MinioClient) HeadObjectSize(ctx context.Context, bucket, key string) (int64, error) {
+	if c == nil {
+		return 0, fmt.Errorf("minio: client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bucket = strings.Trim(bucket, "/")
+	key = strings.TrimLeft(strings.TrimSpace(key), "/")
+	if bucket == "" || key == "" {
+		return 0, fmt.Errorf("minio head: bucket and key are required")
+	}
+	headURL, err := PresignS3URL(http.MethodHead, c.cfg.Endpoint, c.cfg.AccessKey, c.cfg.SecretKey, c.cfg.Region, bucket, key, 15*time.Minute, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, headURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("minio head %s/%s: %w", bucket, key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, fmt.Errorf("minio head %s/%s not found: %w", bucket, key, ErrMinioObjectNotFound)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("minio head %s/%s failed (%d)", bucket, key, resp.StatusCode)
+	}
+	if raw := strings.TrimSpace(resp.Header.Get("Content-Length")); raw != "" {
+		size, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || size < 0 {
+			return 0, fmt.Errorf("minio head %s/%s: invalid Content-Length %q", bucket, key, raw)
+		}
+		return size, nil
+	}
+	if resp.ContentLength >= 0 {
+		return resp.ContentLength, nil
+	}
+	return 0, fmt.Errorf("minio head %s/%s: missing Content-Length", bucket, key)
 }
 
 func (c *S3MinioClient) doSignedRequest(ctx context.Context, method, bucket, key, canonicalQuery string, body []byte, headers map[string]string) (*http.Response, error) {

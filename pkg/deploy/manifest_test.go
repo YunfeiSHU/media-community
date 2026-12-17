@@ -812,3 +812,363 @@ func TestMonitoringAlertsAndDashboard(t *testing.T) {
 		}
 	}
 }
+
+func TestTieredTranscodeWorkerPoolsAndKEDA(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/gpu-workers-keda.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+
+	type wantPool struct {
+		name         string
+		pool         string
+		taskQueue    string
+		useNVENC     string
+		scratchSize  string
+		gpu          bool
+		minReplicas  int
+		maxReplicas  int
+		serviceName  string
+		scaledObject string
+	}
+	cases := []wantPool{
+		{
+			name:         "worker-fast-cpu",
+			pool:         "cpu-general",
+			taskQueue:    "vod-transcode",
+			useNVENC:     "false",
+			scratchSize:  "30Gi",
+			gpu:          false,
+			minReplicas:  1,
+			maxReplicas:  16,
+			serviceName:  "worker-fast-cpu-metrics",
+			scaledObject: "worker-fast-cpu-scaledobject",
+		},
+		{
+			name:         "worker-hq-gpu",
+			pool:         "gpu-nvenc",
+			taskQueue:    "vod-transcode-hq",
+			useNVENC:     "true",
+			scratchSize:  "50Gi",
+			gpu:          true,
+			minReplicas:  1,
+			maxReplicas:  20,
+			serviceName:  "worker-hq-gpu-metrics",
+			scaledObject: "worker-hq-gpu-scaledobject",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep, ok := findNamedDoc(docs, "Deployment", tc.name)
+			if !ok {
+				t.Fatalf("gpu-workers-keda.yaml missing Deployment %s", tc.name)
+			}
+			graceAny, ok := lookup(dep.Doc, "spec", "template", "spec", "terminationGracePeriodSeconds")
+			if !ok {
+				t.Fatalf("Deployment %s missing terminationGracePeriodSeconds", tc.name)
+			}
+			if grace, ok := toInt(graceAny); !ok || grace != 300 {
+				t.Fatalf("Deployment %s terminationGracePeriodSeconds = %v, want 300", tc.name, graceAny)
+			}
+			selectorAny, ok := lookup(dep.Doc, "spec", "template", "spec", "nodeSelector")
+			if !ok {
+				t.Fatalf("Deployment %s missing nodeSelector", tc.name)
+			}
+			selector, _ := selectorAny.(map[string]any)
+			if selector["media.example.com/node-pool"] != tc.pool {
+				t.Fatalf("Deployment %s nodeSelector pool = %v, want %s", tc.name, selector["media.example.com/node-pool"], tc.pool)
+			}
+			if !hasNodeAffinityPool(dep.Doc, tc.pool) {
+				t.Fatalf("Deployment %s missing nodeAffinity for pool %s", tc.name, tc.pool)
+			}
+			if tc.gpu {
+				if !depHasGPURequest(dep.Doc, "nvidia.com/gpu", 1) {
+					t.Fatalf("Deployment %s must request nvidia.com/gpu: 1", tc.name)
+				}
+				for _, model := range []string{"nvidia-l4", "nvidia-t4"} {
+					if !strings.Contains(fmt.Sprint(dep.Doc), model) {
+						t.Fatalf("Deployment %s missing GPU model affinity %q", tc.name, model)
+					}
+				}
+				if !deploymentHasGPUToleration(dep.Doc) {
+					t.Fatalf("Deployment %s missing nvidia.com/gpu toleration", tc.name)
+				}
+			} else if depHasGPURequest(dep.Doc, "nvidia.com/gpu", 1) {
+				t.Fatalf("CPU Deployment %s must not request GPUs", tc.name)
+			}
+
+			env, container, ok := deploymentContainerEnv(dep.Doc)
+			if !ok {
+				t.Fatalf("Deployment %s missing container/env", tc.name)
+			}
+			wantEnv := map[string]string{
+				"VOD_USE_NVENC":               tc.useNVENC,
+				"TEMPORAL_TASK_QUEUE":         tc.taskQueue,
+				"VOD_WORK_DIR":                "/scratch",
+				"VOD_MIN_FREE_BYTES":          "4294967296",
+				"VOD_MAX_SCRATCH_USAGE_RATIO": "0.85",
+				"VOD_SCRATCH_TTL":             "2h",
+			}
+			for name, want := range wantEnv {
+				item, ok := env[name]
+				if !ok {
+					t.Fatalf("Deployment %s missing env %s", tc.name, name)
+				}
+				if got, ok := item["value"].(string); !ok || got != want {
+					t.Fatalf("Deployment %s env %s = %v, want %q", tc.name, name, item["value"], want)
+				}
+			}
+			for _, secretEnv := range []string{
+				"MINIO_ACCESS_KEY", "MINIO_SECRET_KEY",
+				"OSS_ACCESS_KEY_ID", "OSS_SECRET_ACCESS_KEY",
+				"DRM_KMS_API_KEY", "MODERATION_API_KEY",
+			} {
+				item, ok := env[secretEnv]
+				if !ok {
+					t.Fatalf("Deployment %s missing sensitive env %s", tc.name, secretEnv)
+				}
+				if !envUsesSecretKeyRef(item) {
+					t.Fatalf("Deployment %s env %s must use valueFrom.secretKeyRef", tc.name, secretEnv)
+				}
+			}
+			for name, item := range env {
+				if !sensitiveEnvName.MatchString(name) {
+					continue
+				}
+				if !envUsesSecretKeyRef(item) {
+					t.Fatalf("Deployment %s sensitive env %s must use valueFrom.secretKeyRef", tc.name, name)
+				}
+				if rawVal, hasValue := item["value"]; hasValue {
+					if s, ok := rawVal.(string); !ok || strings.TrimSpace(s) != "" {
+						t.Fatalf("Deployment %s sensitive env %s must not use plaintext value", tc.name, name)
+					}
+				}
+			}
+
+			if got, ok := deploymentScratchVolumeSize(container, dep.Doc, "/scratch"); !ok || got != tc.scratchSize {
+				t.Fatalf("Deployment %s /scratch emptyDir sizeLimit = %v (ok=%v), want %s", tc.name, got, ok, tc.scratchSize)
+			}
+
+			svc, ok := findNamedDoc(docs, "Service", tc.serviceName)
+			if !ok {
+				t.Fatalf("gpu-workers-keda.yaml missing Service %s", tc.serviceName)
+			}
+			if selectorAny, _ := lookup(svc.Doc, "spec", "selector"); selectorAny == nil {
+				t.Fatalf("Service %s missing selector", tc.serviceName)
+			}
+
+			so, ok := findNamedDoc(docs, "ScaledObject", tc.scaledObject)
+			if !ok {
+				t.Fatalf("gpu-workers-keda.yaml missing ScaledObject %s", tc.scaledObject)
+			}
+			apiVersion, _ := lookup(so.Doc, "apiVersion")
+			if !strings.HasPrefix(fmt.Sprint(apiVersion), "keda.sh/") {
+				t.Fatalf("ScaledObject %s has unexpected apiVersion %v", tc.scaledObject, apiVersion)
+			}
+			if target, _ := lookup(so.Doc, "spec", "scaleTargetRef", "name"); target != tc.name {
+				t.Fatalf("ScaledObject %s targets %v, want %s", tc.scaledObject, target, tc.name)
+			}
+			if got, _ := toInt(mustLookup(t, so.Doc, "spec", "minReplicaCount")); got != tc.minReplicas {
+				t.Fatalf("ScaledObject %s minReplicaCount = %v, want %d", tc.scaledObject, got, tc.minReplicas)
+			}
+			if got, _ := toInt(mustLookup(t, so.Doc, "spec", "maxReplicaCount")); got != tc.maxReplicas {
+				t.Fatalf("ScaledObject %s maxReplicaCount = %v, want %d", tc.scaledObject, got, tc.maxReplicas)
+			}
+			if !scaledObjectHasTemporalTrigger(so.Doc, tc.taskQueue) {
+				t.Fatalf("ScaledObject %s missing temporal trigger for taskQueue %s", tc.scaledObject, tc.taskQueue)
+			}
+		})
+	}
+
+	// Existing GPU worker resources must remain intact alongside the new pools.
+	for _, name := range []string{"transcode-worker", "livekit-egress"} {
+		if _, ok := findNamedDoc(docs, "Deployment", name); !ok {
+			t.Fatalf("existing Deployment %s must be preserved", name)
+		}
+	}
+	for _, name := range []string{"transcode-worker-metrics", "livekit-egress-metrics"} {
+		if _, ok := findNamedDoc(docs, "Service", name); !ok {
+			t.Fatalf("existing Service %s must be preserved", name)
+		}
+	}
+	for _, name := range []string{"transcode-worker-scaledobject", "livekit-egress-scaledobject"} {
+		if _, ok := findNamedDoc(docs, "ScaledObject", name); !ok {
+			t.Fatalf("existing ScaledObject %s must be preserved", name)
+		}
+	}
+}
+
+func mustLookup(t *testing.T, v any, keys ...string) any {
+	t.Helper()
+	got, ok := lookup(v, keys...)
+	if !ok {
+		t.Fatalf("missing key path %v", keys)
+	}
+	return got
+}
+
+func deploymentContainerEnv(doc map[string]any) (map[string]map[string]any, map[string]any, bool) {
+	containersAny, ok := lookup(doc, "spec", "template", "spec", "containers")
+	if !ok {
+		return nil, nil, false
+	}
+	containers, ok := containersAny.([]any)
+	if !ok || len(containers) == 0 {
+		return nil, nil, false
+	}
+	container, ok := containers[0].(map[string]any)
+	if !ok {
+		return nil, nil, false
+	}
+	envAny, ok := lookup(container, "env")
+	if !ok {
+		return nil, nil, false
+	}
+	envList, ok := envAny.([]any)
+	if !ok {
+		return nil, nil, false
+	}
+	env := make(map[string]map[string]any, len(envList))
+	for _, itemAny := range envList {
+		item, ok := itemAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := item["name"].(string)
+		if name != "" {
+			env[name] = item
+		}
+	}
+	return env, container, true
+}
+
+func envUsesSecretKeyRef(item map[string]any) bool {
+	refAny, ok := item["valueFrom"]
+	if !ok {
+		return false
+	}
+	ref, ok := refAny.(map[string]any)
+	if !ok {
+		return false
+	}
+	secretRefAny, ok := ref["secretKeyRef"]
+	if !ok {
+		return false
+	}
+	secretRef, ok := secretRefAny.(map[string]any)
+	if !ok {
+		return false
+	}
+	name, _ := secretRef["name"].(string)
+	key, _ := secretRef["key"].(string)
+	return strings.TrimSpace(name) != "" && strings.TrimSpace(key) != ""
+}
+
+func deploymentScratchVolumeSize(container, doc map[string]any, mountPath string) (string, bool) {
+	mountsAny, ok := lookup(container, "volumeMounts")
+	if !ok {
+		return "", false
+	}
+	mounts, ok := mountsAny.([]any)
+	if !ok {
+		return "", false
+	}
+	volumeName := ""
+	for _, mountAny := range mounts {
+		mount, ok := mountAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		if path, _ := mount["mountPath"].(string); path == mountPath {
+			volumeName, _ = mount["name"].(string)
+			break
+		}
+	}
+	if volumeName == "" {
+		return "", false
+	}
+	volumesAny, ok := lookup(doc, "spec", "template", "spec", "volumes")
+	if !ok {
+		return "", false
+	}
+	volumes, ok := volumesAny.([]any)
+	if !ok {
+		return "", false
+	}
+	for _, volumeAny := range volumes {
+		volume, ok := volumeAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := volume["name"].(string); name != volumeName {
+			continue
+		}
+		emptyDirAny, ok := volume["emptyDir"]
+		if !ok {
+			return "", false
+		}
+		emptyDir, ok := emptyDirAny.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		size, ok := emptyDir["sizeLimit"]
+		if !ok {
+			return "", false
+		}
+		return fmt.Sprint(size), true
+	}
+	return "", false
+}
+
+func deploymentHasGPUToleration(doc map[string]any) bool {
+	tolerationsAny, ok := lookup(doc, "spec", "template", "spec", "tolerations")
+	if !ok {
+		return false
+	}
+	tolerations, ok := tolerationsAny.([]any)
+	if !ok {
+		return false
+	}
+	for _, tolerationAny := range tolerations {
+		toleration, ok := tolerationAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		key, _ := toleration["key"].(string)
+		effect, _ := toleration["effect"].(string)
+		if key == "nvidia.com/gpu" && effect == "NoSchedule" {
+			return true
+		}
+	}
+	return false
+}
+
+func scaledObjectHasTemporalTrigger(doc map[string]any, taskQueue string) bool {
+	triggersAny, ok := lookup(doc, "spec", "triggers")
+	if !ok {
+		return false
+	}
+	triggers, ok := triggersAny.([]any)
+	if !ok {
+		return false
+	}
+	for _, triggerAny := range triggers {
+		trigger, ok := triggerAny.(map[string]any)
+		if !ok {
+			continue
+		}
+		if typ, _ := trigger["type"].(string); typ != "temporal" {
+			continue
+		}
+		if metadataAny, ok := trigger["metadata"]; ok {
+			metadata, ok := metadataAny.(map[string]any)
+			if !ok {
+				continue
+			}
+			if queue, _ := metadata["taskQueue"].(string); queue == taskQueue {
+				return true
+			}
+		}
+	}
+	return false
+}

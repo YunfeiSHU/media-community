@@ -99,3 +99,48 @@ keda:
       topic: livekit.egress.tasks
       consumerGroup: livekit-egress
       lagThreshold: "20"
+  workerFastCpu:
+    minReplicas: 1
+    maxReplicas: 16
+    pollingInterval: 15
+    cooldownPeriod: 300
+    temporal:
+      endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+      namespace: vod-pipeline
+      taskQueue: vod-transcode
+      targetBacklog: "20"
+  workerHqGpu:
+    minReplicas: 1
+    maxReplicas: 20
+    pollingInterval: 15
+    cooldownPeriod: 300
+    temporal:
+      endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+      namespace: vod-pipeline
+      taskQueue: vod-transcode-hq
+      targetBacklog: "20"
+
+transcodeWorkers:
+  fastCpu:
+    nodePool: cpu-general
+    taskQueue: vod-transcode
+    useNVENC: "false"
+    workDir: /scratch
+    scratchSizeLimit: 30Gi
+    minFreeBytes: "4294967296"
+    maxScratchUsageRatio: "0.85"
+    scratchTTL: 2h
+    terminationGracePeriodSeconds: 300
+  hqGpu:
+    nodePool: gpu-nvenc
+    gpuModels:
+      - nvidia-l4
+      - nvidia-t4
+    taskQueue: vod-transcode-hq
+    useNVENC: "true"
+    workDir: /scratch
+    scratchSizeLimit: 50Gi
+    minFreeBytes: "4294967296"
+    maxScratchUsageRatio: "0.85"
+    scratchTTL: 2h
+    terminationGracePeriodSeconds: 300

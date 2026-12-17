@@ -22,14 +22,23 @@ func main() {
 	}
 	log.Printf("vod pipeline config: mode_docker=%v ffmpeg=%s work_dir=%q", cfg.UseDocker, cfg.FFmpegBin, cfg.WorkDir)
 	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" {
-		ensureCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := data.NewS3MinioClient(cfg).EnsureRawBucketLifecycle(ensureCtx); err != nil {
+		minioClient := data.NewS3MinioClient(cfg)
+		rawCtx, rawCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := minioClient.EnsureRawBucketLifecycle(rawCtx); err != nil {
 			log.Printf("minio raw lifecycle warning: %v", err)
 		} else {
 			log.Printf("minio raw lifecycle ensured: bucket=%s retention_days=%d transcoded_days=%d",
 				cfg.RawBucket, cfg.RawRetentionDays, cfg.RawTranscodedRetentionDays)
 		}
-		cancel()
+		rawCancel()
+		tmpCtx, tmpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := minioClient.EnsureTmpChunksLifecycle(tmpCtx, cfg.TmpChunksBucket, cfg.TmpChunksRetentionDays); err != nil {
+			log.Printf("minio tmp-chunks lifecycle warning: %v", err)
+		} else {
+			log.Printf("minio tmp-chunks lifecycle ensured: bucket=%s retention_days=%d",
+				cfg.TmpChunksBucket, cfg.TmpChunksRetentionDays)
+		}
+		tmpCancel()
 	}
 
 	runner := data.NewExecMediaRunner()

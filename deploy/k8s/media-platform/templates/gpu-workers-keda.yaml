@@ -337,6 +337,422 @@ spec:
               value: 100
               periodSeconds: 30
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-fast-cpu
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-fast-cpu
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: cpu-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-fast-cpu
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-fast-cpu
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: cpu-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 300
+      nodeSelector:
+        media.example.com/node-pool: cpu-general
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - cpu-general
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: worker-fast-cpu
+                topologyKey: kubernetes.io/hostname
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker-fast-cpu
+          image: "{{ .Values.global.imageRegistry }}/transcode-worker:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: VOD_USE_NVENC
+              value: "false"
+            - name: USE_NVENC
+              value: "false"
+            - name: TEMPORAL_ADDR
+              value: temporal-frontend.media-platform.svc.cluster.local:7233
+            - name: TEMPORAL_ADDRESS
+              value: temporal-frontend.media-platform.svc.cluster.local:7233
+            - name: TEMPORAL_NAMESPACE
+              value: vod-pipeline
+            - name: TEMPORAL_TASK_QUEUE
+              value: vod-transcode
+            - name: VOD_WORK_DIR
+              value: /scratch
+            - name: VOD_MIN_FREE_BYTES
+              value: "4294967296"
+            - name: VOD_MAX_SCRATCH_USAGE_RATIO
+              value: "0.85"
+            - name: VOD_SCRATCH_TTL
+              value: "2h"
+            - name: MINIO_ENDPOINT
+              value: http://minio.media-platform.svc.cluster.local:9000
+            - name: VOD_GRPC_ADDR
+              value: media-vod.media-platform.svc.cluster.local:9001
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: OSS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: OSS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: DRM_KMS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: drm-kms-api-key
+            - name: MODERATION_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: moderation-api-key
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: transcode-scratch
+              mountPath: /scratch
+      volumes:
+        - name: transcode-scratch
+          emptyDir:
+            sizeLimit: 30Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-fast-cpu-metrics
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-fast-cpu
+    app.kubernetes.io/part-of: media-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker-fast-cpu
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-fast-cpu-scaledobject
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-fast-cpu
+    app.kubernetes.io/part-of: media-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker-fast-cpu
+  minReplicaCount: 1
+  maxReplicaCount: 16
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+        namespace: vod-pipeline
+        taskQueue: vod-transcode
+        targetBacklog: "20"
+  advanced:
+    restoreToOriginalReplicaCount: false
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 30
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-hq-gpu
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-hq-gpu
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: gpu-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-hq-gpu
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-hq-gpu
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: gpu-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 300
+      nodeSelector:
+        media.example.com/node-pool: gpu-nvenc
+        nvidia.com/gpu.present: "true"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - gpu-nvenc
+                  - key: media.example.com/gpu-model
+                    operator: In
+                    values:
+                      - nvidia-l4
+                      - nvidia-t4
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: worker-hq-gpu
+                topologyKey: kubernetes.io/hostname
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker-hq-gpu
+          image: "{{ .Values.global.imageRegistry }}/transcode-worker:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: VOD_USE_NVENC
+              value: "true"
+            - name: USE_NVENC
+              value: "true"
+            - name: TEMPORAL_ADDR
+              value: temporal-frontend.media-platform.svc.cluster.local:7233
+            - name: TEMPORAL_ADDRESS
+              value: temporal-frontend.media-platform.svc.cluster.local:7233
+            - name: TEMPORAL_NAMESPACE
+              value: vod-pipeline
+            - name: TEMPORAL_TASK_QUEUE
+              value: vod-transcode-hq
+            - name: VOD_WORK_DIR
+              value: /scratch
+            - name: VOD_MIN_FREE_BYTES
+              value: "4294967296"
+            - name: VOD_MAX_SCRATCH_USAGE_RATIO
+              value: "0.85"
+            - name: VOD_SCRATCH_TTL
+              value: "2h"
+            - name: MINIO_ENDPOINT
+              value: http://minio.media-platform.svc.cluster.local:9000
+            - name: VOD_GRPC_ADDR
+              value: media-vod.media-platform.svc.cluster.local:9001
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: OSS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: OSS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: DRM_KMS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: drm-kms-api-key
+            - name: MODERATION_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: moderation-api-key
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: 8Gi
+              nvidia.com/gpu: 1
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: transcode-scratch
+              mountPath: /scratch
+      volumes:
+        - name: transcode-scratch
+          emptyDir:
+            sizeLimit: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker-hq-gpu-metrics
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-hq-gpu
+    app.kubernetes.io/part-of: media-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker-hq-gpu
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-hq-gpu-scaledobject
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: worker-hq-gpu
+    app.kubernetes.io/part-of: media-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker-hq-gpu
+  minReplicaCount: 1
+  maxReplicaCount: 20
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+        namespace: vod-pipeline
+        taskQueue: vod-transcode-hq
+        targetBacklog: "20"
+  advanced:
+    restoreToOriginalReplicaCount: false
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 30
+---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
