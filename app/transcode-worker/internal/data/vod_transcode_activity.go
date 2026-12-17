@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +31,8 @@ type VodTranscodeActivity struct {
 	cfg   VODPipelineConfig
 	s3    *S3MinioClient
 	guard *ScratchAdmissionGuard
+	// runner is an optional injected runner used by unit tests.
+	runner *ffmpegRunner
 }
 
 // NewVodTranscodeActivity constructs an activity from environment configuration.
@@ -79,6 +83,216 @@ func (a *VodTranscodeActivity) Execute(ctx context.Context, input biz.VodTransco
 	return a.reportSuccess(ctx, input, result)
 }
 
+// ExecuteHeatUpgrade is the Temporal activity entrypoint for
+// VodHeatUpgradeWorkflow. It only adds HQ renditions and atomically rewrites
+// master.m3u8 without interrupting the already-READY base ladder.
+func (a *VodTranscodeActivity) ExecuteHeatUpgrade(ctx context.Context, input biz.VodTranscodeInput) error {
+	if a == nil {
+		return fmt.Errorf("vod heat upgrade activity is nil")
+	}
+	if strings.TrimSpace(input.VideoID) == "" || strings.TrimSpace(input.RawObjectKey) == "" {
+		return fmt.Errorf("vod heat upgrade: video_id and raw_object_key are required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result, err := a.runHeatUpgradePipeline(ctx, input)
+	if err != nil {
+		if IsScratchDiskPressureError(err) {
+			log.Printf("vod heat upgrade: deferring video %s due to scratch disk pressure: %v", input.VideoID, err)
+			return err
+		}
+		// Stage-2 errors must never mark an already-live READY video as FAILED.
+		log.Printf("vod heat upgrade: video %s failed without marking READY video failed: %v", input.VideoID, err)
+		return err
+	}
+	if err := a.reportHeatUpgradeSuccess(ctx, input, result); err != nil {
+		return err
+	}
+	a.tagRawTranscoded(ctx, input.RawObjectKey)
+	return nil
+}
+
+func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input biz.VodTranscodeInput) (*vodPipelineResult, error) {
+	cfg := a.cfg
+	if a.s3 == nil {
+		a.s3 = NewS3MinioClient(cfg)
+	}
+	if err := a.checkScratchAdmission(ctx); err != nil {
+		return nil, err
+	}
+	baseWorkDir := strings.TrimSpace(cfg.WorkDir)
+	if baseWorkDir != "" {
+		if err := os.MkdirAll(baseWorkDir, 0o755); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: create scratch root %s: %w", baseWorkDir, err)
+		}
+	}
+	workDir, err := os.MkdirTemp(baseWorkDir, "vod-worker-"+sanitizeID(input.VideoID)+"-hq-")
+	if err != nil {
+		return nil, fmt.Errorf("vod heat upgrade: create workdir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	ext := filepath.Ext(strings.TrimSpace(input.RawObjectKey))
+	if ext == "" {
+		ext = ".mp4"
+	}
+	rawKey := strings.TrimLeft(strings.TrimSpace(input.RawObjectKey), "/")
+	inputHost := filepath.Join(workDir, "input"+ext)
+	if err := a.s3.DownloadToFile(ctx, cfg.RawBucket, rawKey, inputHost); err != nil {
+		return nil, fmt.Errorf("vod heat upgrade: download raw object: %w", err)
+	}
+
+	runner := a.newRunner()
+	var (
+		ffmpegInput  string
+		outHostDir   string
+		containerDir string
+	)
+	if cfg.UseDocker {
+		containerDir = "/tmp/vod_hq_" + sanitizeID(input.VideoID) + "_" + randomHex(4)
+		if err := prepareDockerWorkdir(ctx, cfg.DockerContainer, workDir, containerDir, inputHost, "input"+ext); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: prepare docker workdir: %w", err)
+		}
+		defer cleanupDockerWorkdir(cfg.DockerContainer, containerDir)
+		ffmpegInput = path.Join(containerDir, "input"+ext)
+		outHostDir = filepath.Join(workDir, "out")
+	} else {
+		outHostDir = filepath.Join(workDir, "out")
+		if err := os.MkdirAll(outHostDir, 0o755); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: mkdir output dir: %w", err)
+		}
+		ffmpegInput = inputHost
+	}
+
+	probeOut, _ := runner.Run(ctx, "-hide_banner", "-i", ffmpegInput)
+	meta := parseProbeMetadata(string(probeOut))
+	if meta.Width <= 0 || meta.Height <= 0 {
+		return nil, fmt.Errorf("vod heat upgrade: ffmpeg probe found no video stream: %s", truncateForLog(string(probeOut), 1024))
+	}
+	durationMs := meta.DurationMs
+	if durationMs <= 0 {
+		durationMs = 60000
+	}
+
+	enableHEVC := cfg.HQEnableHEVC || input.EnableHEVC
+	rungs := buildABRLadderForTier(meta, "hq", enableHEVC)
+	preset := effectiveFFmpegPreset(cfg)
+	successRungs := make([]abrRung, 0, len(rungs))
+	if len(rungs) > 0 {
+		cmafDir := outHostDir
+		if cfg.UseDocker {
+			cmafDir = containerDir
+		}
+		for i := range rungs {
+			rung := rungs[i]
+			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rung, preset); err != nil {
+				if isHEVCCodec(rung.Codec) || strings.HasSuffix(strings.ToLower(rung.Quality), "_hevc") {
+					log.Printf("vod heat upgrade: HEVC rung %s failed, skipping without blocking H.264: %v", rung.Quality, err)
+					if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rung.Quality); cleanErr != nil {
+						log.Printf("vod heat upgrade: cleanup failed HEVC rung %s warning: %v", rung.Quality, cleanErr)
+					}
+					continue
+				}
+				return nil, fmt.Errorf("vod heat upgrade: encode rung %s: %w", rung.Quality, err)
+			}
+			successRungs = append(successRungs, rung)
+		}
+		if len(successRungs) == 0 {
+			return nil, fmt.Errorf("vod heat upgrade: no HQ rungs were encoded")
+		}
+		if cfg.UseDocker {
+			if err := copyDockerOutput(ctx, cfg.DockerContainer, containerDir, outHostDir); err != nil {
+				return nil, fmt.Errorf("vod heat upgrade: copy output from container: %w", err)
+			}
+		}
+		if err := validateHQOutputs(outHostDir, successRungs); err != nil {
+			return nil, err
+		}
+
+		vodBucket := strings.Trim(cfg.VodBucket, "/")
+		if vodBucket == "" {
+			vodBucket = "vod-media"
+		}
+		uploaded := make(map[string]struct{})
+		for _, rung := range successRungs {
+			rungDir := filepath.Join(outHostDir, filepath.FromSlash(rung.Quality))
+			walkErr := filepath.WalkDir(rungDir, func(localPath string, entry fs.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				if entry.IsDir() {
+					return nil
+				}
+				stat, statErr := entry.Info()
+				if statErr != nil || stat.Size() == 0 {
+					return nil
+				}
+				relPath, err := filepath.Rel(outHostDir, localPath)
+				if err != nil {
+					return err
+				}
+				relKey := filepath.ToSlash(relPath)
+				objectKey := input.VideoID + "/" + relKey
+				if err := a.s3.UploadFile(ctx, vodBucket, objectKey, localPath, detectObjectContentType(localPath)); err != nil {
+					return fmt.Errorf("vod heat upgrade: upload %s: %w", objectKey, err)
+				}
+				uploaded[relKey] = struct{}{}
+				return nil
+			})
+			if walkErr != nil {
+				return nil, walkErr
+			}
+		}
+		if err := validateUploadedHQOutputs(uploaded, successRungs); err != nil {
+			return nil, err
+		}
+
+		vodBucket = strings.Trim(cfg.VodBucket, "/")
+		if vodBucket == "" {
+			vodBucket = "vod-media"
+		}
+		masterKey := input.VideoID + "/master.m3u8"
+		existingContent := ""
+		if data, err := a.s3.DownloadBytes(ctx, vodBucket, masterKey); err != nil {
+			if !errors.Is(err, ErrMinioObjectNotFound) {
+				return nil, fmt.Errorf("vod heat upgrade: download existing master playlist: %w", err)
+			}
+		} else {
+			existingContent = string(data)
+		}
+		existingRungs := parseMasterPlaylistRungs(existingContent)
+		merged := mergeABRLadders(existingRungs, successRungs)
+		if len(merged) == 0 {
+			return nil, fmt.Errorf("vod heat upgrade: merged master playlist has no rungs")
+		}
+		rendered := renderMasterPlaylist(merged)
+		if err := os.WriteFile(filepath.Join(outHostDir, "master.m3u8"), []byte(rendered), 0o644); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: write merged master playlist: %w", err)
+		}
+		if err := a.s3.UploadBytes(ctx, vodBucket, masterKey, []byte(rendered), detectObjectContentType("master.m3u8")); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: overwrite master playlist: %w", err)
+		}
+	}
+
+	vodBucket := strings.Trim(cfg.VodBucket, "/")
+	if vodBucket == "" {
+		vodBucket = "vod-media"
+	}
+	base := "/" + vodBucket + "/" + input.VideoID
+	return &vodPipelineResult{
+		DurationMs:       durationMs,
+		Width:            meta.Width,
+		Height:           meta.Height,
+		Codec:            meta.Codec,
+		CoverPath:        base + "/cover.jpg",
+		SpritePath:       base + "/sprite.jpg",
+		HlsManifestPath:  base + "/master.m3u8",
+		DashManifestPath: base + "/master.m3u8",
+		Rungs:            successRungs,
+	}, nil
+}
+
 func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTranscodeInput) (*vodPipelineResult, error) {
 	cfg := a.cfg
 	if a.s3 == nil {
@@ -109,7 +323,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		return nil, fmt.Errorf("vod transcode: download raw object: %w", err)
 	}
 
-	runner := &ffmpegRunner{cfg: cfg}
+	runner := a.newRunner()
 	var (
 		ffmpegInput  string
 		ffmpegOut    func(name string) string
@@ -190,7 +404,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	if cfg.UseDocker {
 		cmafDir = containerDir
 	}
-	rungs := buildABRLadder(meta)
+	rungs := buildABRLadderForTier(meta, input.Tier, cfg.HQEnableHEVC || input.EnableHEVC)
 	if len(rungs) == 0 {
 		return nil, fmt.Errorf("vod transcode: could not build ABR ladder from %dx%d source", meta.Width, meta.Height)
 	}
@@ -272,6 +486,17 @@ func (a *VodTranscodeActivity) checkScratchAdmission(ctx context.Context) error 
 	return NewScratchAdmissionGuard(a.cfg).CheckAdmission(ctx)
 }
 
+func (a *VodTranscodeActivity) newRunner() *ffmpegRunner {
+	if a != nil && a.runner != nil {
+		return a.runner
+	}
+	cfg := VODPipelineConfig{}
+	if a != nil {
+		cfg = a.cfg
+	}
+	return &ffmpegRunner{cfg: cfg}
+}
+
 // tagRawTranscoded best-effort tags the raw upload object with transcoded=true so
 // the bucket lifecycle rule can reclaim it faster. Failures are only logged and
 // never fail an otherwise-ready video.
@@ -337,6 +562,11 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 	}); err != nil {
 		return fmt.Errorf("vod transcode: ApplyModerationResult callback failed: %w", err)
 	}
+	// Stage-1 fast publish of a >=1080p source keeps the raw object within the
+	// standard 7-day retention window so the stage-2 HQ upgrade can re-read it.
+	if input.Tier == "fast" && result != nil && result.Height >= 1080 {
+		return nil
+	}
 	a.tagRawTranscoded(ctx, input.RawObjectKey)
 	return nil
 }
@@ -358,6 +588,45 @@ func (a *VodTranscodeActivity) reportFailure(ctx context.Context, videoID string
 		Success:      false,
 		ErrorMessage: cause.Error(),
 	})
+}
+
+func (a *VodTranscodeActivity) reportHeatUpgradeSuccess(ctx context.Context, input biz.VodTranscodeInput, result *vodPipelineResult) error {
+	conn, vodClient, err := dialVodGRPC(a.cfg.VODGRPCAddr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	bucket := strings.Trim(a.cfg.VodBucket, "/")
+	if bucket == "" {
+		bucket = "vod-media"
+	}
+	base := "/" + bucket + "/" + input.VideoID
+	var profiles []*commonv1.MediaProfile
+	if result != nil && len(result.Rungs) > 0 {
+		profiles = buildResultProfiles(base, result)
+	}
+	req := &vodv1.UpdateTranscodeResultRequest{
+		VideoId:    input.VideoID,
+		Success:    true,
+		DrmEnabled: input.EnableDRM,
+		Profiles:   profiles,
+	}
+	if result != nil {
+		req.DurationMs = result.DurationMs
+		req.CoverPath = result.CoverPath
+		req.SpritePath = result.SpritePath
+		req.DashManifestPath = result.DashManifestPath
+		req.HlsManifestPath = result.HlsManifestPath
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := vodClient.UpdateTranscodeResult(callCtx, req); err != nil {
+		return fmt.Errorf("vod heat upgrade: UpdateTranscodeResult callback failed: %w", err)
+	}
+	// Deliberately no ApplyModerationResult for stage-2: the video is already
+	// approved and live.
+	return nil
 }
 
 func dialVodGRPC(addr string) (*grpc.ClientConn, vodv1.VodServiceClient, error) {
@@ -386,55 +655,134 @@ type abrRung struct {
 // without ever upscaling. The top rung stream-copies H.264/HEVC sources; all
 // lower rungs are transcoded to H.264 with aligned keyframes.
 func buildABRLadder(meta probeMetadata) []abrRung {
-	srcW, srcH := meta.Width, meta.Height
-	if srcW <= 0 || srcH <= 0 {
+	if meta.Width <= 0 || meta.Height <= 0 {
 		return nil
 	}
+	canCopy, _ := sourceCopyCapability(meta)
+	srcH := meta.Height
+	switch {
+	case srcH >= 1080:
+		return []abrRung{
+			newABRRung(meta, "1080p", 1080, 5000, canCopy),
+			newABRRung(meta, "720p", 720, 2500, false),
+			newABRRung(meta, "480p", 480, 1000, false),
+		}
+	case srcH >= 720:
+		return []abrRung{
+			newABRRung(meta, "720p", 720, 2500, canCopy),
+			newABRRung(meta, "480p", 480, 1000, false),
+		}
+	case srcH >= 480:
+		return []abrRung{
+			newABRRung(meta, "480p", 480, 1000, canCopy),
+			newABRRung(meta, "360p", 360, 600, false),
+		}
+	default:
+		return []abrRung{
+			newABRRung(meta, qualityLabel(srcH), srcH, 600, canCopy),
+		}
+	}
+}
+
+func sourceCopyCapability(meta probeMetadata) (bool, string) {
 	canCopy := isH264Codec(meta.Codec) || isHEVCCodec(meta.Codec)
 	copyCodec := "h264"
 	if isHEVCCodec(meta.Codec) {
 		copyCodec = "h265"
 	}
-	makeRung := func(quality string, targetH, bitrateKbps int32, copyVideo bool) abrRung {
-		rung := abrRung{
-			Quality:     quality,
-			BitrateKbps: bitrateKbps,
-			CopyVideo:   copyVideo,
-			Codec:       "h264",
-		}
-		if copyVideo {
-			rung.Width = srcW
-			rung.Height = srcH
-			rung.Codec = copyCodec
-			return rung
-		}
-		targetH = clampTargetHeight(srcH, targetH)
-		rung.Height = targetH
-		rung.Width = evenWidthForHeight(srcW, srcH, targetH)
+	return canCopy, copyCodec
+}
+
+func newABRRung(meta probeMetadata, quality string, targetH, bitrateKbps int32, copyVideo bool) abrRung {
+	srcW, srcH := meta.Width, meta.Height
+	rung := abrRung{
+		Quality:     quality,
+		BitrateKbps: bitrateKbps,
+		CopyVideo:   copyVideo,
+		Codec:       "h264",
+	}
+	if copyVideo {
+		_, copyCodec := sourceCopyCapability(meta)
+		rung.Width = srcW
+		rung.Height = srcH
+		rung.Codec = copyCodec
 		return rung
 	}
+	targetH = clampTargetHeight(srcH, targetH)
+	rung.Height = targetH
+	rung.Width = evenWidthForHeight(srcW, srcH, targetH)
+	return rung
+}
 
-	switch {
-	case srcH >= 1080:
-		return []abrRung{
-			makeRung("1080p", 1080, 5000, canCopy),
-			makeRung("720p", 720, 2500, false),
-			makeRung("480p", 480, 1000, false),
+func newTranscodedRung(meta probeMetadata, quality string, targetH, bitrateKbps int32, codec string) abrRung {
+	rung := newABRRung(meta, quality, targetH, bitrateKbps, false)
+	if strings.TrimSpace(codec) != "" {
+		rung.Codec = codec
+	}
+	return rung
+}
+
+func hevcBitrateFor(baseBitrateKbps int32) int32 {
+	if baseBitrateKbps <= 0 {
+		return 600
+	}
+	scaled := int32(math.Round(float64(baseBitrateKbps) * 0.7))
+	if scaled < 1 {
+		return 1
+	}
+	return scaled
+}
+
+// buildABRLadderForTier selects the ladder for a two-stage tiered transcode:
+//
+//	""     -> legacy full ladder (identical to buildABRLadder)
+//	"fast" -> stage-1 quick-publish ladder (720p+480p for >=1080p sources)
+//	"hq"   -> stage-2 HQ ladder (1080p + optional 1080p_hevc / native HEVC)
+func buildABRLadderForTier(meta probeMetadata, tier string, enableHEVC bool) []abrRung {
+	if meta.Width <= 0 || meta.Height <= 0 {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "":
+		return buildABRLadder(meta)
+	case "fast":
+		if meta.Height >= 1080 {
+			return []abrRung{
+				newABRRung(meta, "720p", 720, 2500, false),
+				newABRRung(meta, "480p", 480, 1000, false),
+			}
 		}
-	case srcH >= 720:
-		return []abrRung{
-			makeRung("720p", 720, 2500, canCopy),
-			makeRung("480p", 480, 1000, false),
+		return buildABRLadder(meta)
+	case "hq":
+		if meta.Height >= 1080 {
+			canCopy, _ := sourceCopyCapability(meta)
+			rungs := []abrRung{newABRRung(meta, "1080p", 1080, 5000, canCopy)}
+			if enableHEVC {
+				rungs = append(rungs, newTranscodedRung(meta, "1080p_hevc", 1080, hevcBitrateFor(5000), "h265"))
+			}
+			return rungs
 		}
-	case srcH >= 480:
+		if !enableHEVC {
+			return nil
+		}
+		var (
+			baseHeight  int32
+			baseQuality string
+			baseBitrate int32
+		)
+		switch {
+		case meta.Height >= 720:
+			baseHeight, baseQuality, baseBitrate = 720, "720p", 2500
+		case meta.Height >= 480:
+			baseHeight, baseQuality, baseBitrate = 480, "480p", 1000
+		default:
+			baseHeight, baseQuality, baseBitrate = meta.Height, qualityLabel(meta.Height), 600
+		}
 		return []abrRung{
-			makeRung("480p", 480, 1000, canCopy),
-			makeRung("360p", 360, 600, false),
+			newTranscodedRung(meta, baseQuality+"_hevc", baseHeight, hevcBitrateFor(baseBitrate), "h265"),
 		}
 	default:
-		return []abrRung{
-			makeRung(qualityLabel(srcH), srcH, 600, canCopy),
-		}
+		return buildABRLadder(meta)
 	}
 }
 
@@ -497,7 +845,11 @@ func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, prese
 			args = append(args, "-tag:v", "hvc1")
 		}
 	} else {
-		args = append(args, "-c:v", "libx264", "-preset", preset)
+		if isHEVCCodec(rung.Codec) {
+			args = append(args, "-c:v", "libx265", "-preset", preset, "-tag:v", "hvc1")
+		} else {
+			args = append(args, "-c:v", "libx264", "-preset", preset)
+		}
 		if rung.Height > 0 {
 			args = append(args, "-vf", fmt.Sprintf("scale=-2:%d", rung.Height))
 		}
@@ -576,6 +928,11 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string
 	for _, rung := range rungs {
 		if rung.CopyVideo {
 			continue
+		}
+		if isHEVCCodec(rung.Codec) {
+			// HEVC rungs use libx265 and are encoded per-rung so failures can
+			// be gracefully skipped without blocking H.264 output.
+			return nil
 		}
 		if rung.Height <= 0 {
 			return nil
@@ -692,16 +1049,235 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 	return nil
 }
 
-// renderMasterPlaylist produces an RFC-8216 multi-variant master playlist.
+func normalizeABRCodec(codec, quality string) string {
+	lower := strings.ToLower(strings.TrimSpace(codec))
+	switch {
+	case isHEVCCodec(lower) || strings.Contains(lower, "hvc1") || strings.Contains(lower, "hev1"):
+		return "h265"
+	case isH264Codec(lower) || strings.Contains(lower, "avc1"):
+		return "h264"
+	case lower == "av1" || strings.Contains(lower, "av01"):
+		return "av1"
+	case lower == "vp9" || strings.Contains(lower, "vp09"):
+		return "vp9"
+	}
+	lowerQuality := strings.ToLower(strings.TrimSpace(quality))
+	switch {
+	case strings.HasSuffix(lowerQuality, "_hevc") || strings.HasSuffix(lowerQuality, "-hevc"):
+		return "h265"
+	case strings.HasSuffix(lowerQuality, "_av1") || strings.HasSuffix(lowerQuality, "-av1"):
+		return "av1"
+	default:
+		return "h264"
+	}
+}
+
+func abrRungCodecs(rung abrRung) string {
+	codec := normalizeABRCodec(rung.Codec, rung.Quality)
+	switch codec {
+	case "h265":
+		if rung.Height >= 1080 {
+			return "hvc1.1.6.L120.90"
+		}
+		return "hvc1.1.6.L93.B0"
+	case "h264":
+		switch {
+		case rung.Height >= 1080:
+			return "avc1.640028"
+		case rung.Height >= 720:
+			return "avc1.64001f"
+		default:
+			return "avc1.4d401e"
+		}
+	case "av1":
+		return "av01.0.08M.08"
+	case "vp9":
+		return "vp09.00.40.08"
+	default:
+		return ""
+	}
+}
+
+func parseHLSAttributeList(raw string) map[string]string {
+	attrs := make(map[string]string)
+	for i := 0; i < len(raw); {
+		for i < len(raw) && (raw[i] == ',' || raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= len(raw) {
+			break
+		}
+		keyStart := i
+		for i < len(raw) && raw[i] != '=' {
+			i++
+		}
+		if i >= len(raw) {
+			break
+		}
+		key := strings.ToUpper(strings.TrimSpace(raw[keyStart:i]))
+		i++ // skip '='
+		var value string
+		if i < len(raw) && raw[i] == '"' {
+			i++
+			valueStart := i
+			for i < len(raw) && raw[i] != '"' {
+				i++
+			}
+			value = raw[valueStart:i]
+			if i < len(raw) {
+				i++
+			}
+		} else {
+			valueStart := i
+			for i < len(raw) && raw[i] != ',' {
+				i++
+			}
+			value = strings.TrimSpace(raw[valueStart:i])
+		}
+		if key != "" {
+			attrs[key] = value
+		}
+	}
+	return attrs
+}
+
+func masterQualityFromURI(uri string) string {
+	clean := strings.TrimSpace(uri)
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	dir := path.Dir(clean)
+	if dir == "." || dir == "/" || dir == "" {
+		base := path.Base(clean)
+		return strings.TrimSuffix(base, path.Ext(base))
+	}
+	return path.Base(dir)
+}
+
+// parseMasterPlaylistRungs parses an RFC-8216 multi-variant master playlist
+// into abrRung entries, preserving NAME, RESOLUTION, BANDWIDTH and CODECS.
+func parseMasterPlaylistRungs(content string) []abrRung {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	rungs := make([]abrRung, 0)
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(strings.ToUpper(line), "#EXT-X-STREAM-INF:") {
+			continue
+		}
+		attrs := parseHLSAttributeList(line[len("#EXT-X-STREAM-INF:"):])
+		uri := ""
+		j := i + 1
+		for ; j < len(lines); j++ {
+			candidate := strings.TrimSpace(lines[j])
+			if candidate == "" || strings.HasPrefix(candidate, "#") {
+				continue
+			}
+			uri = candidate
+			break
+		}
+		if uri == "" {
+			break
+		}
+		i = j
+		rung := abrRung{}
+		if resolution := attrs["RESOLUTION"]; resolution != "" {
+			parts := strings.SplitN(strings.ToLower(resolution), "x", 2)
+			if len(parts) == 2 {
+				if w, err := strconv.ParseInt(parts[0], 10, 32); err == nil {
+					rung.Width = int32(w)
+				}
+				if h, err := strconv.ParseInt(parts[1], 10, 32); err == nil {
+					rung.Height = int32(h)
+				}
+			}
+		}
+		if bandwidth := attrs["BANDWIDTH"]; bandwidth != "" {
+			if bw, err := strconv.ParseInt(bandwidth, 10, 64); err == nil && bw > 0 {
+				kbps := int32(bw/1000) - 128
+				if kbps <= 0 {
+					kbps = int32(bw / 1000)
+				}
+				if kbps <= 0 {
+					kbps = 1
+				}
+				rung.BitrateKbps = kbps
+			}
+		}
+		rung.Quality = strings.TrimSpace(attrs["NAME"])
+		if rung.Quality == "" {
+			rung.Quality = masterQualityFromURI(uri)
+		}
+		if rung.Quality == "" {
+			if rung.Height > 0 {
+				rung.Quality = qualityLabel(rung.Height)
+			} else {
+				continue
+			}
+		}
+		rung.Codec = normalizeABRCodec(attrs["CODECS"], rung.Quality)
+		rungs = append(rungs, rung)
+	}
+	return rungs
+}
+
+// mergeABRLadders combines existing and newly encoded rungs, de-duplicating by
+// quality+codec (new entries win) and sorting high-to-low by resolution/bitrate.
+func mergeABRLadders(existing, added []abrRung) []abrRung {
+	merged := make([]abrRung, 0, len(existing)+len(added))
+	index := make(map[string]int, len(existing)+len(added))
+	add := func(rung abrRung) {
+		quality := strings.TrimSpace(rung.Quality)
+		if quality == "" {
+			return
+		}
+		rung.Quality = quality
+		rung.Codec = normalizeABRCodec(rung.Codec, rung.Quality)
+		key := strings.ToLower(quality) + "|" + rung.Codec
+		if pos, ok := index[key]; ok {
+			merged[pos] = rung
+			return
+		}
+		index[key] = len(merged)
+		merged = append(merged, rung)
+	}
+	for _, rung := range existing {
+		add(rung)
+	}
+	for _, rung := range added {
+		add(rung)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].Height != merged[j].Height {
+			return merged[i].Height > merged[j].Height
+		}
+		if merged[i].BitrateKbps != merged[j].BitrateKbps {
+			return merged[i].BitrateKbps > merged[j].BitrateKbps
+		}
+		if merged[i].Width != merged[j].Width {
+			return merged[i].Width > merged[j].Width
+		}
+		return merged[i].Quality < merged[j].Quality
+	})
+	return merged
+}
+
+// renderMasterPlaylist produces an RFC-8216 multi-variant master playlist with
+// CODECS attributes, sorted high-to-low and de-duplicated.
 func renderMasterPlaylist(rungs []abrRung) string {
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	b.WriteString("#EXT-X-VERSION:7\n")
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
-	for _, rung := range rungs {
+	for _, rung := range mergeABRLadders(nil, rungs) {
 		bandwidth := int64(rung.BitrateKbps+128) * 1000
-		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,NAME=%q\n",
+		line := fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,NAME=%q",
 			bandwidth, rung.Width, rung.Height, rung.Quality)
+		if codecs := abrRungCodecs(rung); codecs != "" {
+			line += fmt.Sprintf(",CODECS=%q", codecs)
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
 		fmt.Fprintf(&b, "%s/index.m3u8\n", rung.Quality)
 	}
 	return b.String()
@@ -741,6 +1317,62 @@ func validateTranscodeOutputs(outDir string, rungs []abrRung) error {
 		}
 		if !hasSegment {
 			return fmt.Errorf("vod transcode: rung %s produced no CMAF segments", rung.Quality)
+		}
+	}
+	return nil
+}
+
+func validateHQOutputs(outDir string, rungs []abrRung) error {
+	checkFile := func(rel string) error {
+		stat, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
+		if err != nil || stat.IsDir() || stat.Size() == 0 {
+			return fmt.Errorf("vod heat upgrade: required output %s is missing or empty", rel)
+		}
+		return nil
+	}
+	for _, rung := range rungs {
+		entries, err := os.ReadDir(filepath.Join(outDir, rung.Quality))
+		if err != nil {
+			return fmt.Errorf("vod heat upgrade: read rung %s output: %w", rung.Quality, err)
+		}
+		hasSegment := false
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, "seg_") && strings.HasSuffix(name, ".m4s") {
+				if info, infoErr := entry.Info(); infoErr == nil && info.Size() > 0 {
+					hasSegment = true
+				}
+			}
+		}
+		for _, rel := range []string{rung.Quality + "/index.m3u8", rung.Quality + "/init.mp4"} {
+			if err := checkFile(rel); err != nil {
+				return err
+			}
+		}
+		if !hasSegment {
+			return fmt.Errorf("vod heat upgrade: rung %s produced no CMAF segments", rung.Quality)
+		}
+	}
+	return nil
+}
+
+func validateUploadedHQOutputs(uploaded map[string]struct{}, rungs []abrRung) error {
+	for _, rung := range rungs {
+		prefix := rung.Quality + "/"
+		for _, rel := range []string{prefix + "index.m3u8", prefix + "init.mp4"} {
+			if _, ok := uploaded[rel]; !ok {
+				return fmt.Errorf("vod heat upgrade: required output %s was not uploaded", rel)
+			}
+		}
+		hasSegment := false
+		for name := range uploaded {
+			if strings.HasPrefix(name, prefix+"seg_") && strings.HasSuffix(name, ".m4s") {
+				hasSegment = true
+				break
+			}
+		}
+		if !hasSegment {
+			return fmt.Errorf("vod heat upgrade: rung %s has no uploaded CMAF segments", rung.Quality)
 		}
 	}
 	return nil
@@ -868,10 +1500,14 @@ func buildSpriteArgs(spriteFilter, spritePath string) []string {
 
 type ffmpegRunner struct {
 	cfg        VODPipelineConfig
+	runFn      func(ctx context.Context, ffmpegArgs ...string) ([]byte, error)
 	runInDirFn func(ctx context.Context, workDir string, ffmpegArgs ...string) ([]byte, error)
 }
 
 func (r *ffmpegRunner) Run(ctx context.Context, ffmpegArgs ...string) ([]byte, error) {
+	if r.runFn != nil {
+		return r.runFn(ctx, ffmpegArgs...)
+	}
 	var cmd *exec.Cmd
 	if r.cfg.UseDocker {
 		args := append([]string{"exec", r.cfg.DockerContainer, r.cfg.FFmpegBin}, ffmpegArgs...)

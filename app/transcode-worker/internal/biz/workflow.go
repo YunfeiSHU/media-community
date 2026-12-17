@@ -15,6 +15,14 @@ const (
 	VodTranscodeActivityName = "VodTranscodeActivity"
 	// VodTranscodeTaskQueue is the shared task queue between media-vod and transcode-worker.
 	VodTranscodeTaskQueue = "vod-transcode"
+	// VodFastPublishWorkflowName is the stage-1 fast-publish workflow type.
+	VodFastPublishWorkflowName = "VodFastPublishWorkflow"
+	// VodHeatUpgradeWorkflowName is the stage-2 heat upgrade workflow type.
+	VodHeatUpgradeWorkflowName = "VodHeatUpgradeWorkflow"
+	// VodHeatUpgradeActivityName is the stage-2 HQ upgrade activity type.
+	VodHeatUpgradeActivityName = "VodHeatUpgradeActivity"
+	// VodTranscodeHQTaskQueue is the low-priority task queue for HQ upgrades.
+	VodTranscodeHQTaskQueue = "vod-transcode-hq"
 )
 
 // VodTranscodeInput is the Temporal workflow/activity payload.
@@ -22,6 +30,9 @@ type VodTranscodeInput struct {
 	VideoID      string `json:"video_id"`
 	RawObjectKey string `json:"raw_object_key"`
 	EnableDRM    bool   `json:"enable_drm"`
+	Tier         string `json:"tier,omitempty"`
+	HeatScore    int64  `json:"heat_score,omitempty"`
+	EnableHEVC   bool   `json:"enable_hevc,omitempty"`
 }
 
 // MarshalJSON emits both snake_case and Go field-name keys for compatibility.
@@ -33,18 +44,30 @@ func (i VodTranscodeInput) MarshalJSON() ([]byte, error) {
 		"raw_object_key": i.RawObjectKey,
 		"EnableDRM":      i.EnableDRM,
 		"enable_drm":     i.EnableDRM,
+		"Tier":           i.Tier,
+		"tier":           i.Tier,
+		"HeatScore":      i.HeatScore,
+		"heat_score":     i.HeatScore,
+		"EnableHEVC":     i.EnableHEVC,
+		"enable_hevc":    i.EnableHEVC,
 	})
 }
 
 // UnmarshalJSON accepts both snake_case and Go field-name keys.
 func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		VideoID      string `json:"VideoID"`
-		VideoIDLow   string `json:"video_id"`
-		RawObjectKey string `json:"RawObjectKey"`
-		RawObjectLow string `json:"raw_object_key"`
-		EnableDRM    bool   `json:"EnableDRM"`
-		EnableDRMLow bool   `json:"enable_drm"`
+		VideoID       string `json:"VideoID"`
+		VideoIDLow    string `json:"video_id"`
+		RawObjectKey  string `json:"RawObjectKey"`
+		RawObjectLow  string `json:"raw_object_key"`
+		EnableDRM     bool   `json:"EnableDRM"`
+		EnableDRMLow  bool   `json:"enable_drm"`
+		Tier          string `json:"Tier"`
+		TierLow       string `json:"tier"`
+		HeatScore     int64  `json:"HeatScore"`
+		HeatScoreLow  int64  `json:"heat_score"`
+		EnableHEVC    bool   `json:"EnableHEVC"`
+		EnableHEVCLow bool   `json:"enable_hevc"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -58,13 +81,21 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 		i.RawObjectKey = raw.RawObjectLow
 	}
 	i.EnableDRM = raw.EnableDRM || raw.EnableDRMLow
+	i.Tier = raw.Tier
+	if i.Tier == "" {
+		i.Tier = raw.TierLow
+	}
+	i.HeatScore = raw.HeatScore
+	if i.HeatScore == 0 {
+		i.HeatScore = raw.HeatScoreLow
+	}
+	i.EnableHEVC = raw.EnableHEVC || raw.EnableHEVCLow
 	return nil
 }
 
-// VodTranscodeWorkflow orchestrates the VOD transcode DAG on Temporal.
-func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
-	opts := workflow.ActivityOptions{
-		TaskQueue:           VodTranscodeTaskQueue,
+func transcodeActivityOptions(taskQueue string) workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		TaskQueue:           taskQueue,
 		StartToCloseTimeout: 60 * time.Minute,
 		HeartbeatTimeout:    3 * time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
@@ -74,6 +105,27 @@ func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 			MaximumAttempts:    3,
 		},
 	}
-	actx := workflow.WithActivityOptions(ctx, opts)
+}
+
+// VodTranscodeWorkflow orchestrates the VOD transcode DAG on Temporal.
+func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
+	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
 	return workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil)
+}
+
+// VodFastPublishWorkflow is the stage-1 fast-publish workflow: it encodes only
+// the compatible base ladder (480p/720p) and fails over to full ladder when the
+// source is already <=720p.
+func VodFastPublishWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
+	input.Tier = "fast"
+	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
+	return workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil)
+}
+
+// VodHeatUpgradeWorkflow is the stage-2 heat upgrade workflow executed on the
+// dedicated low-priority vod-transcode-hq task queue.
+func VodHeatUpgradeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
+	input.Tier = "hq"
+	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeHQTaskQueue))
+	return workflow.ExecuteActivity(actx, VodHeatUpgradeActivityName, input).Get(ctx, nil)
 }

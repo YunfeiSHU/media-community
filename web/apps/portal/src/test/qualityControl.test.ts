@@ -345,3 +345,104 @@ test('buildLiveQualityOptions surfaces real SRS origin metadata honestly', () =>
   assert.equal(unknown[0]?.label, '原画');
   assert.equal(unknown[0]?.detail, 'SRS 源流');
 });
+
+test('multi-codec HLS levels keep distinct ids, labels and precise resolvers', () => {
+  const levels: HlsLevelInfo[] = [
+    {
+      levelIndex: 0,
+      height: 1080,
+      width: 1920,
+      bitrate: 5_000_000,
+      videoCodec: 'avc1.640028',
+      name: '1080p',
+    },
+    {
+      levelIndex: 1,
+      height: 1080,
+      width: 1920,
+      bitrate: 3_500_000,
+      videoCodec: 'hvc1.1.6.L120.90',
+      name: '1080p_hevc',
+    },
+    {
+      levelIndex: 2,
+      height: 720,
+      width: 1280,
+      bitrate: 2_500_000,
+      videoCodec: 'avc1.64001f',
+      name: '720p',
+    },
+    {
+      levelIndex: 3,
+      height: 480,
+      width: 854,
+      bitrate: 1_000_000,
+      videoCodec: 'avc1.4d401e',
+      name: '480p',
+    },
+  ];
+  const options = buildQualityOptionsFromHlsLevels(levels);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '1080p_hevc', '720p', '480p'],
+  );
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[2]?.label, '1080P HEVC');
+  assert.equal(options[2]?.detail, '1920×1080 · H.265 · 3.5 Mbps');
+  assert.equal(resolveHlsLevelIndex(levels, '1080p'), 0);
+  assert.equal(resolveHlsLevelIndex(levels, '1080p_hevc'), 1);
+  assert.equal(resolveHlsLevelIndex(levels, '1080P_HEVC'), 1);
+  assert.equal(resolveHlsLevelIndex(levels, '720p'), 2);
+});
+
+test('multi-codec profiles keep 1080p and 1080p_hevc selectable without conflict', () => {
+  const profiles: MediaProfileLike[] = [
+    {
+      quality: '720p',
+      width: 1280,
+      height: 720,
+      bitrateKbps: 2500,
+      codec: 'h264',
+    },
+    {
+      quality: '480p',
+      width: 854,
+      height: 480,
+      bitrateKbps: 1000,
+      codec: 'h264',
+    },
+    {
+      quality: '1080p',
+      width: 1920,
+      height: 1080,
+      bitrateKbps: 5000,
+      codec: 'h264',
+    },
+    {
+      quality: '1080p_hevc',
+      width: 1920,
+      height: 1080,
+      bitrateKbps: 3500,
+      codec: 'h265',
+    },
+    {
+      quality: '1080p_av1',
+      width: 1920,
+      height: 1080,
+      bitrateKbps: 2500,
+      codec: 'av1',
+    },
+  ];
+  const options = buildQualityOptionsFromProfiles(profiles);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '1080p_hevc', '1080p_av1', '720p', '480p'],
+  );
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[2]?.label, '1080P HEVC');
+  assert.equal(options[3]?.label, '1080P AV1');
+  assert.equal(resolveProfileForQuality(profiles, '1080p')?.codec, 'h264');
+  assert.equal(resolveProfileForQuality(profiles, '1080p_hevc')?.codec, 'h265');
+  assert.equal(resolveProfileForQuality(profiles, '1080P_HEVC')?.quality, '1080p_hevc');
+  assert.equal(resolveProfileForQuality(profiles, '1080p_av1')?.codec, 'av1');
+});

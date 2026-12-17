@@ -16,6 +16,12 @@ const (
 	VodTranscodeWorkflowName = "VodTranscodeWorkflow"
 	// VodTranscodeTaskQueue is the Temporal task queue consumed by transcode-worker.
 	VodTranscodeTaskQueue = "vod-transcode"
+	// VodFastPublishWorkflowName is the stage-1 fast-publish workflow type.
+	VodFastPublishWorkflowName = "VodFastPublishWorkflow"
+	// VodHeatUpgradeWorkflowName is the stage-2 heat upgrade workflow type.
+	VodHeatUpgradeWorkflowName = "VodHeatUpgradeWorkflow"
+	// VodTranscodeHQTaskQueue is the low-priority task queue for stage-2 HQ transcoding.
+	VodTranscodeHQTaskQueue = "vod-transcode-hq"
 )
 
 // VodTranscodeInput is the workflow input passed from media-vod to transcode-worker.
@@ -23,6 +29,9 @@ type VodTranscodeInput struct {
 	VideoID      string `json:"video_id"`
 	RawObjectKey string `json:"raw_object_key"`
 	EnableDRM    bool   `json:"enable_drm"`
+	Tier         string `json:"tier,omitempty"`
+	HeatScore    int64  `json:"heat_score,omitempty"`
+	EnableHEVC   bool   `json:"enable_hevc,omitempty"`
 }
 
 // MarshalJSON emits both snake_case and Go field-name keys so heterogeneous
@@ -35,18 +44,30 @@ func (i VodTranscodeInput) MarshalJSON() ([]byte, error) {
 		"raw_object_key": i.RawObjectKey,
 		"EnableDRM":      i.EnableDRM,
 		"enable_drm":     i.EnableDRM,
+		"Tier":           i.Tier,
+		"tier":           i.Tier,
+		"HeatScore":      i.HeatScore,
+		"heat_score":     i.HeatScore,
+		"EnableHEVC":     i.EnableHEVC,
+		"enable_hevc":    i.EnableHEVC,
 	})
 }
 
 // UnmarshalJSON accepts both snake_case and Go field-name keys.
 func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		VideoID      string `json:"VideoID"`
-		VideoIDLower string `json:"video_id"`
-		RawObjectKey string `json:"RawObjectKey"`
-		RawObjectLow string `json:"raw_object_key"`
-		EnableDRM    bool   `json:"EnableDRM"`
-		EnableDRMLow bool   `json:"enable_drm"`
+		VideoID       string `json:"VideoID"`
+		VideoIDLower  string `json:"video_id"`
+		RawObjectKey  string `json:"RawObjectKey"`
+		RawObjectLow  string `json:"raw_object_key"`
+		EnableDRM     bool   `json:"EnableDRM"`
+		EnableDRMLow  bool   `json:"enable_drm"`
+		Tier          string `json:"Tier"`
+		TierLow       string `json:"tier"`
+		HeatScore     int64  `json:"HeatScore"`
+		HeatScoreLow  int64  `json:"heat_score"`
+		EnableHEVC    bool   `json:"EnableHEVC"`
+		EnableHEVCLow bool   `json:"enable_hevc"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -60,6 +81,15 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 		i.RawObjectKey = raw.RawObjectLow
 	}
 	i.EnableDRM = raw.EnableDRM || raw.EnableDRMLow
+	i.Tier = raw.Tier
+	if i.Tier == "" {
+		i.Tier = raw.TierLow
+	}
+	i.HeatScore = raw.HeatScore
+	if i.HeatScore == 0 {
+		i.HeatScore = raw.HeatScoreLow
+	}
+	i.EnableHEVC = raw.EnableHEVC || raw.EnableHEVCLow
 	return nil
 }
 
@@ -67,12 +97,14 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 // Go SDK when TEMPORAL_ADDR is configured, falling back to LocalTemporalClient
 // for local development and tests.
 type TemporalWorkflowClient struct {
-	sdk       client.Client
-	taskQueue string
-	fallback  *LocalTemporalClient
+	sdk             client.Client
+	taskQueue       string
+	tieredTranscode bool
+	fallback        *LocalTemporalClient
 }
 
 var _ biz.WorkflowClient = (*TemporalWorkflowClient)(nil)
+var _ biz.HQWorkflowClient = (*TemporalWorkflowClient)(nil)
 
 // NewTemporalWorkflowClient reads TEMPORAL_ADDR and dials Temporal when set.
 // When TEMPORAL_ADDR is empty it behaves like LocalTemporalClient.
@@ -82,7 +114,10 @@ func NewTemporalWorkflowClient() (*TemporalWorkflowClient, error) {
 	if taskQueue == "" {
 		taskQueue = VodTranscodeTaskQueue
 	}
-	c := &TemporalWorkflowClient{taskQueue: taskQueue}
+	c := &TemporalWorkflowClient{
+		taskQueue:       taskQueue,
+		tieredTranscode: tieredTranscodeEnabled(),
+	}
 	if addr == "" {
 		c.fallback = NewLocalTemporalClient()
 		return c, nil
@@ -100,7 +135,16 @@ func NewTemporalWorkflowClientWithClient(sdkClient client.Client, taskQueue stri
 	if strings.TrimSpace(taskQueue) == "" {
 		taskQueue = VodTranscodeTaskQueue
 	}
-	return &TemporalWorkflowClient{sdk: sdkClient, taskQueue: taskQueue}
+	return &TemporalWorkflowClient{
+		sdk:             sdkClient,
+		taskQueue:       taskQueue,
+		tieredTranscode: tieredTranscodeEnabled(),
+	}
+}
+
+func tieredTranscodeEnabled() bool {
+	raw := strings.TrimSpace(os.Getenv("VOD_TIERED_TRANSCODE"))
+	return strings.EqualFold(raw, "true") || raw == "1"
 }
 
 // AttachRepo wires a MemoryVodRepo into the local fallback pipeline.
@@ -133,13 +177,52 @@ func (c *TemporalWorkflowClient) StartVodTranscodeDAG(ctx context.Context, video
 		ID:        "wf-vod-" + videoID,
 		TaskQueue: c.taskQueue,
 	}
-	run, err := c.sdk.ExecuteWorkflow(ctx, opts, VodTranscodeWorkflowName, VodTranscodeInput{
+	input := VodTranscodeInput{
 		VideoID:      videoID,
 		RawObjectKey: rawObjectKey,
 		EnableDRM:    enableDRM,
-	})
+	}
+	workflowName := VodTranscodeWorkflowName
+	if c.tieredTranscode {
+		workflowName = VodFastPublishWorkflowName
+		input.Tier = "fast"
+	}
+	run, err := c.sdk.ExecuteWorkflow(ctx, opts, workflowName, input)
 	if err != nil {
-		return "", fmt.Errorf("temporal: start %s: %w", VodTranscodeWorkflowName, err)
+		return "", fmt.Errorf("temporal: start %s: %w", workflowName, err)
+	}
+	return run.GetID(), nil
+}
+
+// StartVodHeatUpgradeDAG dispatches the stage-2 VodHeatUpgradeWorkflow on the
+// dedicated low-priority vod-transcode-hq task queue.
+func (c *TemporalWorkflowClient) StartVodHeatUpgradeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool, heatScore int64) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("temporal: workflow client is nil")
+	}
+	if c.sdk == nil {
+		if c.fallback != nil {
+			return c.fallback.StartVodHeatUpgradeDAG(ctx, videoID, rawObjectKey, enableDRM, heatScore)
+		}
+		return "", fmt.Errorf("temporal: TEMPORAL_ADDR is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts := client.StartWorkflowOptions{
+		ID:        "wf-vod-hq-" + videoID,
+		TaskQueue: VodTranscodeHQTaskQueue,
+	}
+	input := VodTranscodeInput{
+		VideoID:      videoID,
+		RawObjectKey: rawObjectKey,
+		EnableDRM:    enableDRM,
+		Tier:         "hq",
+		HeatScore:    heatScore,
+	}
+	run, err := c.sdk.ExecuteWorkflow(ctx, opts, VodHeatUpgradeWorkflowName, input)
+	if err != nil {
+		return "", fmt.Errorf("temporal: start %s: %w", VodHeatUpgradeWorkflowName, err)
 	}
 	return run.GetID(), nil
 }

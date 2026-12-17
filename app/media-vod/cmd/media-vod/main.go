@@ -29,7 +29,7 @@ func main() {
 }
 
 func transportServers(appHolder *server.GRPCApp) []transport.Server {
-	servers := make([]transport.Server, 0, 2)
+	servers := make([]transport.Server, 0, 3)
 	if appHolder == nil {
 		return servers
 	}
@@ -38,6 +38,9 @@ func transportServers(appHolder *server.GRPCApp) []transport.Server {
 	}
 	if appHolder.Reaper != nil {
 		servers = append(servers, appHolder.Reaper)
+	}
+	if appHolder.HeatScheduler != nil {
+		servers = append(servers, appHolder.HeatScheduler)
 	}
 	return servers
 }

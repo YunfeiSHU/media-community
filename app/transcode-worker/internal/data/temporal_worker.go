@@ -18,7 +18,7 @@ import (
 // and implements the Kratos transport.Server lifecycle contract.
 type TemporalWorkerServer struct {
 	client  client.Client
-	worker  worker.Worker
+	workers []worker.Worker
 	taskQ   string
 	stopOne sync.Once
 	stopCh  chan struct{}
@@ -37,11 +37,41 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 	if err != nil {
 		return nil, fmt.Errorf("temporal worker: dial %s: %w", addr, err)
 	}
-	w := worker.New(sdkClient, taskQueue, worker.Options{})
-	w.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
-		Name: biz.VodTranscodeWorkflowName,
-	})
 	act := NewVodTranscodeActivity()
+	registerWorker := func(q string) worker.Worker {
+		w := worker.New(sdkClient, q, worker.Options{})
+		w.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
+			Name: biz.VodTranscodeWorkflowName,
+		})
+		w.RegisterWorkflowWithOptions(biz.VodFastPublishWorkflow, workflow.RegisterOptions{
+			Name: biz.VodFastPublishWorkflowName,
+		})
+		w.RegisterWorkflowWithOptions(biz.VodHeatUpgradeWorkflow, workflow.RegisterOptions{
+			Name: biz.VodHeatUpgradeWorkflowName,
+		})
+		registerHeartbeatActivity(w, act, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
+		registerHeartbeatActivity(w, act, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
+		return w
+	}
+	primary := registerWorker(taskQueue)
+	workers := []worker.Worker{primary}
+	if taskQueue != biz.VodTranscodeHQTaskQueue {
+		workers = append(workers, registerWorker(biz.VodTranscodeHQTaskQueue))
+	}
+	return &TemporalWorkerServer{
+		client:  sdkClient,
+		workers: workers,
+		taskQ:   taskQueue,
+		stopCh:  make(chan struct{}),
+	}, nil
+}
+
+func registerHeartbeatActivity(
+	w worker.Worker,
+	act *VodTranscodeActivity,
+	activityName, heartbeatLabel string,
+	run func(ctx context.Context, input biz.VodTranscodeInput) error,
+) {
 	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.VodTranscodeInput) error {
 		done := make(chan struct{})
 		defer close(done)
@@ -55,30 +85,29 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					activity.RecordHeartbeat(ctx, "vod-transcode-running")
+					activity.RecordHeartbeat(ctx, heartbeatLabel+"-running")
 				}
 			}
 		}()
-		activity.RecordHeartbeat(ctx, "vod-transcode-started")
-		return act.Execute(ctx, input)
+		activity.RecordHeartbeat(ctx, heartbeatLabel+"-started")
+		if act == nil {
+			return fmt.Errorf("vod transcode activity is nil")
+		}
+		return run(ctx, input)
 	}, activity.RegisterOptions{
-		Name: biz.VodTranscodeActivityName,
+		Name: activityName,
 	})
-	return &TemporalWorkerServer{
-		client: sdkClient,
-		worker: w,
-		taskQ:  taskQueue,
-		stopCh: make(chan struct{}),
-	}, nil
 }
 
 // Start launches the Temporal worker and blocks until the context is cancelled.
 func (s *TemporalWorkerServer) Start(ctx context.Context) error {
-	if s == nil || s.worker == nil {
+	if s == nil || len(s.workers) == 0 {
 		return fmt.Errorf("temporal worker: not initialized")
 	}
-	if err := s.worker.Start(); err != nil {
-		return fmt.Errorf("temporal worker start: %w", err)
+	for _, w := range s.workers {
+		if err := w.Start(); err != nil {
+			return fmt.Errorf("temporal worker start: %w", err)
+		}
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -89,7 +118,7 @@ func (s *TemporalWorkerServer) Start(ctx context.Context) error {
 
 // Stop gracefully stops the worker and closes the Temporal client.
 func (s *TemporalWorkerServer) Stop(ctx context.Context) error {
-	if s == nil || s.worker == nil {
+	if s == nil || len(s.workers) == 0 {
 		return nil
 	}
 	if ctx == nil {
@@ -97,7 +126,9 @@ func (s *TemporalWorkerServer) Stop(ctx context.Context) error {
 	}
 	s.stopOne.Do(func() {
 		go func() {
-			s.worker.Stop()
+			for _, w := range s.workers {
+				w.Stop()
+			}
 			if s.client != nil {
 				s.client.Close()
 			}

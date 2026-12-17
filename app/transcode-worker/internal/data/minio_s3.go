@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -43,6 +44,7 @@ type VODPipelineConfig struct {
 	ScratchReapInterval        time.Duration
 	RawRetentionDays           int
 	RawTranscodedRetentionDays int
+	HQEnableHEVC               bool
 }
 
 const (
@@ -51,6 +53,7 @@ const (
 	defaultScratchReapInterval               = 10 * time.Minute
 	defaultRawRetentionDays                  = 7
 	defaultRawTranscodedRetentionDays        = 1
+	defaultHQEnableHEVC                      = true
 )
 
 // LoadVODPipelineConfigFromEnv reads the real pipeline configuration with
@@ -133,6 +136,7 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		ScratchReapInterval:        envDurationOrDefault("VOD_SCRATCH_REAP_INTERVAL", defaultScratchReapInterval),
 		RawRetentionDays:           envPositiveIntOrDefault("RAW_RETENTION_DAYS", defaultRawRetentionDays),
 		RawTranscodedRetentionDays: envPositiveIntOrDefault("RAW_TRANSCODED_RETENTION_DAYS", defaultRawTranscodedRetentionDays),
+		HQEnableHEVC:               envBoolOrDefault("VOD_HQ_ENABLE_HEVC", defaultHQEnableHEVC),
 	}
 }
 
@@ -186,6 +190,18 @@ func envPositiveIntOrDefault(key string, def int) int {
 	}
 	parsed, err := strconv.Atoi(raw)
 	if err != nil || parsed <= 0 {
+		return def
+	}
+	return parsed
+}
+
+func envBoolOrDefault(key string, def bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
 		return def
 	}
 	return parsed
@@ -601,6 +617,89 @@ func (c *S3MinioClient) DownloadToFile(ctx context.Context, bucket, key, destPat
 		return fmt.Errorf("minio stream download %s/%s: %w", bucket, key, err)
 	}
 	return out.Close()
+}
+
+// ErrMinioObjectNotFound indicates a missing S3/MinIO object.
+var ErrMinioObjectNotFound = errors.New("minio: object not found")
+
+// DownloadBytes fetches a small MinIO object fully into memory (for example an
+// existing master.m3u8 master playlist).
+func (c *S3MinioClient) DownloadBytes(ctx context.Context, bucket, key string) ([]byte, error) {
+	if c == nil {
+		return nil, fmt.Errorf("minio: client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	getURL, err := PresignS3URL(http.MethodGet, c.cfg.Endpoint, c.cfg.AccessKey, c.cfg.SecretKey, c.cfg.Region, bucket, key, 15*time.Minute, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("minio get %s/%s: %w", bucket, key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("minio get %s/%s not found: %w", bucket, key, ErrMinioObjectNotFound)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("minio get %s/%s failed (%d): %s", bucket, key, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, fmt.Errorf("minio read %s/%s: %w", bucket, key, err)
+	}
+	return data, nil
+}
+
+// UploadBytes atomically overwrites a MinIO object with in-memory bytes using
+// an AWS SigV4 presigned PUT URL.
+func (c *S3MinioClient) UploadBytes(ctx context.Context, bucket, key string, data []byte, contentType string) error {
+	if c == nil {
+		return fmt.Errorf("minio: client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	putURL, err := PresignS3URL(http.MethodPut, c.cfg.Endpoint, c.cfg.AccessKey, c.cfg.SecretKey, c.cfg.Region, bucket, key, 15*time.Minute, time.Now())
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(data))
+	if strings.TrimSpace(contentType) == "" {
+		contentType = detectObjectContentType(key)
+	}
+	req.Header.Set("Content-Type", contentType)
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("minio put %s/%s: %w", bucket, key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("minio put %s/%s failed (%d): %s", bucket, key, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
 }
 
 // UploadFile streams a local file to MinIO using an AWS SigV4 presigned PUT URL.

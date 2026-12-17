@@ -25,6 +25,7 @@ type PostgresVodRepo struct {
 var _ biz.VodRepo = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
 var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
+var _ biz.TieredTranscodeStore = (*PostgresVodRepo)(nil)
 
 // NewPostgresVodRepo wraps an existing pgxpool.Pool.
 func NewPostgresVodRepo(pool *pgxpool.Pool) *PostgresVodRepo {
@@ -336,6 +337,17 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var currentStatus int16
+	if err := tx.QueryRow(ctx,
+		`SELECT status FROM vod.videos WHERE video_id = $1 FOR UPDATE`,
+		req.GetVideoId(),
+	).Scan(&currentStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", req.GetVideoId())
+		}
+		return nil, fmt.Errorf("vod: lock video for transcode result: %w", err)
+	}
+
 	if !req.GetSuccess() {
 		tag, err := tx.Exec(ctx, `
 			UPDATE vod.videos
@@ -351,6 +363,34 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("vod: commit transcode failure: %w", err)
+		}
+		return r.GetVideo(ctx, req.GetVideoId())
+	}
+
+	// Seamless stage-2 upgrade callback: the video is already READY and live.
+	// Keep it READY, merge the newly produced HQ profiles instead of replacing
+	// the existing fast-publish profiles, and advance transcode_stage to HQ_READY.
+	if currentStatus == int16(vodv1.VideoStatus_VIDEO_STATUS_READY) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE vod.videos
+			SET transcode_stage = $2,
+				hq_updated_at = NOW(),
+				hls_manifest_path = CASE WHEN $3 <> '' THEN $3 ELSE hls_manifest_path END,
+				dash_manifest_path = CASE WHEN $4 <> '' THEN $4 ELSE dash_manifest_path END,
+				updated_at = NOW()
+			WHERE video_id = $1`,
+			req.GetVideoId(),
+			biz.TranscodeStageHQReady,
+			req.GetHlsManifestPath(),
+			req.GetDashManifestPath(),
+		); err != nil {
+			return nil, fmt.Errorf("vod: mark hq transcode ready: %w", err)
+		}
+		if err := upsertProfiles(ctx, tx, req.GetVideoId(), req.GetProfiles(), req.GetHlsManifestPath()); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("vod: commit hq transcode result: %w", err)
 		}
 		return r.GetVideo(ctx, req.GetVideoId())
 	}
@@ -393,6 +433,94 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 		return nil, fmt.Errorf("vod: commit transcode result: %w", err)
 	}
 	return r.GetVideo(ctx, req.GetVideoId())
+}
+
+// ClaimHQUpgrade atomically claims a READY, FAST_ONLY video for HQ upgrading.
+func (r *PostgresVodRepo) ClaimHQUpgrade(ctx context.Context, videoID string, heatScore int64) (*biz.HeatUpgradeCandidate, bool, error) {
+	if r == nil || r.pool == nil {
+		return nil, false, errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return nil, false, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	var candidate biz.HeatUpgradeCandidate
+	err := r.pool.QueryRow(ctx, `
+		UPDATE vod.videos AS v
+		SET transcode_stage = $2, heat_score = $3, updated_at = NOW()
+		WHERE v.video_id = $1
+			AND v.status = $4
+			AND v.transcode_stage = $5
+		RETURNING v.video_id,
+			COALESCE((
+				SELECT us.raw_object_key
+				FROM vod.upload_sessions AS us
+				WHERE us.video_id = v.video_id
+				ORDER BY us.created_at DESC
+				LIMIT 1
+			), ''),
+			v.drm_enabled`,
+		videoID,
+		biz.TranscodeStageHQQueued,
+		heatScore,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_READY),
+		biz.TranscodeStageFastOnly,
+	).Scan(&candidate.VideoID, &candidate.RawObjectKey, &candidate.EnableDRM)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("vod: claim hq upgrade %s: %w", videoID, err)
+	}
+	candidate.HeatScore = heatScore
+	return &candidate, true, nil
+}
+
+// ReleaseHQUpgradeClaim rolls an undispatched HQ_QUEUED claim back to FAST_ONLY.
+func (r *PostgresVodRepo) ReleaseHQUpgradeClaim(ctx context.Context, videoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if _, err := r.pool.Exec(ctx, `
+		UPDATE vod.videos
+		SET transcode_stage = $3, updated_at = NOW()
+		WHERE video_id = $1 AND transcode_stage = $2`,
+		videoID,
+		biz.TranscodeStageHQQueued,
+		biz.TranscodeStageFastOnly,
+	); err != nil {
+		return fmt.Errorf("vod: release hq upgrade claim %s: %w", videoID, err)
+	}
+	return nil
+}
+
+// MarkHQReady advances a video to the HQ_READY transcode stage.
+func (r *PostgresVodRepo) MarkHQReady(ctx context.Context, videoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE vod.videos
+		SET transcode_stage = $2, hq_updated_at = NOW(), updated_at = NOW()
+		WHERE video_id = $1`,
+		videoID,
+		biz.TranscodeStageHQReady,
+	)
+	if err != nil {
+		return fmt.Errorf("vod: mark hq ready %s: %w", videoID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	return nil
 }
 
 func (r *PostgresVodRepo) UpdateAuditStatus(ctx context.Context, videoID string, audit commonv1.MediaAuditStatus, status vodv1.VideoStatus) error {

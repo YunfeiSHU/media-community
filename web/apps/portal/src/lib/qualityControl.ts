@@ -137,6 +137,93 @@ export function formatCodecLabel(raw: string | null | undefined): string {
   return original.toUpperCase();
 }
 
+type CodecFamily = 'h264' | 'hevc' | 'av1' | 'vp9' | '';
+
+function codecFamily(raw: string | null | undefined): CodecFamily {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (value === '') {
+    return '';
+  }
+  if (
+    value === 'h264' ||
+    value === 'avc' ||
+    value.includes('avc1') ||
+    value.includes('h264')
+  ) {
+    return 'h264';
+  }
+  if (
+    value === 'h265' ||
+    value === 'hevc' ||
+    value.includes('hvc1') ||
+    value.includes('hev1') ||
+    value.includes('h265') ||
+    value.includes('hevc')
+  ) {
+    return 'hevc';
+  }
+  if (value.includes('av01') || value.includes('av1')) {
+    return 'av1';
+  }
+  if (value.includes('vp09') || value.includes('vp9')) {
+    return 'vp9';
+  }
+  return '';
+}
+
+function codecFromQualitySuffix(quality: string | null | undefined): CodecFamily {
+  const value = typeof quality === 'string' ? quality.trim().toLowerCase() : '';
+  const match = /(?:^|[_-])(hevc|h265|h264|avc|av1|vp9)$/i.exec(value);
+  if (!match) {
+    return '';
+  }
+  return codecFamily(match[1]);
+}
+
+function codecQualitySuffix(family: CodecFamily): string {
+  switch (family) {
+    case 'hevc':
+      return 'hevc';
+    case 'av1':
+      return 'av1';
+    case 'vp9':
+      return 'vp9';
+    case 'h264':
+      return 'h264';
+    default:
+      return '';
+  }
+}
+
+function codecDisplaySuffix(family: CodecFamily): string {
+  switch (family) {
+    case 'hevc':
+      return 'HEVC';
+    case 'av1':
+      return 'AV1';
+    case 'vp9':
+      return 'VP9';
+    case 'h264':
+      return 'H.264';
+    default:
+      return '';
+  }
+}
+
+function hasQualityCodecSuffix(quality: string | null | undefined): boolean {
+  return codecFromQualitySuffix(quality) !== '';
+}
+
+function parseQualityCodecToken(
+  raw: string,
+): { height: number; family: CodecFamily } | null {
+  const match = /^(\d{3,4})p[_-](hevc|h265|h264|avc|av1|vp9)$/i.exec(raw.trim());
+  if (!match) {
+    return null;
+  }
+  return { height: Number(match[1]), family: codecFamily(match[2]) };
+}
+
 export function isAutoQualityId(qualityId: string | null | undefined): boolean {
   const value = (qualityId ?? '').trim().toLowerCase();
   return (
@@ -161,17 +248,28 @@ function hlsLevelQualityId(level: HlsLevelInfo): string {
   return `level-${level.levelIndex}`;
 }
 
+function hlsLevelCodecFamily(level: HlsLevelInfo): CodecFamily {
+  return codecFamily(level.videoCodec) || codecFromQualitySuffix(level.name);
+}
+
 function profileQualityId(profile: MediaProfileLike): string {
+  const quality = (profile?.quality ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  if (quality !== '' && hasQualityCodecSuffix(quality)) {
+    return quality;
+  }
   const height = Math.round(finitePositive(profile.height));
   if (height > 0) {
     return `${height}p`;
   }
-  const quality = (profile.quality ?? '').trim().toLowerCase().replace(/\s+/g, '');
   if (quality !== '') {
     return quality;
   }
   const kbps = finitePositive(profile.bitrateKbps);
   return kbps > 0 ? `${Math.round(kbps)}k` : '';
+}
+
+function profileCodecFamily(profile: MediaProfileLike): CodecFamily {
+  return codecFamily(profile.codec) || codecFromQualitySuffix(profile.quality);
 }
 
 function autoOptionDetail(bitrates: readonly number[], count: number): string {
@@ -210,18 +308,44 @@ export function buildQualityOptionsFromHlsLevels(
     return [];
   }
 
+  const familiesByHeight = new Map<number, Set<CodecFamily>>();
+  for (const level of sorted) {
+    const height = Math.round(finitePositive(level.height));
+    const family = hlsLevelCodecFamily(level);
+    if (height > 0 && family !== '') {
+      const families = familiesByHeight.get(height) ?? new Set<CodecFamily>();
+      families.add(family);
+      familiesByHeight.set(height, families);
+    }
+  }
+
   const usedIds = new Set<string>();
   const rungs: QualityOption[] = sorted.map((level) => {
+    const height = Math.round(finitePositive(level.height));
+    const family = hlsLevelCodecFamily(level);
+    const collision = height > 0 && (familiesByHeight.get(height)?.size ?? 0) > 1;
     const baseId = hlsLevelQualityId(level);
     let id = baseId;
     if (usedIds.has(id)) {
-      id = `${baseId}-l${level.levelIndex}`;
+      const suffix = codecQualitySuffix(family);
+      if (suffix !== '' && !usedIds.has(`${baseId}_${suffix}`)) {
+        id = `${baseId}_${suffix}`;
+      } else {
+        id = `${baseId}-l${level.levelIndex}`;
+      }
     }
     usedIds.add(id);
-    const label =
+    const baseLabel =
       qualityLabelForHeight(level.height) ||
       (level.name ?? '').trim() ||
       `档位 ${level.levelIndex + 1}`;
+    const displaySuffix = codecDisplaySuffix(family);
+    const label =
+      displaySuffix !== '' &&
+      (hasQualityCodecSuffix(level.name) ||
+        (collision && (family !== 'h264' || id !== baseId)))
+        ? `${baseLabel} ${displaySuffix}`
+        : baseLabel;
     const detail = [
       formatResolution(level.width, level.height),
       formatCodecLabel(level.videoCodec),
@@ -270,18 +394,48 @@ export function buildQualityOptionsFromProfiles(
     return [];
   }
 
+  const familiesByHeight = new Map<number, Set<CodecFamily>>();
+  for (const profile of sorted) {
+    const height = Math.round(finitePositive(profile.height));
+    const family = profileCodecFamily(profile);
+    if (height > 0 && family !== '') {
+      const families = familiesByHeight.get(height) ?? new Set<CodecFamily>();
+      families.add(family);
+      familiesByHeight.set(height, families);
+    }
+  }
+
   const usedIds = new Set<string>();
   const rungs: QualityOption[] = sorted.map((profile, index) => {
+    const height = Math.round(finitePositive(profile.height));
+    const family = profileCodecFamily(profile);
+    const collision = height > 0 && (familiesByHeight.get(height)?.size ?? 0) > 1;
+    const plainHeightId = height > 0 ? `${height}p` : '';
     const baseId = profileQualityId(profile) || `profile-${index + 1}`;
     let id = baseId;
     if (usedIds.has(id)) {
-      id = `${baseId}-p${index}`;
+      const suffix = codecQualitySuffix(family);
+      if (
+        suffix !== '' &&
+        plainHeightId !== '' &&
+        !usedIds.has(`${plainHeightId}_${suffix}`)
+      ) {
+        id = `${plainHeightId}_${suffix}`;
+      } else {
+        id = `${baseId}-p${index}`;
+      }
     }
     usedIds.add(id);
-    const label =
+    const baseLabel =
       qualityLabelForHeight(profile.height) ||
       (profile.quality ?? '').trim() ||
       `档位 ${index + 1}`;
+    const displaySuffix = codecDisplaySuffix(family);
+    const shouldSuffix =
+      displaySuffix !== '' &&
+      (hasQualityCodecSuffix(profile.quality) ||
+        (collision && (family !== 'h264' || id !== plainHeightId)));
+    const label = shouldSuffix ? `${baseLabel} ${displaySuffix}` : baseLabel;
     const detail = [
       formatResolution(profile.width, profile.height),
       formatCodecLabel(profile.codec),
@@ -401,6 +555,23 @@ export function resolveHlsLevelIndex(
       )[0];
     return ultraHd?.levelIndex ?? -1;
   }
+  const codecToken = parseQualityCodecToken(raw);
+  if (codecToken) {
+    const matches = list
+      .filter(
+        (level) =>
+          Math.round(finitePositive(level.height)) === codecToken.height &&
+          hlsLevelCodecFamily(level) === codecToken.family,
+      )
+      .sort(
+        (left, right) =>
+          finitePositive(right.bitrate) - finitePositive(left.bitrate) ||
+          left.levelIndex - right.levelIndex,
+      );
+    if (matches.length > 0) {
+      return matches[0]!.levelIndex;
+    }
+  }
   const heightToken = /^(\d{3,4})p$/.exec(raw);
   if (heightToken) {
     return byHeight(Number(heightToken[1]));
@@ -457,18 +628,58 @@ export function resolveProfileForQuality(
           finitePositive(right.bitrateKbps) - finitePositive(left.bitrateKbps),
       )[0] ?? null;
 
+  const codecToken = parseQualityCodecToken(raw);
+  if (codecToken) {
+    const matches = list.filter((profile) => {
+      if (
+        (profile.quality ?? '').trim().toLowerCase() === raw &&
+        (profileCodecFamily(profile) === '' ||
+          profileCodecFamily(profile) === codecToken.family)
+      ) {
+        return true;
+      }
+      return (
+        Math.round(finitePositive(profile.height)) === codecToken.height &&
+        profileCodecFamily(profile) === codecToken.family
+      );
+    });
+    if (matches.length > 0) {
+      return best(matches);
+    }
+    const exactQuality = list.filter(
+      (profile) => (profile.quality ?? '').trim().toLowerCase() === raw,
+    );
+    return exactQuality.length > 0 ? best(exactQuality) : null;
+  }
   const byId = list.filter((profile) => profileQualityId(profile) === raw);
   if (byId.length > 0) {
-    return best(byId);
+    const exact = byId.filter(
+      (profile) =>
+        (profile.quality ?? '').trim().toLowerCase() === raw ||
+        profileCodecFamily(profile) === 'h264' ||
+        profileCodecFamily(profile) === '',
+    );
+    return best(exact.length > 0 ? exact : byId);
   }
   const heightToken = /^(\d{3,4})p(?:-p\d+)?$/.exec(raw);
   if (heightToken) {
     const height = Number(heightToken[1]);
+    const exactQuality = list.filter(
+      (profile) =>
+        (profile.quality ?? '').trim().toLowerCase() === raw &&
+        Math.round(finitePositive(profile.height)) === height,
+    );
+    if (exactQuality.length > 0) {
+      return best(exactQuality);
+    }
     const matches = list.filter(
       (profile) => Math.round(finitePositive(profile.height)) === height,
     );
     if (matches.length > 0) {
-      return best(matches);
+      const h264Matches = matches.filter(
+        (profile) => profileCodecFamily(profile) === 'h264',
+      );
+      return best(h264Matches.length > 0 ? h264Matches : matches);
     }
   }
   if (raw === '4k' || raw === 'uhd' || raw === '2160p') {

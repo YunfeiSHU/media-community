@@ -61,5 +61,19 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 	svc := service.NewVodService(usecase)
 	app := server.NewGRPCApp(grpcAddr, svc)
 	app.Reaper = server.NewUploadSessionReaperFromEnv(usecase)
+	if strings.TrimSpace(os.Getenv("CLICKHOUSE_HTTP_URL")) != "" {
+		store, storeOK := repo.(biz.TieredTranscodeStore)
+		hqClient, wfOK := workflow.(biz.HQWorkflowClient)
+		if storeOK && wfOK {
+			provider, err := data.NewClickHouseHeatProviderFromEnv()
+			if err != nil {
+				cleanup()
+				return nil, func() {}, err
+			}
+			heatCfg := server.LoadHeatEscalationConfigFromEnv()
+			heatUC := biz.NewHeatEscalationUsecase(provider, store, hqClient, heatCfg.Threshold, heatCfg.Window)
+			app.HeatScheduler = server.NewHeatEscalationScheduler(heatUC, heatCfg)
+		}
+	}
 	return app, cleanup, nil
 }

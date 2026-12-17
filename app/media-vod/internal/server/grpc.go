@@ -12,8 +12,9 @@ import (
 
 // GRPCApp wraps Kratos gRPC server for wire injection.
 type GRPCApp struct {
-	GRPC   *grpc.Server
-	Reaper *UploadSessionReaper
+	GRPC          *grpc.Server
+	Reaper        *UploadSessionReaper
+	HeatScheduler *HeatEscalationScheduler
 }
 
 // NewGRPCApp builds the Kratos gRPC server for media-vod.

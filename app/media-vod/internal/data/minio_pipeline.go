@@ -229,10 +229,11 @@ func sha256HexString(data string) string {
 // LocalTemporalClient simulates Temporal workflow submission in local dev and tests,
 // and optionally executes the real MinIO + ffmpeg HLS packaging pipeline.
 type LocalTemporalClient struct {
-	mu        syncWrapper
-	Submitted []string
-	repo      *MemoryVodRepo
-	minioCfg  MinioConfig
+	mu          syncWrapper
+	Submitted   []string
+	HQSubmitted []string
+	repo        *MemoryVodRepo
+	minioCfg    MinioConfig
 }
 
 type syncWrapper struct {
@@ -272,6 +273,16 @@ func (c *LocalTemporalClient) StartVodTranscodeDAG(_ context.Context, videoID, r
 	if c.minioCfg.RealPipelineEnabled && c.repo != nil {
 		go c.runRealMinioPipeline(videoID, rawObjectKey, enableDRM)
 	}
+	return wfID, nil
+}
+
+// StartVodHeatUpgradeDAG records the local stage-2 heat upgrade workflow
+// submission and returns its deterministic workflow id.
+func (c *LocalTemporalClient) StartVodHeatUpgradeDAG(_ context.Context, videoID, _ string, _ bool, _ int64) (string, error) {
+	c.mu.lock()
+	wfID := "wf-vod-hq-" + videoID
+	c.HQSubmitted = append(c.HQSubmitted, wfID)
+	c.mu.unlock()
 	return wfID, nil
 }
 

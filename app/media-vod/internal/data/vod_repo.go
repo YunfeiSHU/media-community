@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,7 @@ type MemoryVodRepo struct {
 	videos   map[string]*vodv1.VideoAsset
 	shaIndex map[string]string
 	sessions map[string]*memoryUploadSession
+	tiers    map[string]*memoryTierState
 }
 
 type memoryUploadSession struct {
@@ -29,16 +32,24 @@ type memoryUploadSession struct {
 	expiresAt time.Time
 }
 
+type memoryTierState struct {
+	stage       int16
+	heatScore   int64
+	hqUpdatedAt time.Time
+}
+
 // NewMemoryVodRepo initializes a MemoryVodRepo.
 func NewMemoryVodRepo() *MemoryVodRepo {
 	return &MemoryVodRepo{
 		videos:   make(map[string]*vodv1.VideoAsset),
 		shaIndex: make(map[string]string),
 		sessions: make(map[string]*memoryUploadSession),
+		tiers:    make(map[string]*memoryTierState),
 	}
 }
 
 var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
+var _ biz.TieredTranscodeStore = (*MemoryVodRepo)(nil)
 
 func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string) (*vodv1.VideoAsset, error) {
 	r.mu.RLock()
@@ -163,6 +174,30 @@ func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.Upda
 		v.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
 		return proto.Clone(v).(*vodv1.VideoAsset), nil
 	}
+	if v.GetStatus() == vodv1.VideoStatus_VIDEO_STATUS_READY {
+		// Stage-2 HQ callback on an already-live video: keep it READY, merge
+		// new profiles and advance transcode_stage to HQ_READY.
+		if hls := strings.TrimSpace(req.GetHlsManifestPath()); hls != "" {
+			v.HlsManifestPath = hls
+		}
+		if dash := strings.TrimSpace(req.GetDashManifestPath()); dash != "" {
+			v.DashManifestPath = dash
+		}
+		added := cloneProfiles(req.GetProfiles())
+		fallback := strings.TrimSpace(req.GetHlsManifestPath())
+		if fallback != "" {
+			for _, profile := range added {
+				if strings.TrimSpace(profile.GetPlaylistPath()) == "" {
+					profile.PlaylistPath = fallback
+				}
+			}
+		}
+		v.Profiles = mergeProfiles(v.Profiles, added)
+		state := r.ensureTierLocked(req.GetVideoId())
+		state.stage = biz.TranscodeStageHQReady
+		state.hqUpdatedAt = time.Now()
+		return proto.Clone(v).(*vodv1.VideoAsset), nil
+	}
 	v.Status = vodv1.VideoStatus_VIDEO_STATUS_AUDITING
 	v.DurationMs = req.GetDurationMs()
 	v.CoverUrl = req.GetCoverPath()
@@ -173,6 +208,151 @@ func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.Upda
 	v.WatermarkSeed = req.GetWatermarkSeed()
 	v.Profiles = req.GetProfiles()
 	return proto.Clone(v).(*vodv1.VideoAsset), nil
+}
+
+func (r *MemoryVodRepo) ensureTierLocked(videoID string) *memoryTierState {
+	if r.tiers == nil {
+		r.tiers = make(map[string]*memoryTierState)
+	}
+	state, ok := r.tiers[videoID]
+	if !ok || state == nil {
+		state = &memoryTierState{stage: biz.TranscodeStageFastOnly}
+		r.tiers[videoID] = state
+	}
+	if state.stage == 0 {
+		state.stage = biz.TranscodeStageFastOnly
+	}
+	return state
+}
+
+func cloneProfiles(profiles []*commonv1.MediaProfile) []*commonv1.MediaProfile {
+	out := make([]*commonv1.MediaProfile, 0, len(profiles))
+	for _, profile := range profiles {
+		if profile == nil {
+			continue
+		}
+		out = append(out, proto.Clone(profile).(*commonv1.MediaProfile))
+	}
+	return out
+}
+
+func profileMergeKey(profile *commonv1.MediaProfile) string {
+	if profile == nil {
+		return ""
+	}
+	return strings.TrimSpace(profile.GetQuality()) + "|" + strconv.Itoa(int(profile.GetCodec()))
+}
+
+func mergeProfiles(existing, added []*commonv1.MediaProfile) []*commonv1.MediaProfile {
+	merged := make([]*commonv1.MediaProfile, 0, len(existing)+len(added))
+	index := make(map[string]int, len(existing)+len(added))
+	for _, profile := range existing {
+		if profile == nil {
+			continue
+		}
+		key := profileMergeKey(profile)
+		clone := proto.Clone(profile).(*commonv1.MediaProfile)
+		if pos, ok := index[key]; ok {
+			merged[pos] = clone
+			continue
+		}
+		index[key] = len(merged)
+		merged = append(merged, clone)
+	}
+	for _, profile := range added {
+		if profile == nil {
+			continue
+		}
+		key := profileMergeKey(profile)
+		clone := proto.Clone(profile).(*commonv1.MediaProfile)
+		if pos, ok := index[key]; ok {
+			merged[pos] = clone
+			continue
+		}
+		index[key] = len(merged)
+		merged = append(merged, clone)
+	}
+	return merged
+}
+
+// ClaimHQUpgrade atomically claims a READY, FAST_ONLY video for HQ upgrading.
+func (r *MemoryVodRepo) ClaimHQUpgrade(_ context.Context, videoID string, heatScore int64) (*biz.HeatUpgradeCandidate, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.videos[videoID]
+	if !ok || v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+		return nil, false, nil
+	}
+	state := r.ensureTierLocked(videoID)
+	if state.stage != biz.TranscodeStageFastOnly {
+		return nil, false, nil
+	}
+	rawKey := ""
+	if session, ok := r.sessions[videoID]; ok && session != nil {
+		rawKey = session.rawKey
+	}
+	state.stage = biz.TranscodeStageHQQueued
+	state.heatScore = heatScore
+	return &biz.HeatUpgradeCandidate{
+		VideoID:      videoID,
+		RawObjectKey: rawKey,
+		EnableDRM:    v.GetDrmEnabled(),
+		HeatScore:    heatScore,
+	}, true, nil
+}
+
+// ReleaseHQUpgradeClaim rolls an undispatched HQ_QUEUED claim back to FAST_ONLY.
+func (r *MemoryVodRepo) ReleaseHQUpgradeClaim(_ context.Context, videoID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, ok := r.tiers[videoID]
+	if ok && state != nil && state.stage == biz.TranscodeStageHQQueued {
+		state.stage = biz.TranscodeStageFastOnly
+	}
+	return nil
+}
+
+// MarkHQReady advances a video to the HQ_READY transcode stage.
+func (r *MemoryVodRepo) MarkHQReady(_ context.Context, videoID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.videos[videoID]; !ok {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	state := r.ensureTierLocked(videoID)
+	state.stage = biz.TranscodeStageHQReady
+	state.hqUpdatedAt = time.Now()
+	return nil
+}
+
+// TranscodeStage returns the persisted tier stage for a video.
+func (r *MemoryVodRepo) TranscodeStage(videoID string) int16 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if state, ok := r.tiers[videoID]; ok && state != nil && state.stage != 0 {
+		return state.stage
+	}
+	return biz.TranscodeStageFastOnly
+}
+
+// HeatScore returns the persisted heat score for a video.
+func (r *MemoryVodRepo) HeatScore(videoID string) int64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if state, ok := r.tiers[videoID]; ok && state != nil {
+		return state.heatScore
+	}
+	return 0
+}
+
+// HQUpdatedAt returns the HQ completion timestamp for a video.
+func (r *MemoryVodRepo) HQUpdatedAt(videoID string) time.Time {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if state, ok := r.tiers[videoID]; ok && state != nil {
+		return state.hqUpdatedAt
+	}
+	return time.Time{}
 }
 
 func (r *MemoryVodRepo) UpdateAuditStatus(_ context.Context, videoID string, audit commonv1.MediaAuditStatus, status vodv1.VideoStatus) error {
