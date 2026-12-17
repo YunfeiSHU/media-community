@@ -1,0 +1,158 @@
+package biz
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	commonv1 "github.com/media-project/media-project/api/common/v1"
+	livev1 "github.com/media-project/media-project/api/live/v1"
+	"github.com/media-project/media-project/pkg/media/srs"
+)
+
+// LiveRepo manages live schema persistence.
+type LiveRepo interface {
+	CreateRoom(ctx context.Context, room *livev1.LiveRoom) error
+	GetRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error)
+	GetRoomByStream(ctx context.Context, app, stream string) (*livev1.LiveRoom, error)
+	SaveRoom(ctx context.Context, room *livev1.LiveRoom) error
+	RecordDVR(ctx context.Context, roomID, filePath, vodVideoID string) error
+	SetActiveClientID(ctx context.Context, roomID, clientID string) error
+	GetActiveClientID(ctx context.Context, roomID string) (string, error)
+}
+
+// VodTrigger converts recorded DVR files into VOD assets via media-vod.
+type VodTrigger interface {
+	CreateVodFromDVR(ctx context.Context, anchorUID, title, filePath string) (videoID string, err error)
+}
+
+// StreamController kicks active publishers in SRS / LiveKit.
+type StreamController interface {
+	KickSRSClient(ctx context.Context, clientID string) error
+}
+
+// LiveUsecase encapsulates live streaming and hook orchestration.
+type LiveUsecase struct {
+	repo       LiveRepo
+	vodTrigger VodTrigger
+	streamCtrl StreamController
+	pushDomain string
+}
+
+// NewLiveUsecase constructs LiveUsecase.
+func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamController) *LiveUsecase {
+	return &LiveUsecase{
+		repo:       repo,
+		vodTrigger: vodTrigger,
+		streamCtrl: streamCtrl,
+		pushDomain: "rtmp://localhost:1935",
+	}
+}
+
+// CreateRoom provisions a live room and generates its RTMP push URL.
+func (uc *LiveUsecase) CreateRoom(ctx context.Context, req *livev1.CreateRoomRequest) (*livev1.CreateRoomResponse, error) {
+	if req.GetAnchorUid() == "" || req.GetTitle() == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("anchor_uid and title are required")
+	}
+	maxSlots := req.GetMaxMicSlots()
+	if maxSlots <= 0 {
+		maxSlots = 8
+	}
+	roomID := "room_" + randHex(6)
+	streamKey := "sk_" + randHex(12)
+	room := &livev1.LiveRoom{
+		RoomId:      roomID,
+		AnchorUid:   req.GetAnchorUid(),
+		Title:       req.GetTitle(),
+		StreamKey:   streamKey,
+		Status:      livev1.RoomStatus_ROOM_STATUS_IDLE,
+		SrsApp:      "live",
+		SrsStream:   roomID,
+		MaxMicSlots: maxSlots,
+	}
+	if err := uc.repo.CreateRoom(ctx, room); err != nil {
+		return nil, err
+	}
+	return &livev1.CreateRoomResponse{
+		Room:    room,
+		PushUrl: fmt.Sprintf("%s/%s/%s?key=%s", uc.pushDomain, room.GetSrsApp(), room.GetSrsStream(), streamKey),
+	}, nil
+}
+
+// GetRoom fetches room state by ID.
+func (uc *LiveUsecase) GetRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error) {
+	if roomID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	return uc.repo.GetRoom(ctx, roomID)
+}
+
+// OnSrsPublish authenticates publisher stream_key and marks the room LIVE.
+// SRS treats code == 0 as allow and non-zero as reject.
+func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublishRequest) (*livev1.OnSrsPublishResponse, error) {
+	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
+	if err != nil {
+		return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return &livev1.OnSrsPublishResponse{Code: 403, Message: "room banned"}, nil
+	}
+	key := srs.ExtractStreamKey(req.GetParam())
+	if key == "" || key != room.GetStreamKey() {
+		return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid stream key"}, nil
+	}
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+	room.StartedAtUnix = time.Now().Unix()
+	if err := uc.repo.SaveRoom(ctx, room); err != nil {
+		return &livev1.OnSrsPublishResponse{Code: 500, Message: "persist error"}, nil
+	}
+	if req.GetClientId() != "" {
+		_ = uc.repo.SetActiveClientID(ctx, room.GetRoomId(), req.GetClientId())
+	}
+	return &livev1.OnSrsPublishResponse{Code: 0, Message: "ok"}, nil
+}
+
+// OnSrsUnpublish transitions a live room back to IDLE.
+func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpublishRequest) (*livev1.OnSrsUnpublishResponse, error) {
+	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
+	if err != nil {
+		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
+	}
+	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_BANNED {
+		room.Status = livev1.RoomStatus_ROOM_STATUS_IDLE
+	}
+	_ = uc.repo.SaveRoom(ctx, room)
+	return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ok"}, nil
+}
+
+// OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod.
+func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
+	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
+	if err != nil {
+		return &livev1.OnSrsDvrResponse{Code: 404, Message: "room not found"}, nil
+	}
+	if req.GetFile() == "" {
+		return &livev1.OnSrsDvrResponse{Code: 400, Message: "missing dvr file"}, nil
+	}
+	var vodID string
+	if uc.vodTrigger != nil {
+		vodID, err = uc.vodTrigger.CreateVodFromDVR(ctx, room.GetAnchorUid(), room.GetTitle()+" - 回放", req.GetFile())
+		if err != nil {
+			return &livev1.OnSrsDvrResponse{Code: 500, Message: "dvr trigger failed"}, nil
+		}
+		room.DvrVideoId = vodID
+		_ = uc.repo.SaveRoom(ctx, room)
+	}
+	_ = uc.repo.RecordDVR(ctx, room.GetRoomId(), req.GetFile(), vodID)
+	return &livev1.OnSrsDvrResponse{Code: 0, Message: "ok"}, nil
+}
+
+func randHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}

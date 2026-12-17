@@ -1,0 +1,55 @@
+package service
+
+import (
+	"context"
+
+	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
+	"github.com/media-project/media-project/app/bff-web/internal/biz"
+)
+
+// BffService adapts HTTP/JSON BFF requests onto biz.BffUsecase.
+type BffService struct {
+	bffwebv1.UnimplementedBffWebServiceServer
+	uc *biz.BffUsecase
+}
+
+// NewBffService constructs BffService.
+func NewBffService(uc *biz.BffUsecase) *BffService {
+	return &BffService{uc: uc}
+}
+
+func (s *BffService) CreateVodUpload(ctx context.Context, req *bffwebv1.CreateVodUploadRequest) (*bffwebv1.CreateVodUploadResponse, error) {
+	return s.uc.CreateVodUpload(ctx, req)
+}
+
+func (s *BffService) CompleteVodUpload(ctx context.Context, req *bffwebv1.CompleteVodUploadRequest) (*bffwebv1.CompleteVodUploadResponse, error) {
+	return s.uc.CompleteVodUpload(ctx, req)
+}
+
+func (s *BffService) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPlaybackRequest) (*bffwebv1.GetVodPlaybackResponse, error) {
+	return s.uc.GetVodPlayback(ctx, req)
+}
+
+func (s *BffService) ListVodVideos(ctx context.Context, req *bffwebv1.ListVodVideosRequest) (*bffwebv1.ListVodVideosResponse, error) {
+	return s.uc.ListVodVideos(ctx, req)
+}
+
+func (s *BffService) CreateLiveRoom(ctx context.Context, req *bffwebv1.CreateLiveRoomRequest) (*bffwebv1.CreateLiveRoomResponse, error) {
+	return s.uc.CreateLiveRoom(ctx, req)
+}
+
+func (s *BffService) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLiveRoomRequest) (*bffwebv1.EnterLiveRoomResponse, error) {
+	return s.uc.EnterLiveRoom(ctx, req)
+}
+
+func (s *BffService) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMicRequest) (*bffwebv1.JoinLinkMicResponse, error) {
+	return s.uc.JoinLinkMic(ctx, req)
+}
+
+func (s *BffService) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuRequest) (*bffwebv1.SendDanmakuResponse, error) {
+	return s.uc.SendDanmaku(ctx, req)
+}
+
+func (s *BffService) SendGift(ctx context.Context, req *bffwebv1.SendGiftRequest) (*bffwebv1.SendGiftResponse, error) {
+	return s.uc.SendGift(ctx, req)
+}

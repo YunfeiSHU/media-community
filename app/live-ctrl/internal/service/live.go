@@ -1,0 +1,43 @@
+package service
+
+import (
+	"context"
+
+	livev1 "github.com/media-project/media-project/api/live/v1"
+	"github.com/media-project/media-project/app/live-ctrl/internal/biz"
+)
+
+// LiveService implements gRPC & SRS/LiveKit internal webhook endpoints.
+type LiveService struct {
+	livev1.UnimplementedLiveServiceServer
+	uc *biz.LiveUsecase
+}
+
+// NewLiveService constructs LiveService.
+func NewLiveService(uc *biz.LiveUsecase) *LiveService {
+	return &LiveService{uc: uc}
+}
+
+func (s *LiveService) CreateRoom(ctx context.Context, req *livev1.CreateRoomRequest) (*livev1.CreateRoomResponse, error) {
+	return s.uc.CreateRoom(ctx, req)
+}
+
+func (s *LiveService) GetRoom(ctx context.Context, req *livev1.GetRoomRequest) (*livev1.GetRoomResponse, error) {
+	room, err := s.uc.GetRoom(ctx, req.GetRoomId())
+	if err != nil {
+		return nil, err
+	}
+	return &livev1.GetRoomResponse{Room: room}, nil
+}
+
+func (s *LiveService) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublishRequest) (*livev1.OnSrsPublishResponse, error) {
+	return s.uc.OnSrsPublish(ctx, req)
+}
+
+func (s *LiveService) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpublishRequest) (*livev1.OnSrsUnpublishResponse, error) {
+	return s.uc.OnSrsUnpublish(ctx, req)
+}
+
+func (s *LiveService) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
+	return s.uc.OnSrsDvr(ctx, req)
+}
