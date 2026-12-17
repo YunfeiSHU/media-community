@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   mapLiveSignedUrlToSrsProxy,
   mapVodSignedUrlToMinioProxy,
+  resolveCentrifugoWsUrl,
   resolveLiveStreamSources,
   resolveMinioAssetUrl,
   resolveVodHlsUrl,
@@ -153,4 +154,40 @@ test('selectFirstReadyVodVideo picks first ready MinIO asset and ignores non-rea
     { videoId: 'raw_ready', status: 'VIDEO_STATUS_READY' },
   ]);
   assert.equal(rawSelected?.videoId, 'raw_ready');
+});
+
+test('resolveCentrifugoWsUrl maps absolute and relative WS endpoints to proxy path', () => {
+  assert.equal(
+    resolveCentrifugoWsUrl('ws://localhost:8100/connection/websocket'),
+    '/centrifugo-ws/connection/websocket',
+  );
+  assert.equal(
+    resolveCentrifugoWsUrl('/connection/websocket'),
+    '/centrifugo-ws/connection/websocket',
+  );
+  assert.equal(
+    resolveCentrifugoWsUrl('ws://localhost:8100/centrifugo-ws/connection/websocket'),
+    '/centrifugo-ws/connection/websocket',
+  );
+  assert.equal(
+    resolveCentrifugoWsUrl('ws://localhost:8100/connection/websocket?format=json'),
+    '/centrifugo-ws/connection/websocket?format=json',
+  );
+  assert.equal(resolveCentrifugoWsUrl(''), '');
+  assert.equal(resolveCentrifugoWsUrl('   '), '');
+
+  assert.equal(
+    resolveCentrifugoWsUrl('ws://localhost:8100/connection/websocket', {
+      protocol: 'http:',
+      host: '127.0.0.1:5173',
+    }),
+    'ws://127.0.0.1:5173/centrifugo-ws/connection/websocket',
+  );
+  assert.equal(
+    resolveCentrifugoWsUrl('/connection/websocket', {
+      protocol: 'https:',
+      host: 'portal.example.com',
+    }),
+    'wss://portal.example.com/centrifugo-ws/connection/websocket',
+  );
 });

@@ -17,13 +17,14 @@ func main() {
 	if hookAddr == "" {
 		hookAddr = ":8001"
 	}
-	srvs, err := initLiveServers(server.ServerConfig{
+	srvs, cleanup, err := initLiveServersFromEnv(server.ServerConfig{
 		GRPCAddr:    grpcAddr,
 		WebhookAddr: hookAddr,
 	})
 	if err != nil {
 		log.Fatalf("wire init failed: %v", err)
 	}
+	defer cleanup()
 	app := kratos.New(
 		kratos.Name("live-ctrl"),
 		kratos.Server(srvs.GRPC, srvs.WebhookHTTP),

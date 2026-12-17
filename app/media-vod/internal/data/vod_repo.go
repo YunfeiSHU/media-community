@@ -147,6 +147,20 @@ func (r *MemoryVodRepo) RegisterReadySHA256(sha, videoID string) {
 	r.shaIndex[sha] = videoID
 }
 
+// SetVideoSHA256 implements biz.OptionalVideoSHAStore for in-memory uploads.
+func (r *MemoryVodRepo) SetVideoSHA256(_ context.Context, videoID, sha string) error {
+	if sha == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.videos[videoID]; !ok {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	r.shaIndex[sha] = videoID
+	return nil
+}
+
 // MinioStorageSigner issues S3/MinIO AWS SigV4 presigned PUT URLs and tusd endpoints.
 type MinioStorageSigner struct {
 	Endpoint    string

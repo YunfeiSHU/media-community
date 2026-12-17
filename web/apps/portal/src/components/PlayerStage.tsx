@@ -96,6 +96,7 @@ export interface PlayerStageProps {
   onToggleEffects?: () => void;
   reducedMotion: boolean;
   showSpritePreview?: boolean;
+  spriteUrl?: string;
   subtitleLabel?: string;
   onCycleSubtitle?: () => void;
   overlayTopLeft?: ReactNode;
@@ -164,6 +165,7 @@ export function PlayerStage(props: PlayerStageProps) {
     onToggleEffects,
     reducedMotion,
     showSpritePreview = false,
+    spriteUrl,
     subtitleLabel,
     onCycleSubtitle,
     overlayTopLeft,
@@ -925,7 +927,12 @@ export function PlayerStage(props: PlayerStageProps) {
                 className="sprite-preview-pop"
                 style={{ left: `${clamp(hoverRatio * 100, 8, 92)}%` }}
               >
-                <SpritePreview cover={cover} seed={seed} frameIndex={hoverFrame} />
+                <SpritePreview
+                  cover={cover}
+                  seed={seed}
+                  frameIndex={hoverFrame}
+                  spriteUrl={spriteUrl}
+                />
                 <span className="sprite-preview-time tabular-nums">{formatClock(hoverRatio * duration)}</span>
               </div>
             ) : null}

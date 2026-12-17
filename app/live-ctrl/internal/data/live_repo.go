@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -10,6 +11,8 @@ import (
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/pkg/media/livekit"
 	"github.com/media-project/media-project/pkg/media/srs"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -124,11 +127,44 @@ func (r *MemoryLiveRepo) GetActiveClientID(_ context.Context, roomID string) (st
 // VodRPCTrigger invokes media-vod's gRPC interface to register DVR recordings as VOD.
 type VodRPCTrigger struct {
 	Client vodv1.VodServiceClient
+	conn   *grpc.ClientConn
 }
 
-// NewVodRPCTrigger creates a VodRPCTrigger (nil client falls back to local recording ID).
+// NewVodRPCTrigger creates a VodRPCTrigger. When VOD_GRPC_ADDR is configured
+// it dials media-vod and injects a real vodv1.VodServiceClient; otherwise the
+// nil client falls back to the local recording ID.
 func NewVodRPCTrigger() *VodRPCTrigger {
-	return &VodRPCTrigger{}
+	trigger := &VodRPCTrigger{}
+	if addr := strings.TrimSpace(os.Getenv("VOD_GRPC_ADDR")); addr != "" {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err == nil {
+			trigger.conn = conn
+			trigger.Client = vodv1.NewVodServiceClient(conn)
+		}
+	}
+	return trigger
+}
+
+// NewVodRPCTriggerWithAddr creates a VodRPCTrigger dialing the given media-vod address.
+func NewVodRPCTriggerWithAddr(addr string) *VodRPCTrigger {
+	trigger := &VodRPCTrigger{}
+	if addr = strings.TrimSpace(addr); addr != "" {
+		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err == nil {
+			trigger.conn = conn
+			trigger.Client = vodv1.NewVodServiceClient(conn)
+		}
+	}
+	return trigger
+}
+
+// Close releases the underlying gRPC connection, if any.
+func (v *VodRPCTrigger) Close() {
+	if v != nil && v.conn != nil {
+		_ = v.conn.Close()
+		v.conn = nil
+		v.Client = nil
+	}
 }
 
 func (v *VodRPCTrigger) CreateVodFromDVR(ctx context.Context, anchorUID, title, filePath string) (string, error) {

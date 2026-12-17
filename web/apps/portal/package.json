@@ -12,6 +12,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "centrifuge": "^5.8.0",
     "hls.js": "^1.7.5",
     "lucide-react": "^0.544.0",
     "mpegts.js": "^1.8.2",

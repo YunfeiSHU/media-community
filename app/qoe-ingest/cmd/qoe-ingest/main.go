@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/go-kratos/kratos/v2"
+	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/media-project/media-project/app/qoe-ingest/internal/server"
 )
 
@@ -17,16 +18,21 @@ func main() {
 	if httpAddr == "" {
 		httpAddr = ":8003"
 	}
-	srvs, err := initQoeServers(server.ServerConfig{
+	runtime, err := initQoeRuntime(server.ServerConfig{
 		GRPCAddr: grpcAddr,
 		HTTPAddr: httpAddr,
 	})
 	if err != nil {
 		log.Fatalf("wire init failed: %v", err)
 	}
+	defer runtime.Close()
+	servers := []transport.Server{runtime.Servers.GRPC, runtime.Servers.HTTP}
+	if runtime.Consumer != nil {
+		servers = append(servers, runtime.Consumer)
+	}
 	app := kratos.New(
 		kratos.Name("qoe-ingest"),
-		kratos.Server(srvs.GRPC, srvs.HTTP),
+		kratos.Server(servers...),
 	)
 	if err := app.Run(); err != nil {
 		log.Fatalf("qoe-ingest exited: %v", err)

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS qoe_player_metrics
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(event_time)
 ORDER BY (cdn_provider, region, isp, player_kernel, codec, event_time)
-TTL event_time + INTERVAL 30 DAY
+TTL toDateTime(event_time) + INTERVAL 30 DAY
 SETTINGS index_granularity = 8192;
 
 -- Minute-level aggregation target table. P95/avg TTFF are stored as aggregate
@@ -81,12 +81,26 @@ SELECT
     isp,
     player_kernel,
     codec,
-    sum(sample_count) AS sample_count,
-    sum(stall_samples) AS stall_samples,
-    sum(error_samples) AS error_samples,
-    if(sum(sample_count) = 0, 0, sum(stall_samples) / sum(sample_count)) AS stall_rate,
-    if(sum(sample_count) = 0, 0, sum(error_samples) / sum(sample_count)) AS error_rate,
-    quantileMerge(0.95)(ttff_p95_state) AS ttff_p95_ms,
-    avgMerge(ttff_avg_state) AS ttff_avg_ms
-FROM qoe_cdn_1m
-GROUP BY event_minute, cdn_provider, region, isp, player_kernel, codec;
+    sample_count,
+    stall_samples,
+    error_samples,
+    if(sample_count = 0, 0, stall_samples / sample_count) AS stall_rate,
+    if(sample_count = 0, 0, error_samples / sample_count) AS error_rate,
+    ttff_p95_ms,
+    ttff_avg_ms
+FROM (
+    SELECT
+        event_minute,
+        cdn_provider,
+        region,
+        isp,
+        player_kernel,
+        codec,
+        sum(sample_count) AS sample_count,
+        sum(stall_samples) AS stall_samples,
+        sum(error_samples) AS error_samples,
+        quantileMerge(0.95)(ttff_p95_state) AS ttff_p95_ms,
+        avgMerge(ttff_avg_state) AS ttff_avg_ms
+    FROM qoe_cdn_1m
+    GROUP BY event_minute, cdn_provider, region, isp, player_kernel, codec
+);

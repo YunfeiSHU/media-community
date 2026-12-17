@@ -34,6 +34,13 @@ const minioVodProxy = {
   rewrite: (requestPath: string) => requestPath.replace(/^\/minio-vod/, ''),
 };
 
+const centrifugoWsProxy = {
+  target: process.env.VITE_CENTRIFUGO_TARGET || 'http://127.0.0.1:8100',
+  changeOrigin: true,
+  ws: true,
+  rewrite: (requestPath: string) => requestPath.replace(/^\/centrifugo-ws/, ''),
+};
+
 function localMediaPlugin(): Plugin {
   return {
     name: 'portal-local-media-server',
@@ -78,6 +85,7 @@ export default defineConfig({
       '^/live/[^?#]+\\.(flv|m3u8|ts)(\\?.*)?$': srsRootLiveProxy,
       '/srs-api': srsApiProxy,
       '/minio-vod': minioVodProxy,
+      '/centrifugo-ws': centrifugoWsProxy,
     },
   },
   preview: {
@@ -97,6 +105,7 @@ export default defineConfig({
       '^/live/[^?#]+\\.(flv|m3u8|ts)(\\?.*)?$': srsRootLiveProxy,
       '/srs-api': srsApiProxy,
       '/minio-vod': minioVodProxy,
+      '/centrifugo-ws': centrifugoWsProxy,
     },
   },
 });

@@ -752,6 +752,56 @@
   color: #cbd5e1;
 }
 
+.live-ws-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #0f1115;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 10.5px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.live-ws-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.live-ws-status.is-connected {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.live-ws-status.is-connected .live-ws-dot {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+}
+
+.live-ws-status.is-connecting,
+.live-ws-status.is-reconnecting {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.live-ws-status.is-connecting .live-ws-dot,
+.live-ws-status.is-reconnecting .live-ws-dot {
+  background: #f59e0b;
+}
+
+.live-ws-status.is-error {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.live-ws-status.is-error .live-ws-dot {
+  background: #ef4444;
+}
+
 .live-header-actions {
   display: flex;
   align-items: center;

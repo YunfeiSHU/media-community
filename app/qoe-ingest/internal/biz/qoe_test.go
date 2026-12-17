@@ -304,7 +304,7 @@ func TestClickHouseQoeDDLCompliance(t *testing.T) {
 		"create table if not exists qoe_player_metrics",
 		"engine = mergetree",
 		"partition by toyyyymmdd(event_time)",
-		"ttl event_time + interval 30 day",
+		"ttl todatetime(event_time) + interval 30 day",
 		"resource_id",
 		"cdn_provider",
 		"ttff_ms",

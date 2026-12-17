@@ -1,0 +1,152 @@
+package data
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/media-project/media-project/app/media-vod/internal/biz"
+	"go.temporal.io/sdk/client"
+)
+
+const (
+	// VodTranscodeWorkflowName is the Temporal workflow type shared with transcode-worker.
+	VodTranscodeWorkflowName = "VodTranscodeWorkflow"
+	// VodTranscodeTaskQueue is the Temporal task queue consumed by transcode-worker.
+	VodTranscodeTaskQueue = "vod-transcode"
+)
+
+// VodTranscodeInput is the workflow input passed from media-vod to transcode-worker.
+type VodTranscodeInput struct {
+	VideoID      string `json:"video_id"`
+	RawObjectKey string `json:"raw_object_key"`
+	EnableDRM    bool   `json:"enable_drm"`
+}
+
+// MarshalJSON emits both snake_case and Go field-name keys so heterogeneous
+// Temporal workers/clients can decode the payload reliably.
+func (i VodTranscodeInput) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"VideoID":        i.VideoID,
+		"video_id":       i.VideoID,
+		"RawObjectKey":   i.RawObjectKey,
+		"raw_object_key": i.RawObjectKey,
+		"EnableDRM":      i.EnableDRM,
+		"enable_drm":     i.EnableDRM,
+	})
+}
+
+// UnmarshalJSON accepts both snake_case and Go field-name keys.
+func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		VideoID      string `json:"VideoID"`
+		VideoIDLower string `json:"video_id"`
+		RawObjectKey string `json:"RawObjectKey"`
+		RawObjectLow string `json:"raw_object_key"`
+		EnableDRM    bool   `json:"EnableDRM"`
+		EnableDRMLow bool   `json:"enable_drm"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	i.VideoID = raw.VideoID
+	if i.VideoID == "" {
+		i.VideoID = raw.VideoIDLower
+	}
+	i.RawObjectKey = raw.RawObjectKey
+	if i.RawObjectKey == "" {
+		i.RawObjectKey = raw.RawObjectLow
+	}
+	i.EnableDRM = raw.EnableDRM || raw.EnableDRMLow
+	return nil
+}
+
+// TemporalWorkflowClient implements biz.WorkflowClient using the real Temporal
+// Go SDK when TEMPORAL_ADDR is configured, falling back to LocalTemporalClient
+// for local development and tests.
+type TemporalWorkflowClient struct {
+	sdk       client.Client
+	taskQueue string
+	fallback  *LocalTemporalClient
+}
+
+var _ biz.WorkflowClient = (*TemporalWorkflowClient)(nil)
+
+// NewTemporalWorkflowClient reads TEMPORAL_ADDR and dials Temporal when set.
+// When TEMPORAL_ADDR is empty it behaves like LocalTemporalClient.
+func NewTemporalWorkflowClient() (*TemporalWorkflowClient, error) {
+	addr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR"))
+	taskQueue := strings.TrimSpace(os.Getenv("TEMPORAL_TASK_QUEUE"))
+	if taskQueue == "" {
+		taskQueue = VodTranscodeTaskQueue
+	}
+	c := &TemporalWorkflowClient{taskQueue: taskQueue}
+	if addr == "" {
+		c.fallback = NewLocalTemporalClient()
+		return c, nil
+	}
+	sdkClient, err := client.Dial(client.Options{HostPort: addr})
+	if err != nil {
+		return nil, fmt.Errorf("temporal: dial %s: %w", addr, err)
+	}
+	c.sdk = sdkClient
+	return c, nil
+}
+
+// NewTemporalWorkflowClientWithClient wraps an injected Temporal SDK client.
+func NewTemporalWorkflowClientWithClient(sdkClient client.Client, taskQueue string) *TemporalWorkflowClient {
+	if strings.TrimSpace(taskQueue) == "" {
+		taskQueue = VodTranscodeTaskQueue
+	}
+	return &TemporalWorkflowClient{sdk: sdkClient, taskQueue: taskQueue}
+}
+
+// AttachRepo wires a MemoryVodRepo into the local fallback pipeline.
+func (c *TemporalWorkflowClient) AttachRepo(repo *MemoryVodRepo) {
+	if c == nil || repo == nil {
+		return
+	}
+	if c.fallback == nil {
+		c.fallback = NewLocalTemporalClient()
+	}
+	c.fallback.AttachRepo(repo)
+}
+
+// StartVodTranscodeDAG starts the real "VodTranscodeWorkflow" on task queue
+// "vod-transcode" when Temporal is configured, otherwise delegates locally.
+func (c *TemporalWorkflowClient) StartVodTranscodeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("temporal: workflow client is nil")
+	}
+	if c.sdk == nil {
+		if c.fallback != nil {
+			return c.fallback.StartVodTranscodeDAG(ctx, videoID, rawObjectKey, enableDRM)
+		}
+		return "", fmt.Errorf("temporal: TEMPORAL_ADDR is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts := client.StartWorkflowOptions{
+		ID:        "wf-vod-" + videoID,
+		TaskQueue: c.taskQueue,
+	}
+	run, err := c.sdk.ExecuteWorkflow(ctx, opts, VodTranscodeWorkflowName, VodTranscodeInput{
+		VideoID:      videoID,
+		RawObjectKey: rawObjectKey,
+		EnableDRM:    enableDRM,
+	})
+	if err != nil {
+		return "", fmt.Errorf("temporal: start %s: %w", VodTranscodeWorkflowName, err)
+	}
+	return run.GetID(), nil
+}
+
+// Close releases the underlying Temporal client.
+func (c *TemporalWorkflowClient) Close() {
+	if c != nil && c.sdk != nil {
+		c.sdk.Close()
+	}
+}

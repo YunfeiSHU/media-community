@@ -38,6 +38,12 @@ type StorageSigner interface {
 	PresignUpload(ctx context.Context, ownerUID, videoID, filename string, sizeBytes int64) (UploadPresign, error)
 }
 
+// OptionalVideoSHAStore is an optional extension implemented by durable repos
+// that can persist the upload request's SHA256 for instant-hit deduplication.
+type OptionalVideoSHAStore interface {
+	SetVideoSHA256(ctx context.Context, videoID, sha256 string) error
+}
+
 // WorkflowClient triggers Temporal transcoding DAGs asynchronously.
 type WorkflowClient interface {
 	StartVodTranscodeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool) (workflowID string, err error)
@@ -130,6 +136,11 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	}
 	if err := uc.repo.CreateVideo(ctx, asset); err != nil {
 		return nil, err
+	}
+	if shaStore, ok := uc.repo.(OptionalVideoSHAStore); ok && req.GetSha256() != "" {
+		if err := shaStore.SetVideoSHA256(ctx, videoID, req.GetSha256()); err != nil {
+			return nil, err
+		}
 	}
 
 	presign, err := uc.signer.PresignUpload(ctx, req.GetOwnerUid(), videoID, req.GetFilename(), req.GetSizeBytes())

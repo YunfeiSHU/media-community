@@ -1,0 +1,504 @@
+package data
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	commonv1 "github.com/media-project/media-project/api/common/v1"
+	vodv1 "github.com/media-project/media-project/api/vod/v1"
+	"github.com/media-project/media-project/app/media-vod/internal/biz"
+)
+
+// PostgresVodRepo implements biz.VodRepo against the isolated vod PostgreSQL schema.
+type PostgresVodRepo struct {
+	pool     *pgxpool.Pool
+	ownsPool bool
+}
+
+var _ biz.VodRepo = (*PostgresVodRepo)(nil)
+var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
+
+// NewPostgresVodRepo wraps an existing pgxpool.Pool.
+func NewPostgresVodRepo(pool *pgxpool.Pool) *PostgresVodRepo {
+	return &PostgresVodRepo{pool: pool}
+}
+
+// NewPostgresVodRepoWithDSN connects to PostgreSQL and verifies connectivity.
+func NewPostgresVodRepoWithDSN(ctx context.Context, dsn string) (*PostgresVodRepo, error) {
+	dsn = strings.TrimSpace(dsn)
+	if dsn == "" {
+		return nil, errors.New("vod: DATABASE_URL is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("vod: create postgres pool: %w", err)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("vod: ping postgres: %w", err)
+	}
+	return &PostgresVodRepo{pool: pool, ownsPool: true}, nil
+}
+
+// Pool returns the underlying connection pool.
+func (r *PostgresVodRepo) Pool() *pgxpool.Pool {
+	if r == nil {
+		return nil
+	}
+	return r.pool
+}
+
+// Close releases the pool when this repo created it.
+func (r *PostgresVodRepo) Close() {
+	if r == nil || r.pool == nil {
+		return
+	}
+	if r.ownsPool {
+		r.pool.Close()
+	}
+}
+
+const vodVideoColumns = `video_id, owner_uid, title, description, sha256, status, audit_status,
+	duration_ms, cover_path, sprite_path, dash_manifest_path, hls_manifest_path,
+	drm_enabled, watermark_seed, created_at, updated_at`
+
+func (r *PostgresVodRepo) FindReadyBySHA256(ctx context.Context, sha256 string) (*vodv1.VideoAsset, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+vodVideoColumns+` FROM vod.videos WHERE sha256 = $1 AND status = $2 LIMIT 1`,
+		strings.TrimSpace(sha256), int16(vodv1.VideoStatus_VIDEO_STATUS_READY),
+	)
+	asset, err := scanVodVideo(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for sha256")
+		}
+		return nil, fmt.Errorf("vod: find ready video by sha256: %w", err)
+	}
+	if err := r.loadProfiles(ctx, asset); err != nil {
+		return nil, err
+	}
+	return asset, nil
+}
+
+func (r *PostgresVodRepo) CreateVideo(ctx context.Context, asset *vodv1.VideoAsset) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	if asset == nil || strings.TrimSpace(asset.GetVideoId()) == "" {
+		return errors.New("vod: video_id is required")
+	}
+	createdAt := time.Now()
+	if asset.GetCreatedAtUnix() > 0 {
+		createdAt = time.Unix(asset.GetCreatedAtUnix(), 0)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("vod: begin create video tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO vod.videos (
+			video_id, owner_uid, title, description, sha256, status, audit_status,
+			duration_ms, cover_path, sprite_path, dash_manifest_path, hls_manifest_path,
+			drm_enabled, watermark_seed, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())`,
+		asset.GetVideoId(),
+		asset.GetOwnerUid(),
+		asset.GetTitle(),
+		asset.GetDescription(),
+		"",
+		int16(asset.GetStatus()),
+		int16(asset.GetAuditStatus()),
+		asset.GetDurationMs(),
+		asset.GetCoverUrl(),
+		asset.GetSpriteUrl(),
+		asset.GetDashManifestPath(),
+		asset.GetHlsManifestPath(),
+		asset.GetDrmEnabled(),
+		asset.GetWatermarkSeed(),
+		createdAt,
+	)
+	if err != nil {
+		return fmt.Errorf("vod: create video: %w", err)
+	}
+	if err := upsertProfiles(ctx, tx, asset.GetVideoId(), asset.GetProfiles(), asset.GetHlsManifestPath()); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("vod: commit create video: %w", err)
+	}
+	return nil
+}
+
+// SetVideoSHA256 persists the SHA256 hash supplied with an upload session.
+func (r *PostgresVodRepo) SetVideoSHA256(ctx context.Context, videoID, sha256 string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE vod.videos SET sha256 = $2, updated_at = NOW() WHERE video_id = $1`,
+		videoID, strings.TrimSpace(sha256),
+	)
+	if err != nil {
+		return fmt.Errorf("vod: set video sha256: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	return nil
+}
+
+func (r *PostgresVodRepo) GetVideo(ctx context.Context, videoID string) (*vodv1.VideoAsset, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	row := r.pool.QueryRow(ctx, `SELECT `+vodVideoColumns+` FROM vod.videos WHERE video_id = $1`, videoID)
+	asset, err := scanVodVideo(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+		}
+		return nil, fmt.Errorf("vod: get video: %w", err)
+	}
+	if err := r.loadProfiles(ctx, asset); err != nil {
+		return nil, err
+	}
+	return asset, nil
+}
+
+func (r *PostgresVodRepo) ListVideos(ctx context.Context, ownerUID string, onlyReady bool, page, pageSize int32) ([]*vodv1.VideoAsset, int64, error) {
+	if r == nil || r.pool == nil {
+		return nil, 0, errors.New("vod: postgres pool is not configured")
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	where := []string{"1=1"}
+	args := make([]any, 0, 4)
+	if ownerUID = strings.TrimSpace(ownerUID); ownerUID != "" {
+		args = append(args, ownerUID)
+		where = append(where, fmt.Sprintf("owner_uid = $%d", len(args)))
+	}
+	if onlyReady {
+		args = append(args, int16(vodv1.VideoStatus_VIDEO_STATUS_READY))
+		where = append(where, fmt.Sprintf("status = $%d", len(args)))
+	}
+	whereSQL := strings.Join(where, " AND ")
+
+	var total int64
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM vod.videos WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("vod: count videos: %w", err)
+	}
+
+	limitArg := len(args) + 1
+	offsetArg := len(args) + 2
+	listArgs := append(append([]any(nil), args...), pageSize, int64(page-1)*int64(pageSize))
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+vodVideoColumns+` FROM vod.videos WHERE `+whereSQL+
+			fmt.Sprintf(" ORDER BY created_at DESC, video_id DESC LIMIT $%d OFFSET $%d", limitArg, offsetArg),
+		listArgs...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("vod: list videos: %w", err)
+	}
+	defer rows.Close()
+	items := make([]*vodv1.VideoAsset, 0)
+	for rows.Next() {
+		asset, err := scanVodVideo(rows)
+		if err != nil {
+			return nil, 0, fmt.Errorf("vod: scan listed video: %w", err)
+		}
+		items = append(items, asset)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("vod: iterate videos: %w", err)
+	}
+	for _, item := range items {
+		if err := r.loadProfiles(ctx, item); err != nil {
+			return nil, 0, err
+		}
+	}
+	return items, total, nil
+}
+
+func (r *PostgresVodRepo) SaveUploadSession(ctx context.Context, videoID, ownerUID, rawKey string, sizeBytes int64, expiresAt time.Time) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	if sizeBytes < 0 {
+		sizeBytes = 0
+	}
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().Add(15 * time.Minute)
+	}
+	sessionID := "sess_" + randomIDHex(8)
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO vod.upload_sessions (
+			session_id, video_id, owner_uid, raw_object_key, size_bytes, completed, expires_at
+		) VALUES ($1,$2,$3,$4,$5,FALSE,$6)`,
+		sessionID, videoID, ownerUID, rawKey, sizeBytes, expiresAt,
+	)
+	if err != nil {
+		return fmt.Errorf("vod: save upload session: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresVodRepo) MarkUploadCompleted(ctx context.Context, videoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("vod: begin mark upload completed tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx,
+		`UPDATE vod.videos SET status = $2, updated_at = NOW() WHERE video_id = $1`,
+		videoID, int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+	)
+	if err != nil {
+		return fmt.Errorf("vod: mark video transcoding: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE vod.upload_sessions SET completed = TRUE WHERE video_id = $1`, videoID,
+	); err != nil {
+		return fmt.Errorf("vod: mark upload session completed: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("vod: commit mark upload completed: %w", err)
+	}
+	return nil
+}
+
+func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.UpdateTranscodeResultRequest) (*vodv1.VideoAsset, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	if req == nil || strings.TrimSpace(req.GetVideoId()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("vod: begin update transcode tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if !req.GetSuccess() {
+		tag, err := tx.Exec(ctx, `
+			UPDATE vod.videos
+			SET status = $2, updated_at = NOW()
+			WHERE video_id = $1`,
+			req.GetVideoId(), int16(vodv1.VideoStatus_VIDEO_STATUS_FAILED),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("vod: mark transcode failed: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", req.GetVideoId())
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, fmt.Errorf("vod: commit transcode failure: %w", err)
+		}
+		return r.GetVideo(ctx, req.GetVideoId())
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE vod.videos
+		SET status = $2,
+			duration_ms = $3,
+			cover_path = $4,
+			sprite_path = $5,
+			dash_manifest_path = $6,
+			hls_manifest_path = $7,
+			drm_enabled = $8,
+			watermark_seed = $9,
+			updated_at = NOW()
+		WHERE video_id = $1`,
+		req.GetVideoId(),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_AUDITING),
+		req.GetDurationMs(),
+		req.GetCoverPath(),
+		req.GetSpritePath(),
+		req.GetDashManifestPath(),
+		req.GetHlsManifestPath(),
+		req.GetDrmEnabled(),
+		req.GetWatermarkSeed(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("vod: update transcode result: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", req.GetVideoId())
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM vod.video_profiles WHERE video_id = $1`, req.GetVideoId()); err != nil {
+		return nil, fmt.Errorf("vod: clear video profiles: %w", err)
+	}
+	if err := upsertProfiles(ctx, tx, req.GetVideoId(), req.GetProfiles(), req.GetHlsManifestPath()); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("vod: commit transcode result: %w", err)
+	}
+	return r.GetVideo(ctx, req.GetVideoId())
+}
+
+func (r *PostgresVodRepo) UpdateAuditStatus(ctx context.Context, videoID string, audit commonv1.MediaAuditStatus, status vodv1.VideoStatus) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE vod.videos
+		SET audit_status = $2, status = $3, updated_at = NOW()
+		WHERE video_id = $1`,
+		videoID, int16(audit), int16(status),
+	)
+	if err != nil {
+		return fmt.Errorf("vod: update audit status: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanVodVideo(row rowScanner) (*vodv1.VideoAsset, error) {
+	var (
+		asset       vodv1.VideoAsset
+		sha256      string
+		status      int16
+		auditStatus int16
+		createdAt   time.Time
+		updatedAt   time.Time
+	)
+	err := row.Scan(
+		&asset.VideoId,
+		&asset.OwnerUid,
+		&asset.Title,
+		&asset.Description,
+		&sha256,
+		&status,
+		&auditStatus,
+		&asset.DurationMs,
+		&asset.CoverUrl,
+		&asset.SpriteUrl,
+		&asset.DashManifestPath,
+		&asset.HlsManifestPath,
+		&asset.DrmEnabled,
+		&asset.WatermarkSeed,
+		&createdAt,
+		&updatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	asset.Status = vodv1.VideoStatus(status)
+	asset.AuditStatus = commonv1.MediaAuditStatus(auditStatus)
+	if !createdAt.IsZero() {
+		asset.CreatedAtUnix = createdAt.Unix()
+	}
+	_ = sha256
+	_ = updatedAt
+	return &asset, nil
+}
+
+func (r *PostgresVodRepo) loadProfiles(ctx context.Context, asset *vodv1.VideoAsset) error {
+	if asset == nil {
+		return nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT quality, width, height, bitrate_kbps, codec, playlist_path
+		FROM vod.video_profiles
+		WHERE video_id = $1
+		ORDER BY id ASC`, asset.GetVideoId())
+	if err != nil {
+		return fmt.Errorf("vod: query video profiles: %w", err)
+	}
+	defer rows.Close()
+	profiles := make([]*commonv1.MediaProfile, 0)
+	for rows.Next() {
+		var (
+			p            commonv1.MediaProfile
+			codec        int16
+			playlistPath string
+		)
+		if err := rows.Scan(&p.Quality, &p.Width, &p.Height, &p.BitrateKbps, &codec, &playlistPath); err != nil {
+			return fmt.Errorf("vod: scan video profile: %w", err)
+		}
+		p.Codec = commonv1.VideoCodec(codec)
+		p.PlaylistPath = playlistPath
+		profiles = append(profiles, &p)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("vod: iterate video profiles: %w", err)
+	}
+	asset.Profiles = profiles
+	return nil
+}
+
+func upsertProfiles(ctx context.Context, tx pgx.Tx, videoID string, profiles []*commonv1.MediaProfile, fallbackPlaylist string) error {
+	for _, profile := range profiles {
+		if profile == nil {
+			continue
+		}
+		playlistPath := strings.TrimSpace(profile.GetPlaylistPath())
+		if playlistPath == "" {
+			playlistPath = fallbackPlaylist
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO vod.video_profiles (
+				video_id, quality, width, height, bitrate_kbps, codec, playlist_path
+			) VALUES ($1,$2,$3,$4,$5,$6,$7)
+			ON CONFLICT (video_id, quality, codec) DO UPDATE SET
+				width = EXCLUDED.width,
+				height = EXCLUDED.height,
+				bitrate_kbps = EXCLUDED.bitrate_kbps,
+				playlist_path = EXCLUDED.playlist_path`,
+			videoID,
+			profile.GetQuality(),
+			profile.GetWidth(),
+			profile.GetHeight(),
+			profile.GetBitrateKbps(),
+			int16(profile.GetCodec()),
+			playlistPath,
+		)
+		if err != nil {
+			return fmt.Errorf("vod: upsert video profile %s: %w", profile.GetQuality(), err)
+		}
+	}
+	return nil
+}
+
+func randomIDHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}

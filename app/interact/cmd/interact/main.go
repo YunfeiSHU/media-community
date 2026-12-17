@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/go-kratos/kratos/v2"
+	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/media-project/media-project/app/interact/internal/server"
 )
 
@@ -13,13 +14,18 @@ func main() {
 	if grpcAddr == "" {
 		grpcAddr = ":9003"
 	}
-	srvs, err := initInteractServers(server.ServerConfig{GRPCAddr: grpcAddr})
+	runtime, err := initInteractRuntime(server.ServerConfig{GRPCAddr: grpcAddr})
 	if err != nil {
 		log.Fatalf("wire init failed: %v", err)
 	}
+	defer runtime.Close()
+	servers := []transport.Server{runtime.Servers.GRPC, runtime.Servers.Aggregator}
+	if runtime.Consumer != nil {
+		servers = append(servers, runtime.Consumer)
+	}
 	app := kratos.New(
 		kratos.Name("interact"),
-		kratos.Server(srvs.GRPC, srvs.Aggregator),
+		kratos.Server(servers...),
 	)
 	if err := app.Run(); err != nil {
 		log.Fatalf("interact exited: %v", err)

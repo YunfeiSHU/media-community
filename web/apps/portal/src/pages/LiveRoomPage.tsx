@@ -55,6 +55,12 @@ import {
 } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
 import { resolveLiveStreamSources } from '../lib/streamUrl.ts';
+import {
+  DedupTracker,
+  connectRoomCentrifugo,
+  parseCentrifugoPublication,
+} from '../lib/centrifugoClient.ts';
+import type { CentrifugoConnectionStatus } from '../lib/centrifugoClient.ts';
 import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, randomToken, sleep } from '../utils/misc.ts';
@@ -99,6 +105,14 @@ function seedDanmaku(): DanmakuItem[] {
   ];
 }
 
+function uidHue(uid: string): number {
+  let hash = 0;
+  for (let index = 0; index < uid.length; index += 1) {
+    hash = (hash * 31 + uid.charCodeAt(index)) >>> 0;
+  }
+  return hash % 360;
+}
+
 interface PkState {
   homeScore: number;
   awayScore: number;
@@ -130,6 +144,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [effectsEnabled, setEffectsEnabled] = useState(true);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>(() => seedDanmaku());
   const danmakuSeq = useRef(10);
+  const danmakuDedupRef = useRef(new DedupTracker());
+  const giftDedupRef = useRef(new DedupTracker());
+  const [wsStatus, setWsStatus] = useState<CentrifugoConnectionStatus>('disconnected');
 
   const [pk, setPk] = useState<PkState>({ homeScore: 142800, awayScore: 103400, countdownSeconds: 165 });
   const [giftBanners, setGiftBanners] = useState<readonly GiftEffectEntry[]>([]);
@@ -201,6 +218,29 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }),
     [watermarkText],
   );
+  const wsToken = session?.ws?.token?.trim() ?? '';
+  const wsUrl = session?.ws?.wsUrl?.trim() ?? '';
+  const wsChannels = session?.ws?.channels;
+  const wsStatusMeta = useMemo(() => {
+    if (wsToken === '' || session?.source === 'demo') {
+      return {
+        tone: 'idle',
+        label: session?.source === 'demo' ? '演示互动模式' : '实时互动未连接',
+      };
+    }
+    switch (wsStatus) {
+      case 'connected':
+        return { tone: 'connected', label: '实时互动已连接' };
+      case 'connecting':
+        return { tone: 'connecting', label: '实时互动连接中' };
+      case 'reconnecting':
+        return { tone: 'reconnecting', label: '实时互动重连中' };
+      case 'error':
+        return { tone: 'error', label: '实时互动连接异常' };
+      default:
+        return { tone: 'disconnected', label: '实时互动已断开' };
+    }
+  }, [session?.source, wsStatus, wsToken]);
 
   const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
   const streamName =
@@ -366,6 +406,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setFollowed(false);
     setPlaying(true);
     setActiveTab('chat');
+    setWsStatus('disconnected');
+    danmakuDedupRef.current.clear();
+    giftDedupRef.current.clear();
 
     void (async () => {
       let srsList: SrsActiveStream[] = [];
@@ -549,6 +592,127 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     };
     setDanmakuItems((prev) => [...prev, item]);
   }, []);
+
+  // Real Centrifugo v5 WebSocket subscription lifecycle for room_chat /
+  // room_gift / room_sys. Demo sessions without a real token stay local-only.
+  useEffect(() => {
+    if (effectiveRoomId === '' || wsToken === '' || session?.source === 'demo') {
+      setWsStatus('disconnected');
+      return undefined;
+    }
+    const connection = connectRoomCentrifugo({
+      roomId: effectiveRoomId,
+      wsUrl: wsUrl || '/connection/websocket',
+      token: wsToken,
+      channels: wsChannels,
+      onStatus: (status) => {
+        setWsStatus(status);
+      },
+      onPublication: (channel, data) => {
+        const parsed = parseCentrifugoPublication(channel, data);
+        if (!parsed) {
+          return;
+        }
+        if (parsed.kind === 'danmaku') {
+          if (!danmakuDedupRef.current.claim(parsed.id)) {
+            return;
+          }
+          const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
+          const message: ChatMessage = {
+            id:
+              parsed.id ||
+              `ws-dm-${now}-${parsed.userUid}-${parsed.content.slice(0, 12)}`,
+            user: parsed.userUid || '观众',
+            level: 1,
+            text: parsed.content,
+            kind: 'chat',
+            color: parsed.color || '#F8FAFC',
+            timestamp: now,
+          };
+          setMessages((prev) => appendChatMessage(prev, message));
+          appendDanmaku(parsed.content, message.color, parsed.mode === 2 ? 'top' : 'scroll');
+          return;
+        }
+        if (parsed.kind === 'gift') {
+          if (!giftDedupRef.current.claim(parsed.ledgerId)) {
+            return;
+          }
+          const catalogGift = GIFT_CATALOG.find((item) => item.id === parsed.giftId);
+          const giftName = catalogGift?.name ?? (parsed.giftId || '礼物');
+          const color = catalogGift?.color ?? '#E11D48';
+          const senderName = parsed.senderName || parsed.senderUid || '观众';
+          const senderUid = parsed.senderUid || 'anonymous';
+          const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
+          const giftMessage = createGiftMessage({
+            id: `gift-msg-${parsed.ledgerId || `ws-${now}`}`,
+            user: senderName,
+            level: 1,
+            giftName,
+            giftCount: parsed.quantity,
+            now,
+          });
+          giftMessage.color = color;
+          setMessages((prev) => appendChatMessage(prev, giftMessage));
+          setContributions((prev) =>
+            addContribution(prev, {
+              uid: senderUid,
+              name: senderName,
+              amountCents: parsed.totalCents,
+              hue: uidHue(senderUid),
+            }),
+          );
+          const queue = giftQueueRef.current;
+          if (queue) {
+            queue.enqueue(
+              {
+                senderUid,
+                senderName,
+                giftId: parsed.giftId || 'gift',
+                giftName,
+                count: parsed.quantity,
+                value: parsed.totalCents / 100,
+                isHighValue: catalogGift?.highValue === true || parsed.totalCents >= 100000,
+                accentColor: color,
+              },
+              Date.now(),
+            );
+            syncGiftQueueRef.current?.();
+          }
+          return;
+        }
+        if (parsed.kind === 'like') {
+          setLikes((prev) => prev + parsed.count);
+          return;
+        }
+        if (parsed.kind === 'system' && parsed.text.trim() !== '') {
+          const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
+          const systemMessage: ChatMessage = {
+            id: `ws-sys-${now}-${parsed.eventType || 'notice'}-${parsed.text.slice(0, 12)}`,
+            user: '系统',
+            level: 1,
+            text: parsed.text,
+            kind: 'system',
+            timestamp: now,
+          };
+          setMessages((prev) => appendChatMessage(prev, systemMessage));
+        }
+      },
+    });
+    if (!connection) {
+      setWsStatus('disconnected');
+      return undefined;
+    }
+    return () => {
+      connection.disconnect();
+    };
+  }, [
+    appendDanmaku,
+    effectiveRoomId,
+    session?.source,
+    wsChannels,
+    wsToken,
+    wsUrl,
+  ]);
 
   // Demo audience chatter + danmaku feed.
   useEffect(() => {
@@ -769,6 +933,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     const color = DANMAKU_COLORS[colorIndex % DANMAKU_COLORS.length] ?? '#F8FAFC';
     setSendingDanmaku(true);
     let degraded = false;
+    let messageId = '';
     try {
       const raw = await api.sendDanmaku(effectiveRoomId, { content: text, color, mode: 1 });
       const result = normalizeDanmakuResult(raw);
@@ -780,13 +945,17 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         push({ tone: 'error', title: '弹幕未通过审核', message: '请更换内容后重试' });
         return;
       }
+      messageId = result.messageId;
     } catch {
       degraded = true;
     } finally {
       setSendingDanmaku(false);
     }
+    if (messageId !== '') {
+      danmakuDedupRef.current.mark(messageId);
+    }
     const message: ChatMessage = {
-      id: `self-chat-${Date.now()}`,
+      id: messageId || `self-chat-${Date.now()}`,
       user: '夜航星',
       level: 24,
       text,
@@ -838,6 +1007,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setSendingGift(true);
     let degraded = false;
     let remaining: number | null = null;
+    let ledgerId = '';
     try {
       const raw = await api.sendGift(effectiveRoomId, {
         receiverUid: session?.room.anchorUid || 'anchor_demo',
@@ -847,6 +1017,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         idempotencyKey: randomToken('gift'),
       });
       const result = normalizeGiftResult(raw);
+      ledgerId = result.ledgerId;
       if (result.deduplicated) {
         push({ tone: 'info', title: '礼物请求已去重', message: '检测到重复的幂等键' });
       }
@@ -858,9 +1029,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     } finally {
       setSendingGift(false);
     }
+    if (ledgerId !== '') {
+      giftDedupRef.current.mark(ledgerId);
+    }
     setBalanceCents((prev) => (remaining !== null ? remaining : Math.max(0, prev - gift.priceCents)));
     const giftMessage = createGiftMessage({
-      id: `gift-msg-${Date.now()}`,
+      id: ledgerId ? `gift-msg-${ledgerId}` : `gift-msg-${Date.now()}`,
       user: '夜航星',
       level: 24,
       giftName: gift.name,
@@ -992,6 +1166,15 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                     <span className="tabular-nums">{formatCount(viewers)} 在线</span>
                   </span>
                   <span className="live-meta-item tabular-nums">房号: {roomNo}</span>
+                  <span
+                    className={`live-ws-status is-${wsStatusMeta.tone}`}
+                    role="status"
+                    aria-live="polite"
+                    title="Centrifugo WebSocket 实时互动通道"
+                  >
+                    <span className="live-ws-dot" aria-hidden="true" />
+                    <span>{wsStatusMeta.label}</span>
+                  </span>
                   <span className="live-meta-tag">语音连麦</span>
                   <span className="live-meta-tag">PK对抗</span>
                 </div>

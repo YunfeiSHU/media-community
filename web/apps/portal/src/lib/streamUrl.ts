@@ -10,6 +10,7 @@ export const SRS_LIVE_PROXY_PREFIX = '/srs-live';
 export const SRS_API_PROXY_PREFIX = '/srs-api';
 export const MINIO_VOD_PROXY_PREFIX = '/minio-vod';
 export const VOD_MEDIA_PREFIX = '/vod-media/';
+export const CENTRIFUGO_WS_PROXY_PREFIX = '/centrifugo-ws';
 
 export interface StreamLineUrlLike {
   url?: string;
@@ -242,6 +243,74 @@ export function resolveMinioAssetUrl(path: string | null | undefined): string {
     return mapped;
   }
   return trimmed;
+}
+
+export interface CentrifugoWsLocationLike {
+  protocol?: string;
+  host?: string;
+}
+
+function currentBrowserLocation(): CentrifugoWsLocationLike | null {
+  const scope = globalThis as unknown as {
+    location?: { protocol?: string; host?: string };
+  };
+  const location = scope.location;
+  if (location && typeof location.host === 'string' && location.host !== '') {
+    return location;
+  }
+  return null;
+}
+
+/**
+ * Maps a Centrifugo WebSocket endpoint onto the browser-accessible
+ * `/centrifugo-ws` proxy prefix. Absolute endpoints such as
+ * `ws://localhost:8100/connection/websocket` and relative paths such as
+ * `/connection/websocket` both become same-origin `ws(s)://<host>/centrifugo-ws/...`
+ * URLs when a browser location is available; without a location the pure
+ * relative proxy path is returned (useful for Node tests).
+ */
+export function resolveCentrifugoWsUrl(
+  wsUrl: string,
+  locationLike?: CentrifugoWsLocationLike,
+): string {
+  const trimmed = typeof wsUrl === 'string' ? wsUrl.trim() : '';
+  if (trimmed === '') {
+    return '';
+  }
+
+  let pathWithQuery = '';
+  if (
+    trimmed === CENTRIFUGO_WS_PROXY_PREFIX ||
+    trimmed.startsWith(`${CENTRIFUGO_WS_PROXY_PREFIX}/`) ||
+    trimmed.startsWith(`${CENTRIFUGO_WS_PROXY_PREFIX}?`)
+  ) {
+    pathWithQuery = trimmed;
+  } else {
+    const parsed = parseUrl(trimmed);
+    if (!parsed) {
+      return '';
+    }
+    pathWithQuery = `${parsed.pathname || '/'}${parsed.search || ''}`;
+  }
+
+  if (
+    pathWithQuery !== CENTRIFUGO_WS_PROXY_PREFIX &&
+    !pathWithQuery.startsWith(`${CENTRIFUGO_WS_PROXY_PREFIX}/`) &&
+    !pathWithQuery.startsWith(`${CENTRIFUGO_WS_PROXY_PREFIX}?`)
+  ) {
+    if (!pathWithQuery.startsWith('/')) {
+      pathWithQuery = `/${pathWithQuery}`;
+    }
+    pathWithQuery = `${CENTRIFUGO_WS_PROXY_PREFIX}${pathWithQuery}`;
+  }
+
+  const location = locationLike ?? currentBrowserLocation();
+  if (!location || typeof location.host !== 'string' || location.host === '') {
+    return pathWithQuery;
+  }
+  const protocol = (location.protocol ?? '').toLowerCase();
+  const secure = protocol === 'https:' || protocol === 'https';
+  return `${secure ? 'wss' : 'ws'}://${location.host}${pathWithQuery}`;
 }
 
 /**

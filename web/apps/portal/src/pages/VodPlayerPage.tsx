@@ -28,7 +28,7 @@ import {
   formatViews,
   maskUidLabel,
 } from '../lib/format.ts';
-import { resolveVodHlsUrl, selectFirstReadyVodVideo } from '../lib/streamUrl.ts';
+import { resolveMinioAssetUrl, resolveVodHlsUrl, selectFirstReadyVodVideo } from '../lib/streamUrl.ts';
 import { probeHevcHardwareSupport } from '@media/player-sdk';
 import type { HevcProbeResult } from '@media/player-sdk';
 import { PlayerStage } from '../components/PlayerStage.tsx';
@@ -210,6 +210,10 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     return resolveVodHlsUrl(session.video, session.hlsLines);
   }, [session]);
   const videoSrc = minioHlsUrl;
+  const spriteUrl = useMemo(
+    () => resolveMinioAssetUrl(session?.video?.spriteUrl ?? ''),
+    [session?.video?.spriteUrl],
+  );
   const duration = videoSrc && mediaDuration !== null ? mediaDuration : fallbackDuration;
 
   useEffect(() => {
@@ -613,6 +617,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               drmLabel={drmLabel}
               reducedMotion={reducedMotion}
               showSpritePreview
+              spriteUrl={spriteUrl}
               subtitleLabel={SUBTITLES[subtitleIndex]}
               onCycleSubtitle={handleCycleSubtitle}
               onBack={() => navigate('/vod')}
