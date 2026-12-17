@@ -86,6 +86,225 @@ func TestBuildCMAFArgs_HEVCAndH264(t *testing.T) {
 	}
 }
 
+func TestBuildABRLadder_AdaptiveSelectionWithoutUpscaling(t *testing.T) {
+	tests := []struct {
+		name     string
+		meta     probeMetadata
+		qualitys []string
+		bitrates []int32
+		copyTop  bool
+		topCodec string
+		heights  []int32
+	}{
+		{
+			name:     "1080p h264 copies top rung",
+			meta:     probeMetadata{Width: 1920, Height: 1080, Codec: "h264"},
+			qualitys: []string{"1080p", "720p", "480p"},
+			bitrates: []int32{5000, 2500, 1000},
+			copyTop:  true,
+			topCodec: "h264",
+			heights:  []int32{1080, 720, 480},
+		},
+		{
+			name:     "4K hevc copies top rung and keeps native resolution",
+			meta:     probeMetadata{Width: 3840, Height: 2160, Codec: "hevc"},
+			qualitys: []string{"1080p", "720p", "480p"},
+			bitrates: []int32{5000, 2500, 1000},
+			copyTop:  true,
+			topCodec: "h265",
+			heights:  []int32{2160, 720, 480},
+		},
+		{
+			name:     "1080p vp9 transcodes top rung to h264",
+			meta:     probeMetadata{Width: 1920, Height: 1080, Codec: "vp9"},
+			qualitys: []string{"1080p", "720p", "480p"},
+			bitrates: []int32{5000, 2500, 1000},
+			copyTop:  false,
+			topCodec: "h264",
+			heights:  []int32{1080, 720, 480},
+		},
+		{
+			name:     "720p range copies top rung",
+			meta:     probeMetadata{Width: 1280, Height: 800, Codec: "h264"},
+			qualitys: []string{"720p", "480p"},
+			bitrates: []int32{2500, 1000},
+			copyTop:  true,
+			topCodec: "h264",
+			heights:  []int32{800, 480},
+		},
+		{
+			name:     "480p range copies top rung",
+			meta:     probeMetadata{Width: 960, Height: 600, Codec: "h264"},
+			qualitys: []string{"480p", "360p"},
+			bitrates: []int32{1000, 600},
+			copyTop:  true,
+			topCodec: "h264",
+			heights:  []int32{600, 360},
+		},
+		{
+			name:     "below 480p h264 single native copy rung",
+			meta:     probeMetadata{Width: 320, Height: 180, Codec: "h264"},
+			qualitys: []string{"360p"},
+			bitrates: []int32{600},
+			copyTop:  true,
+			topCodec: "h264",
+			heights:  []int32{180},
+		},
+		{
+			name:     "below 480p vp9 single native transcode rung",
+			meta:     probeMetadata{Width: 320, Height: 180, Codec: "vp9"},
+			qualitys: []string{"360p"},
+			bitrates: []int32{600},
+			copyTop:  false,
+			topCodec: "h264",
+			heights:  []int32{180},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rungs := buildABRLadder(tc.meta)
+			if len(rungs) != len(tc.qualitys) {
+				t.Fatalf("rung count = %d, want %d: %+v", len(rungs), len(tc.qualitys), rungs)
+			}
+			for i, rung := range rungs {
+				if rung.Quality != tc.qualitys[i] {
+					t.Fatalf("rung[%d].Quality = %q, want %q", i, rung.Quality, tc.qualitys[i])
+				}
+				if rung.BitrateKbps != tc.bitrates[i] {
+					t.Fatalf("rung[%d].BitrateKbps = %d, want %d", i, rung.BitrateKbps, tc.bitrates[i])
+				}
+				if rung.Height != tc.heights[i] {
+					t.Fatalf("rung[%d].Height = %d, want %d", i, rung.Height, tc.heights[i])
+				}
+				if rung.Width <= 0 || rung.Width%2 != 0 {
+					t.Fatalf("rung[%d].Width = %d, want positive even width", i, rung.Width)
+				}
+				if rung.Height > tc.meta.Height {
+					t.Fatalf("rung[%d] upscaled source: height %d > %d", i, rung.Height, tc.meta.Height)
+				}
+			}
+			if rungs[0].CopyVideo != tc.copyTop {
+				t.Fatalf("top CopyVideo = %v, want %v", rungs[0].CopyVideo, tc.copyTop)
+			}
+			if rungs[0].Codec != tc.topCodec {
+				t.Fatalf("top Codec = %q, want %q", rungs[0].Codec, tc.topCodec)
+			}
+			if tc.copyTop {
+				if rungs[0].Width != tc.meta.Width {
+					t.Fatalf("copy top width = %d, want source width %d", rungs[0].Width, tc.meta.Width)
+				}
+			} else {
+				wantW := evenWidthForHeight(tc.meta.Width, tc.meta.Height, rungs[0].Height)
+				if rungs[0].Width != wantW {
+					t.Fatalf("top width = %d, want %d", rungs[0].Width, wantW)
+				}
+			}
+		})
+	}
+
+	// 1920x1080 -> 480p width should preserve 16:9 with an even value.
+	rungs := buildABRLadder(probeMetadata{Width: 1920, Height: 1080, Codec: "h264"})
+	if rungs[2].Width != 854 || rungs[2].Height != 480 {
+		t.Fatalf("unexpected 480p dimensions: %dx%d", rungs[2].Width, rungs[2].Height)
+	}
+	if rungs[1].Width != 1280 || rungs[1].Height != 720 {
+		t.Fatalf("unexpected 720p dimensions: %dx%d", rungs[1].Width, rungs[1].Height)
+	}
+}
+
+func TestRenderMasterPlaylist_MultiVariant(t *testing.T) {
+	rungs := []abrRung{
+		{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, CopyVideo: true, Codec: "h264"},
+		{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"},
+		{Quality: "480p", Width: 854, Height: 480, BitrateKbps: 1000, Codec: "h264"},
+	}
+	want := strings.Join([]string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:7",
+		"#EXT-X-INDEPENDENT-SEGMENTS",
+		`#EXT-X-STREAM-INF:BANDWIDTH=5128000,RESOLUTION=1920x1080,NAME="1080p"`,
+		"1080p/index.m3u8",
+		`#EXT-X-STREAM-INF:BANDWIDTH=2628000,RESOLUTION=1280x720,NAME="720p"`,
+		"720p/index.m3u8",
+		`#EXT-X-STREAM-INF:BANDWIDTH=1128000,RESOLUTION=854x480,NAME="480p"`,
+		"480p/index.m3u8",
+		"",
+	}, "\n")
+	if got := renderMasterPlaylist(rungs); got != want {
+		t.Fatalf("master playlist mismatch:\n got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestBuildRungCMAFArgs_CopyAndTranscode(t *testing.T) {
+	h264Meta := probeMetadata{Width: 1920, Height: 1080, Codec: "h264"}
+	copyRung := abrRung{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, CopyVideo: true, Codec: "h264"}
+	copyArgs := buildRungCMAFArgs("input.mp4", copyRung, h264Meta, "superfast")
+	copyJoined := strings.Join(copyArgs, " ")
+	for _, needle := range []string{
+		"-map 0:v:0", "-map 0:a:0?", "-c:v copy", "-c:a aac", "-b:a 128k", "-ar 44100", "-ac 2",
+		"-f hls", "-hls_time 6", "-hls_list_size 0", "-hls_segment_type fmp4",
+		"-hls_fmp4_init_filename init.mp4", "-hls_flags independent_segments",
+		"-hls_segment_filename 1080p/seg_%03d.m4s", "1080p/index.m3u8",
+	} {
+		if !strings.Contains(copyJoined, needle) {
+			t.Fatalf("copy rung args missing %q: %s", needle, copyJoined)
+		}
+	}
+	if strings.Contains(copyJoined, "libx264") || strings.Contains(copyJoined, "-b:v") {
+		t.Fatalf("copy rung should not transcode video: %s", copyJoined)
+	}
+
+	hevcMeta := probeMetadata{Width: 3840, Height: 2160, Codec: "hevc"}
+	hevcRung := abrRung{Quality: "1080p", Width: 3840, Height: 2160, BitrateKbps: 5000, CopyVideo: true, Codec: "h265"}
+	hevcJoined := strings.Join(buildRungCMAFArgs("input.mp4", hevcRung, hevcMeta, "superfast"), " ")
+	if !strings.Contains(hevcJoined, "-c:v copy -tag:v hvc1") {
+		t.Fatalf("HEVC copy rung missing hvc1 tag: %s", hevcJoined)
+	}
+
+	transcodeRung := abrRung{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"}
+	transcodeArgs := buildRungCMAFArgs("input.mp4", transcodeRung, h264Meta, "faster")
+	transcodeJoined := strings.Join(transcodeArgs, " ")
+	for _, needle := range []string{
+		"-c:v libx264", "-preset faster", "-vf scale=-2:720",
+		"-b:v 2500k", "-maxrate 2875k", "-bufsize 5000k",
+		"-pix_fmt yuv420p", "-g 48", "-keyint_min 48", "-sc_threshold 0",
+		"-force_key_frames expr:gte(t,n_forced*6)",
+		"-c:a aac", "-b:a 128k", "-ar 44100", "-ac 2",
+		"-hls_segment_filename 720p/seg_%03d.m4s", "720p/index.m3u8",
+	} {
+		if !strings.Contains(transcodeJoined, needle) {
+			t.Fatalf("transcode rung args missing %q: %s", needle, transcodeJoined)
+		}
+	}
+
+	if got := effectiveFFmpegPreset(VODPipelineConfig{}); got != "superfast" {
+		t.Fatalf("default preset = %q, want superfast", got)
+	}
+	t.Setenv("VOD_FFMPEG_PRESET", "veryfast")
+	if got := effectiveFFmpegPreset(VODPipelineConfig{}); got != "veryfast" {
+		t.Fatalf("env preset = %q, want veryfast", got)
+	}
+	if got := effectiveFFmpegPreset(VODPipelineConfig{FFmpegPreset: "medium"}); got != "medium" {
+		t.Fatalf("config preset = %q, want medium", got)
+	}
+}
+
+func TestDetectObjectContentType_CMAF(t *testing.T) {
+	cases := map[string]string{
+		"master.m3u8":      "application/vnd.apple.mpegurl",
+		"720p/index.m3u8":  "application/vnd.apple.mpegurl",
+		"720p/init.mp4":    "video/mp4",
+		"720p/seg_000.m4s": "video/mp4",
+		"cover.jpg":        "image/jpeg",
+		"sprite.jpg":       "image/jpeg",
+	}
+	for name, want := range cases {
+		if got := detectObjectContentType(name); got != want {
+			t.Fatalf("detectObjectContentType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestPresignS3URL_SigV4Format(t *testing.T) {
 	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
 	signed, err := PresignS3URL(
@@ -136,6 +355,7 @@ func TestLoadVODPipelineConfigFromEnv_HostMode(t *testing.T) {
 	t.Setenv("VOD_FFMPEG_BIN", "")
 	t.Setenv("MINIO_ENDPOINT", "http://minio.local:9000/")
 	t.Setenv("VOD_GRPC_ADDR", "127.0.0.1:19001")
+	t.Setenv("VOD_FFMPEG_PRESET", "")
 	cfg := LoadVODPipelineConfigFromEnv()
 	if cfg.UseDocker {
 		t.Fatalf("expected host ffmpeg mode")
@@ -149,6 +369,9 @@ func TestLoadVODPipelineConfigFromEnv_HostMode(t *testing.T) {
 	if cfg.VODGRPCAddr != "127.0.0.1:19001" {
 		t.Fatalf("VODGRPCAddr = %q", cfg.VODGRPCAddr)
 	}
+	if cfg.FFmpegPreset != "superfast" {
+		t.Fatalf("FFmpegPreset = %q, want superfast", cfg.FFmpegPreset)
+	}
 }
 
 func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
@@ -158,8 +381,8 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 	tmp := t.TempDir()
 	src := filepath.Join(tmp, "source.mp4")
 	gen := exec.Command("ffmpeg", "-y",
-		"-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=24",
-		"-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+		"-f", "lavfi", "-i", "testsrc=duration=1:size=640x480:rate=24",
+		"-f", "lavfi", "-i", "sine=frequency=1000:duration=1",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", src,
 	)
 	if out, err := gen.CombinedOutput(); err != nil {
@@ -172,6 +395,7 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 
 	var mu sync.Mutex
 	objects := map[string][]byte{}
+	contentTypes := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Path
 		switch r.Method {
@@ -188,6 +412,7 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 			data, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			objects[key] = data
+			contentTypes[key] = r.Header.Get("Content-Type")
 			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -199,15 +424,16 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 	rawKey := "raw/guest/source.mp4"
 	objects["/raw-upload/"+rawKey] = sourceBytes
 	cfg := VODPipelineConfig{
-		Endpoint:    server.URL,
-		AccessKey:   "minioadmin",
-		SecretKey:   "minioadmin",
-		Region:      "us-east-1",
-		RawBucket:   "raw-upload",
-		VodBucket:   "vod-media",
-		FFmpegBin:   "ffmpeg",
-		UseDocker:   false,
-		VODGRPCAddr: "127.0.0.1:1",
+		Endpoint:     server.URL,
+		AccessKey:    "minioadmin",
+		SecretKey:    "minioadmin",
+		Region:       "us-east-1",
+		RawBucket:    "raw-upload",
+		VodBucket:    "vod-media",
+		FFmpegBin:    "ffmpeg",
+		FFmpegPreset: "superfast",
+		UseDocker:    false,
+		VODGRPCAddr:  "127.0.0.1:1",
 	}
 	act := NewVodTranscodeActivityWithConfig(cfg)
 	result, err := act.runPipeline(context.Background(), biz.VodTranscodeInput{
@@ -217,8 +443,13 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runPipeline failed: %v", err)
 	}
-	if result.DurationMs <= 0 || result.Width != 320 || result.Height != 180 || result.CoverPath != "/vod-media/vid_host_it/cover.jpg" {
+	if result.DurationMs <= 0 || result.Width != 640 || result.Height != 480 || result.CoverPath != "/vod-media/vid_host_it/cover.jpg" {
 		t.Fatalf("unexpected pipeline result: %+v", result)
+	}
+	if len(result.Rungs) != 2 ||
+		result.Rungs[0].Quality != "480p" || result.Rungs[0].Width != 640 || result.Rungs[0].Height != 480 ||
+		result.Rungs[1].Quality != "360p" || result.Rungs[1].Width != 480 || result.Rungs[1].Height != 360 {
+		t.Fatalf("unexpected ABR rungs: %+v", result.Rungs)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -226,7 +457,10 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 		"/vod-media/vid_host_it/cover.jpg",
 		"/vod-media/vid_host_it/sprite.jpg",
 		"/vod-media/vid_host_it/master.m3u8",
-		"/vod-media/vid_host_it/init.mp4",
+		"/vod-media/vid_host_it/480p/index.m3u8",
+		"/vod-media/vid_host_it/480p/init.mp4",
+		"/vod-media/vid_host_it/360p/index.m3u8",
+		"/vod-media/vid_host_it/360p/init.mp4",
 	}
 	for _, key := range required {
 		data, ok := objects[key]
@@ -234,17 +468,61 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 			t.Fatalf("missing or empty uploaded object %s", key)
 		}
 	}
-	segmentCount := 0
-	for key := range objects {
-		if strings.HasPrefix(key, "/vod-media/vid_host_it/seg_") && strings.HasSuffix(key, ".m4s") {
-			segmentCount++
+	for _, quality := range []string{"480p", "360p"} {
+		segmentCount := 0
+		for key := range objects {
+			if strings.HasPrefix(key, "/vod-media/vid_host_it/"+quality+"/seg_") && strings.HasSuffix(key, ".m4s") {
+				segmentCount++
+			}
+		}
+		if segmentCount == 0 {
+			t.Fatalf("expected CMAF segments for %s, got keys=%v", quality, mapKeys(objects))
 		}
 	}
-	if segmentCount == 0 {
-		t.Fatalf("expected CMAF segments uploaded, got keys=%v", mapKeys(objects))
+	if _, ok := objects["/vod-media/vid_host_it/init.mp4"]; ok {
+		t.Fatalf("legacy root init.mp4 should not be uploaded: %v", mapKeys(objects))
 	}
-	if !strings.Contains(string(objects["/vod-media/vid_host_it/master.m3u8"]), "#EXTM3U") {
-		t.Fatalf("master.m3u8 is not a valid HLS playlist")
+	master := string(objects["/vod-media/vid_host_it/master.m3u8"])
+	for _, needle := range []string{
+		"#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS",
+		`#EXT-X-STREAM-INF:BANDWIDTH=1128000,RESOLUTION=640x480,NAME="480p"`,
+		"480p/index.m3u8",
+		`#EXT-X-STREAM-INF:BANDWIDTH=728000,RESOLUTION=480x360,NAME="360p"`,
+		"360p/index.m3u8",
+	} {
+		if !strings.Contains(master, needle) {
+			t.Fatalf("master.m3u8 missing %q:\n%s", needle, master)
+		}
+	}
+	if strings.Index(master, "480p/index.m3u8") > strings.Index(master, "360p/index.m3u8") {
+		t.Fatalf("master.m3u8 rungs not highest-to-lowest:\n%s", master)
+	}
+	for _, quality := range []string{"480p", "360p"} {
+		playlist := string(objects["/vod-media/vid_host_it/"+quality+"/index.m3u8"])
+		for _, needle := range []string{"#EXTM3U", `#EXT-X-MAP:URI="init.mp4"`, "seg_"} {
+			if !strings.Contains(playlist, needle) {
+				t.Fatalf("%s media playlist missing %q:\n%s", quality, needle, playlist)
+			}
+		}
+	}
+	expectedTypes := map[string]string{
+		"/vod-media/vid_host_it/master.m3u8":     "application/vnd.apple.mpegurl",
+		"/vod-media/vid_host_it/480p/index.m3u8": "application/vnd.apple.mpegurl",
+		"/vod-media/vid_host_it/360p/index.m3u8": "application/vnd.apple.mpegurl",
+		"/vod-media/vid_host_it/480p/init.mp4":   "video/mp4",
+		"/vod-media/vid_host_it/360p/init.mp4":   "video/mp4",
+		"/vod-media/vid_host_it/cover.jpg":       "image/jpeg",
+		"/vod-media/vid_host_it/sprite.jpg":      "image/jpeg",
+	}
+	for key, want := range expectedTypes {
+		if got := contentTypes[key]; got != want {
+			t.Fatalf("content-type for %s = %q, want %q", key, got, want)
+		}
+	}
+	for key, got := range contentTypes {
+		if strings.HasSuffix(key, ".m4s") && got != "video/mp4" {
+			t.Fatalf("content-type for segment %s = %q, want video/mp4", key, got)
+		}
 	}
 }
 
@@ -290,15 +568,21 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 	defer gsrv.Stop()
 
 	cfg := VODPipelineConfig{VODGRPCAddr: lis.Addr().String()}
+	cfg.VodBucket = "vod-media"
 	act := NewVodTranscodeActivityWithConfig(cfg)
 	err = act.reportSuccess(context.Background(), biz.VodTranscodeInput{
 		VideoID: "vid_grpc_it", EnableDRM: true,
 	}, &vodPipelineResult{
-		DurationMs: 5000, Width: 1280, Height: 720, Codec: "h264",
+		DurationMs: 5000, Width: 1920, Height: 1080, Codec: "hevc",
 		CoverPath:        "/vod-media/vid_grpc_it/cover.jpg",
 		SpritePath:       "/vod-media/vid_grpc_it/sprite.jpg",
 		HlsManifestPath:  "/vod-media/vid_grpc_it/master.m3u8",
 		DashManifestPath: "/vod-media/vid_grpc_it/master.m3u8",
+		Rungs: []abrRung{
+			{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, CopyVideo: true, Codec: "h265"},
+			{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"},
+			{Quality: "480p", Width: 854, Height: 480, BitrateKbps: 1000, Codec: "h264"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("reportSuccess failed: %v", err)
@@ -308,10 +592,44 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 	if fake.transcode == nil || !fake.transcode.GetSuccess() || fake.transcode.GetDurationMs() != 5000 {
 		t.Fatalf("unexpected UpdateTranscodeResult request: %+v", fake.transcode)
 	}
-	if len(fake.transcode.GetProfiles()) != 1 || fake.transcode.GetProfiles()[0].GetCodec() != commonv1.VideoCodec_VIDEO_CODEC_H264 {
-		t.Fatalf("unexpected profiles: %+v", fake.transcode.GetProfiles())
+	profiles := fake.transcode.GetProfiles()
+	if len(profiles) != 3 {
+		t.Fatalf("expected 3 profiles, got %d: %+v", len(profiles), profiles)
+	}
+	wantProfiles := []struct {
+		quality string
+		width   int32
+		height  int32
+		bitrate int32
+		codec   commonv1.VideoCodec
+		path    string
+	}{
+		{"1080p", 1920, 1080, 5000, commonv1.VideoCodec_VIDEO_CODEC_H265, "/vod-media/vid_grpc_it/1080p/index.m3u8"},
+		{"720p", 1280, 720, 2500, commonv1.VideoCodec_VIDEO_CODEC_H264, "/vod-media/vid_grpc_it/720p/index.m3u8"},
+		{"480p", 854, 480, 1000, commonv1.VideoCodec_VIDEO_CODEC_H264, "/vod-media/vid_grpc_it/480p/index.m3u8"},
+	}
+	for i, want := range wantProfiles {
+		got := profiles[i]
+		if got.GetQuality() != want.quality || got.GetWidth() != want.width || got.GetHeight() != want.height ||
+			got.GetBitrateKbps() != want.bitrate || got.GetCodec() != want.codec || got.GetPlaylistPath() != want.path {
+			t.Fatalf("profile[%d] = %+v, want %+v", i, got, want)
+		}
 	}
 	if fake.audit == nil || fake.audit.GetAuditStatus() != commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED {
 		t.Fatalf("unexpected ApplyModerationResult request: %+v", fake.audit)
+	}
+}
+
+func TestVodTranscodeActivity_ReportSuccessLegacySingleProfileFallback(t *testing.T) {
+	profiles := buildResultProfiles("/vod-media/vid_legacy", &vodPipelineResult{
+		Width: 1280, Height: 720, Codec: "h264",
+	})
+	if len(profiles) != 1 {
+		t.Fatalf("expected 1 fallback profile, got %d", len(profiles))
+	}
+	got := profiles[0]
+	if got.GetQuality() != "720p" || got.GetBitrateKbps() != 2500 ||
+		got.GetPlaylistPath() != "/vod-media/vid_legacy/720p/index.m3u8" {
+		t.Fatalf("unexpected fallback profile: %+v", got)
 	}
 }

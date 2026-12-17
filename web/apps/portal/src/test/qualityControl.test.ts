@@ -1,0 +1,347 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildLiveQualityOptions,
+  buildQualityOptionsFromHlsLevels,
+  buildQualityOptionsFromProfiles,
+  buildVodQualityOptions,
+  formatActiveQualityStatus,
+  formatBitrateFromBps,
+  formatBitrateMbpsFromKbps,
+  formatCodecLabel,
+  formatResolution,
+  isAutoQualityId,
+  pickDefaultQualityId,
+  qualityLabelForHeight,
+  resolveHlsLevelIndex,
+  resolveProfileForQuality,
+  resolveVariantPlaylistUrl,
+} from '../lib/qualityControl.ts';
+import type {
+  HlsLevelInfo,
+  MediaProfileLike,
+  QualityOption,
+} from '../lib/qualityControl.ts';
+
+const HLS_LEVELS: HlsLevelInfo[] = [
+  {
+    levelIndex: 2,
+    height: 480,
+    width: 854,
+    bitrate: 1_000_000,
+    videoCodec: 'avc1.4d401f',
+    name: '',
+  },
+  {
+    levelIndex: 0,
+    height: 1080,
+    width: 1920,
+    bitrate: 5_000_000,
+    videoCodec: 'avc1.640028',
+    name: '',
+  },
+  {
+    levelIndex: 1,
+    height: 720,
+    width: 1280,
+    bitrate: 2_500_000,
+    videoCodec: 'avc1.64001f',
+    name: '',
+  },
+];
+
+const PROFILES: MediaProfileLike[] = [
+  {
+    quality: '720p',
+    width: 1280,
+    height: 720,
+    bitrateKbps: 2500,
+    codec: 'h264',
+    playlistPath: '/vod-media/vid_1/720p.m3u8',
+  },
+  {
+    quality: '1080p',
+    width: 1920,
+    height: 1080,
+    bitrateKbps: 5000,
+    codec: 'h264',
+    playlistPath: '/vod-media/vid_1/1080p.m3u8',
+  },
+  {
+    quality: '480p',
+    width: 854,
+    height: 480,
+    bitrateKbps: 1000,
+    codec: 'h264',
+    playlistPath: '',
+  },
+];
+
+const OFFLINE_FALLBACK: QualityOption[] = [
+  { id: 'uhd-hevc', label: '4K H.265', detail: '3840×2160 · HDR10 · HEVC 硬解' },
+  { id: '1080p', label: '1080P', detail: '1920×1080 · H.264 · 6 Mbps' },
+];
+
+test('quality labels format real resolution, codec and bitrate values', () => {
+  assert.equal(qualityLabelForHeight(1080), '1080P');
+  assert.equal(qualityLabelForHeight(720), '720P');
+  assert.equal(qualityLabelForHeight(480), '480P');
+  assert.equal(qualityLabelForHeight(2160), '4K');
+  assert.equal(qualityLabelForHeight(0), '');
+  assert.equal(formatResolution(1920, 1080), '1920×1080');
+  assert.equal(formatResolution(0, 720), '720p');
+  assert.equal(formatBitrateMbpsFromKbps(2500), '2.5 Mbps');
+  assert.equal(formatBitrateMbpsFromKbps(12000), '12 Mbps');
+  assert.equal(formatBitrateFromBps(2_500_000), '2.5 Mbps');
+  assert.equal(formatBitrateFromBps(0), '');
+  assert.equal(formatCodecLabel('avc1.640028'), 'H.264');
+  assert.equal(formatCodecLabel('hvc1.1.6.L93.B0'), 'H.265');
+  assert.equal(formatCodecLabel('h265'), 'H.265');
+});
+
+test('buildQualityOptionsFromHlsLevels prepends auto ABR and sorts real rungs high-to-low', () => {
+  const options = buildQualityOptionsFromHlsLevels(HLS_LEVELS);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '720p', '480p'],
+  );
+  assert.equal(options[0]?.label, '自动 ABR');
+  assert.match(options[0]?.detail ?? '', /3 档自适应/);
+  assert.match(options[0]?.detail ?? '', /1 Mbps–5 Mbps/);
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[1]?.detail, '1920×1080 · H.264 · 5 Mbps');
+  assert.equal(options[2]?.label, '720P');
+  assert.equal(options[2]?.detail, '1280×720 · H.264 · 2.5 Mbps');
+  assert.equal(options[3]?.label, '480P');
+  assert.equal(options[3]?.detail, '854×480 · H.264 · 1 Mbps');
+});
+
+test('buildQualityOptionsFromHlsLevels uses a single real rung without auto for single-variant streams', () => {
+  const options = buildQualityOptionsFromHlsLevels([
+    {
+      levelIndex: 0,
+      height: 1080,
+      width: 1920,
+      bitrate: 3_500_000,
+      videoCodec: 'avc1.640028',
+    },
+  ]);
+  assert.equal(options.length, 1);
+  assert.equal(options[0]?.id, '1080p');
+  assert.equal(options[0]?.label, '1080P');
+  assert.equal(options[0]?.detail, '1920×1080 · H.264 · 3.5 Mbps');
+  assert.deepEqual(buildQualityOptionsFromHlsLevels([]), []);
+  assert.deepEqual(buildQualityOptionsFromHlsLevels(null), []);
+});
+
+test('buildQualityOptionsFromProfiles builds rungs from PostgreSQL MediaProfiles', () => {
+  const options = buildQualityOptionsFromProfiles(PROFILES);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '720p', '480p'],
+  );
+  assert.equal(options[0]?.label, '自动 ABR');
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[1]?.detail, '1920×1080 · H.264 · 5 Mbps');
+  assert.equal(options[2]?.label, '720P');
+  assert.equal(options[2]?.detail, '1280×720 · H.264 · 2.5 Mbps');
+
+  const single = buildQualityOptionsFromProfiles([PROFILES[1]!]);
+  assert.equal(single.length, 1);
+  assert.equal(single[0]?.id, '1080p');
+  assert.equal(single[0]?.label, '1080P');
+  assert.deepEqual(buildQualityOptionsFromProfiles([]), []);
+});
+
+test('buildVodQualityOptions prioritizes hls levels, then profiles, with offline fallback only for demo', () => {
+  const fromHls = buildVodQualityOptions({
+    hlsLevels: HLS_LEVELS,
+    profiles: PROFILES,
+  });
+  assert.equal(fromHls[0]?.id, 'auto');
+  assert.equal(fromHls[1]?.id, '1080p');
+
+  const fromProfiles = buildVodQualityOptions({
+    hlsLevels: [],
+    profiles: PROFILES,
+  });
+  assert.equal(fromProfiles[0]?.id, 'auto');
+  assert.equal(fromProfiles[1]?.id, '1080p');
+
+  const offline = buildVodQualityOptions({
+    hlsLevels: HLS_LEVELS,
+    profiles: PROFILES,
+    offlineDemo: true,
+    offlineFallback: OFFLINE_FALLBACK,
+  });
+  assert.deepEqual(offline, OFFLINE_FALLBACK);
+
+  const pending = buildVodQualityOptions({
+    hlsLevels: [],
+    profiles: [],
+    offlineDemo: false,
+    offlineFallback: OFFLINE_FALLBACK,
+  });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.id, 'auto');
+  assert.notEqual(pending[0]?.id, 'uhd-hevc');
+});
+
+test('pickDefaultQualityId chooses auto for multi-variant and highest rung otherwise', () => {
+  const multi = buildQualityOptionsFromHlsLevels(HLS_LEVELS);
+  assert.equal(pickDefaultQualityId(multi, 'auto'), 'auto');
+  const single = buildQualityOptionsFromProfiles([PROFILES[1]!]);
+  assert.equal(pickDefaultQualityId(single, 'auto'), '1080p');
+  assert.equal(pickDefaultQualityId([], 'fallback'), 'fallback');
+});
+
+test('resolveHlsLevelIndex matches height, level index, dimension, name and auto ids', () => {
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, 'auto'), -1);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, 'abr'), -1);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '1080p'), 0);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '720P'), 1);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '480p'), 2);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, 'level-2'), 2);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, 'hls-level-1'), 1);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '1280x720'), 1);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '1920x1080'), 0);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '1080'), 0);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, '2'), 2);
+  assert.equal(resolveHlsLevelIndex(HLS_LEVELS, 'unknown'), -1);
+  assert.equal(resolveHlsLevelIndex([], '720p'), -1);
+
+  const named: HlsLevelInfo[] = [
+    { levelIndex: 0, height: 0, width: 0, bitrate: 800_000, name: 'audio-low' },
+    { levelIndex: 1, height: 2160, width: 3840, bitrate: 15_000_000, name: 'uhd' },
+  ];
+  assert.equal(resolveHlsLevelIndex(named, '4k'), 1);
+  assert.equal(resolveHlsLevelIndex(named, 'audio-low'), 0);
+
+  const duplicateHeights: HlsLevelInfo[] = [
+    { levelIndex: 0, height: 1080, width: 1920, bitrate: 6_000_000, videoCodec: 'hvc1' },
+    { levelIndex: 1, height: 1080, width: 1920, bitrate: 4_000_000, videoCodec: 'avc1' },
+  ];
+  assert.equal(resolveHlsLevelIndex(duplicateHeights, '1080p'), 0);
+  assert.equal(resolveHlsLevelIndex(duplicateHeights, '1080p-l1'), 1);
+});
+
+test('resolveProfileForQuality matches profiles by id, height and quality label', () => {
+  assert.equal(resolveProfileForQuality(PROFILES, 'auto'), null);
+  assert.equal(resolveProfileForQuality(PROFILES, '1080p')?.quality, '1080p');
+  assert.equal(resolveProfileForQuality(PROFILES, '720P')?.height, 720);
+  assert.equal(resolveProfileForQuality(PROFILES, '4k'), null);
+  assert.equal(resolveProfileForQuality(PROFILES, '1920x1080')?.quality, '1080p');
+
+  const with4k: MediaProfileLike[] = [
+    ...PROFILES,
+    {
+      quality: '4K',
+      width: 3840,
+      height: 2160,
+      bitrateKbps: 15000,
+      codec: 'h265',
+      playlistPath: '/vod-media/vid_1/4k.m3u8',
+    },
+  ];
+  assert.equal(resolveProfileForQuality(with4k, '4k')?.height, 2160);
+  assert.equal(resolveProfileForQuality(with4k, '2160p')?.quality, '4K');
+});
+
+test('resolveVariantPlaylistUrl only returns a distinct direct variant playlist', () => {
+  const master = '/minio-vod/vod-media/vid_1/master.m3u8';
+  assert.equal(
+    resolveVariantPlaylistUrl(master, PROFILES[1]),
+    '/minio-vod/vod-media/vid_1/1080p.m3u8',
+  );
+  assert.equal(resolveVariantPlaylistUrl(master, { ...PROFILES[1]!, playlistPath: '' }), '');
+  assert.equal(
+    resolveVariantPlaylistUrl(master, {
+      ...PROFILES[1]!,
+      playlistPath: '/vod-media/vid_1/master.m3u8',
+    }),
+    '',
+  );
+  assert.equal(resolveVariantPlaylistUrl('', PROFILES[1]), '');
+  assert.equal(resolveVariantPlaylistUrl(master, null), '');
+});
+
+test('formatActiveQualityStatus reflects real active hls level or profile metadata', () => {
+  const options = buildQualityOptionsFromHlsLevels(HLS_LEVELS);
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: 'auto',
+      activeLevel: {
+        auto: true,
+        levelIndex: 1,
+        height: 720,
+        bitrate: 2_500_000,
+      },
+      options,
+    }),
+    '自适应 ABR · 720P',
+  );
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: '1080p',
+      activeLevel: {
+        auto: false,
+        levelIndex: 0,
+        height: 1080,
+        bitrate: 5_000_000,
+      },
+      options,
+    }),
+    '1080P · 5 Mbps',
+  );
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: '720p',
+      activeLevel: null,
+      options: buildQualityOptionsFromProfiles(PROFILES),
+      profiles: PROFILES,
+    }),
+    '720P · 2.5 Mbps',
+  );
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: 'auto',
+      activeLevel: null,
+      options,
+    }),
+    '自适应 ABR',
+  );
+  assert.equal(isAutoQualityId('auto'), true);
+  assert.equal(isAutoQualityId('自动 ABR'), true);
+  assert.equal(isAutoQualityId('720p'), false);
+});
+
+test('buildLiveQualityOptions surfaces real SRS origin metadata honestly', () => {
+  const detected = buildLiveQualityOptions({
+    width: 1920,
+    height: 1080,
+    bitrateKbps: 2833,
+    videoCodec: 'H264',
+  });
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0]?.id, 'origin');
+  assert.equal(detected[0]?.label, '原画 1080P');
+  assert.equal(
+    detected[0]?.detail,
+    '1920×1080 · 2833 kbps · H264 · SRS 源流',
+  );
+
+  const push720 = buildLiveQualityOptions({
+    width: 1280,
+    height: 720,
+    bitrateKbps: 1500,
+    videoCodec: 'H264',
+  });
+  assert.equal(push720[0]?.label, '原画 720P');
+  assert.match(push720[0]?.detail ?? '', /1280×720 · 1500 kbps/);
+
+  const unknown = buildLiveQualityOptions(null);
+  assert.equal(unknown.length, 1);
+  assert.equal(unknown[0]?.id, 'origin');
+  assert.equal(unknown[0]?.label, '原画');
+  assert.equal(unknown[0]?.detail, 'SRS 源流');
+});

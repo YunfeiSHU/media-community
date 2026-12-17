@@ -29,8 +29,18 @@ import {
   maskUidLabel,
 } from '../lib/format.ts';
 import { resolveMinioAssetUrl, resolveVodHlsUrl, selectFirstReadyVodVideo } from '../lib/streamUrl.ts';
+import {
+  buildVodQualityOptions,
+  formatActiveQualityStatus,
+  isAutoQualityId,
+  pickDefaultQualityId,
+  resolveProfileForQuality,
+  resolveVariantPlaylistUrl,
+} from '../lib/qualityControl.ts';
+import type { ActiveHlsLevel, HlsLevelInfo } from '../lib/qualityControl.ts';
 import { probeHevcHardwareSupport } from '@media/player-sdk';
 import type { HevcProbeResult } from '@media/player-sdk';
+import Hls from 'hls.js';
 import { PlayerStage } from '../components/PlayerStage.tsx';
 import type { LineOption, QualityOption } from '../components/PlayerStage.tsx';
 import type { DanmakuItem } from '../components/DanmakuLayer.tsx';
@@ -79,8 +89,9 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [currentTime, setCurrentTime] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1.25);
   const [subtitleIndex, setSubtitleIndex] = useState(0);
-  const [qualityId, setQualityId] = useState('uhd-hevc');
-  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityId, setQualityId] = useState('auto');
+  const [hlsLevels, setHlsLevels] = useState<HlsLevelInfo[]>([]);
+  const [activeHlsLevel, setActiveHlsLevel] = useState<ActiveHlsLevel | null>(null);
   const [activeLineId, setActiveLineId] = useState('');
   const [lineLoading, setLineLoading] = useState(false);
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
@@ -91,6 +102,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [mediaDuration, setMediaDuration] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
+  const qualityManuallySelectedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -111,10 +123,12 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     setPlaying(true);
     setCurrentTime(0);
     setMediaDuration(null);
-    setQualityId('uhd-hevc');
+    setQualityId('auto');
+    setHlsLevels([]);
+    setActiveHlsLevel(null);
+    qualityManuallySelectedRef.current = false;
     setActiveLineId('');
     setLineLoading(false);
-    setQualityLoading(false);
     setSubtitleIndex(0);
     setLiked(false);
     setFavorited(false);
@@ -219,7 +233,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   useEffect(() => {
     setMediaDuration(null);
     setCurrentTime(0);
-  }, [videoSrc]);
+  }, [videoId, episode]);
 
   const episodeTitle = useMemo(() => {
     if (!display) {
@@ -297,20 +311,57 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     }
   }, [lineSignature, activeLineId, lines]);
 
+  const hlsJsSupported = useMemo(
+    () => (typeof window !== 'undefined' ? Hls.isSupported() : false),
+    [],
+  );
+
   const qualityOptions = useMemo<readonly QualityOption[]>(() => {
-    if (!display) {
-      return VOD_QUALITIES;
+    if (!session) {
+      return [];
     }
-    return VOD_QUALITIES.map((option) => {
-      if (option.id === 'uhd-hevc') {
-        return {
-          ...option,
-          detail: `${display.resolution} · HEVC 硬解${hevcProbe?.hevcSupported ? '（已启用）' : '（设备不支持时回退 H.264）'}`,
-        };
-      }
-      return option;
+    return buildVodQualityOptions({
+      hlsLevels,
+      profiles: session.video?.profiles ?? [],
+      offlineDemo: !videoSrc,
+      offlineFallback: VOD_QUALITIES,
     });
-  }, [display, hevcProbe]);
+  }, [session, hlsLevels, videoSrc]);
+
+  useEffect(() => {
+    if (qualityOptions.length === 0) {
+      return;
+    }
+    setQualityId((prev) => {
+      const hasAuto = qualityOptions.some((item) => item.id === 'auto');
+      const hasPrev = qualityOptions.some((item) => item.id === prev);
+      if (hasPrev) {
+        if (
+          !qualityManuallySelectedRef.current &&
+          videoSrc !== '' &&
+          hasAuto &&
+          !isAutoQualityId(prev)
+        ) {
+          return 'auto';
+        }
+        return prev;
+      }
+      return pickDefaultQualityId(qualityOptions, prev);
+    });
+  }, [qualityOptions, videoSrc]);
+
+  const activeProfile = useMemo(
+    () => resolveProfileForQuality(session?.video?.profiles ?? [], qualityId),
+    [session?.video?.profiles, qualityId],
+  );
+
+  const nativeHlsFallbackSrc = useMemo(() => {
+    if (videoSrc === '' || hlsJsSupported || isAutoQualityId(qualityId)) {
+      return '';
+    }
+    return resolveVariantPlaylistUrl(videoSrc, activeProfile);
+  }, [videoSrc, hlsJsSupported, qualityId, activeProfile]);
+  const effectiveVideoSrc = nativeHlsFallbackSrc || videoSrc;
 
   const watermarkText = session?.watermark?.displayText ?? `UID ${maskUidLabel('882941')}`;
   const watermarkConfig = session?.watermark ?? {
@@ -320,12 +371,21 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     driftIntervalMs: 4000,
   };
 
+  const activeQualityStatus = useMemo(
+    () =>
+      formatActiveQualityStatus({
+        activeQualityId: qualityId,
+        activeLevel: activeHlsLevel,
+        options: qualityOptions,
+        profiles: session?.video?.profiles ?? [],
+      }),
+    [qualityId, activeHlsLevel, qualityOptions, session?.video?.profiles],
+  );
+
   const drmLabel = display
     ? display.drm
-      ? 'DRM · 4K HDR'
-      : display.resolution.includes('4K')
-        ? '4K HDR'
-        : '1080P HDR'
+      ? `DRM · ${activeQualityStatus}`
+      : activeQualityStatus
     : undefined;
 
   const related = useMemo(() => getRelatedVodIds(videoId, 4), [videoId]);
@@ -357,40 +417,26 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     push({ tone: 'info', title: `字幕已切换：${SUBTITLES[nextIndex] ?? '关闭'}` });
   };
 
-  const handleSelectQuality = async (id: string): Promise<void> => {
-    if (qualityLoading || id === qualityId) {
+  const handleSelectQuality = (id: string): void => {
+    if (id === qualityId) {
       return;
     }
     const option = qualityOptions.find((item) => item.id === id);
-    setQualityLoading(true);
-    try {
-      await sleep(420);
-      if (!option) {
-        throw new Error('目标清晰度不可用');
-      }
-      if (session?.source === 'backend') {
-        const raw = await api.getVodPlayback(videoId, {
-          region: 'east',
-          isp: 'telecom',
-          hevcSupported: id === 'uhd-hevc',
-        });
-        const refreshed = normalizeVodPlayback(raw);
-        if (!refreshed.video) {
-          throw new Error('BFF 未返回有效媒资信息');
-        }
-        setSession(refreshed);
-      }
-      setQualityId(id);
-      push({ tone: 'success', title: '清晰度已切换', message: `${option.label} · ${option.detail ?? ''}` });
-    } catch (error) {
+    if (!option) {
       push({
         tone: 'error',
         title: '清晰度切换失败',
-        message: `${errorText(error)}，已保持当前清晰度`,
+        message: '目标清晰度不可用，已保持当前清晰度',
       });
-    } finally {
-      setQualityLoading(false);
+      return;
     }
+    qualityManuallySelectedRef.current = true;
+    setQualityId(id);
+    push({
+      tone: 'success',
+      title: '清晰度已切换',
+      message: `${option.label}${option.detail ? ` · ${option.detail}` : ''}`,
+    });
   };
 
   const handleSelectLine = async (id: string): Promise<void> => {
@@ -408,7 +454,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         const raw = await api.getVodPlayback(videoId, {
           region: target.provider,
           isp: 'telecom',
-          hevcSupported: qualityId === 'uhd-hevc',
+          hevcSupported: hevcProbe?.hevcSupported === true,
         });
         const refreshed = normalizeVodPlayback(raw);
         if (!refreshed.video || (refreshed.dashLines.length === 0 && refreshed.hlsLines.length === 0)) {
@@ -595,8 +641,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               onPlaybackRateChange={handlePlaybackRateChange}
               qualities={qualityOptions}
               activeQualityId={qualityId}
-              qualityLoading={qualityLoading}
-              onSelectQuality={(id) => void handleSelectQuality(id)}
+              qualityLoading={false}
+              onSelectQuality={handleSelectQuality}
               lines={lines}
               activeLineId={activeLineId}
               lineLoading={lineLoading}
@@ -621,8 +667,11 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               subtitleLabel={SUBTITLES[subtitleIndex]}
               onCycleSubtitle={handleCycleSubtitle}
               onBack={() => navigate('/vod')}
-              videoSrc={videoSrc}
-              streamType={videoSrc ? 'hls' : undefined}
+              resumeKey={`${videoId}:${episode}`}
+              videoSrc={effectiveVideoSrc}
+              streamType={effectiveVideoSrc ? 'hls' : undefined}
+              onHlsLevelsChange={(levels) => setHlsLevels(levels)}
+              onActiveLevelChange={(level) => setActiveHlsLevel(level)}
               onVideoDuration={(seconds) => {
                 if (Number.isFinite(seconds) && seconds > 0) {
                   setMediaDuration(seconds);

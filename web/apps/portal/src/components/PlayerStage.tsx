@@ -34,12 +34,10 @@ import { SpritePreview } from './SpritePreview.tsx';
 import { Spinner } from './ui.tsx';
 import { giftIconForKey } from './giftIcons.ts';
 import { formatCompactK } from '../utils/misc.ts';
+import type { ActiveHlsLevel, HlsLevelInfo, QualityOption } from '../lib/qualityControl.ts';
+import { isAutoQualityId, resolveHlsLevelIndex } from '../lib/qualityControl.ts';
 
-export interface QualityOption {
-  id: string;
-  label: string;
-  detail?: string;
-}
+export type { QualityOption } from '../lib/qualityControl.ts';
 
 export interface LineOption {
   id: string;
@@ -111,6 +109,12 @@ export interface PlayerStageProps {
   onOfflineAction?: () => void;
   /** Called when mpegts.js / hls.js reports a fatal playback error. */
   onStreamError?: (msg: string) => void;
+  /** Stable media identity (videoId/episode or roomId) used to preserve currentTime across source reloads. */
+  resumeKey?: string;
+  /** Called when hls.js parses variant levels from the master playlist. */
+  onHlsLevelsChange?: (levels: HlsLevelInfo[]) => void;
+  /** Called when hls.js switches its active level (auto ABR or manual). */
+  onActiveLevelChange?: (level: ActiveHlsLevel) => void;
   onVideoDuration?: (durationSec: number) => void;
   onVideoTimeUpdate?: (timeSec: number) => void;
   onVideoEnded?: () => void;
@@ -176,6 +180,9 @@ export function PlayerStage(props: PlayerStageProps) {
     offlineActionLabel = '重新检测流',
     onOfflineAction,
     onStreamError,
+    resumeKey = '',
+    onHlsLevelsChange,
+    onActiveLevelChange,
     onVideoDuration,
     onVideoTimeUpdate,
     onVideoEnded,
@@ -194,6 +201,21 @@ export function PlayerStage(props: PlayerStageProps) {
   const [policyMuted, setPolicyMuted] = useState(false);
   const onStreamErrorRef = useRef(onStreamError);
   onStreamErrorRef.current = onStreamError;
+  const onHlsLevelsChangeRef = useRef(onHlsLevelsChange);
+  onHlsLevelsChangeRef.current = onHlsLevelsChange;
+  const onActiveLevelChangeRef = useRef(onActiveLevelChange);
+  onActiveLevelChangeRef.current = onActiveLevelChange;
+  const onVideoTimeUpdateRef = useRef(onVideoTimeUpdate);
+  onVideoTimeUpdateRef.current = onVideoTimeUpdate;
+  const hlsInstanceRef = useRef<Hls | null>(null);
+  const hlsLevelsRef = useRef<HlsLevelInfo[]>([]);
+  const activeQualityIdRef = useRef(activeQualityId);
+  activeQualityIdRef.current = activeQualityId;
+  const resumeKeyRef = useRef(resumeKey);
+  resumeKeyRef.current = resumeKey;
+  const lastTimeRef = useRef(0);
+  const pendingResumeRef = useRef<{ key: string; time: number } | null>(null);
+  const prevSourceRef = useRef<{ src: string; resumeKey: string } | null>(null);
 
   const cover = props.cover ?? FALLBACK_COVER;
   const seed = props.sceneSeed ?? title ?? 'player';
@@ -289,6 +311,36 @@ export function PlayerStage(props: PlayerStageProps) {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  const restorePendingTime = useCallback(
+    (video: HTMLVideoElement): void => {
+      const pending = pendingResumeRef.current;
+      if (!pending || pending.key !== resumeKeyRef.current) {
+        return;
+      }
+      pendingResumeRef.current = null;
+      if (!Number.isFinite(pending.time) || pending.time <= 0) {
+        return;
+      }
+      const mediaDuration = video.duration;
+      if (mode === 'live' && !(Number.isFinite(mediaDuration) && mediaDuration > 0)) {
+        return;
+      }
+      const maxTime =
+        Number.isFinite(mediaDuration) && mediaDuration > 0
+          ? Math.max(0, mediaDuration - 0.1)
+          : pending.time;
+      const target = Math.min(pending.time, maxTime);
+      try {
+        video.currentTime = target;
+        lastTimeRef.current = target;
+        onVideoTimeUpdateRef.current?.(target);
+      } catch {
+        // Ignore seek errors before metadata is ready.
+      }
+    },
+    [mode],
+  );
+
   // Create / destroy the real playback kernel (mpegts.js for FLV, hls.js or
   // native HLS for .m3u8, native <video> for MP4).
   useEffect(() => {
@@ -306,6 +358,28 @@ export function PlayerStage(props: PlayerStageProps) {
         onStreamErrorRef.current?.(message);
       }
     };
+
+    const currentResumeKey = resumeKeyRef.current;
+    const previousSource = prevSourceRef.current;
+    if (previousSource && previousSource.resumeKey !== currentResumeKey) {
+      lastTimeRef.current = 0;
+      pendingResumeRef.current = null;
+    } else if (
+      previousSource &&
+      previousSource.src !== src &&
+      currentResumeKey !== '' &&
+      previousSource.resumeKey === currentResumeKey
+    ) {
+      const remembered = lastTimeRef.current;
+      if (Number.isFinite(remembered) && remembered > 0.25) {
+        pendingResumeRef.current = { key: currentResumeKey, time: remembered };
+      }
+    }
+    prevSourceRef.current = { src, resumeKey: currentResumeKey };
+    const handleLoadedMetadata = (): void => {
+      restorePendingTime(video);
+    };
+    video.addEventListener('loadedmetadata', handleLoadedMetadata);
 
     try {
       video.pause();
@@ -376,6 +450,72 @@ export function PlayerStage(props: PlayerStageProps) {
             backBufferLength: mode === 'live' ? 90 : Number.POSITIVE_INFINITY,
           });
           hlsInstance = instance;
+          hlsInstanceRef.current = instance;
+          hlsLevelsRef.current = [];
+          const applyActiveQuality = (hls: Hls): void => {
+            const requested = activeQualityIdRef.current;
+            if (requested === '' || isAutoQualityId(requested)) {
+              try {
+                hls.nextLevel = -1;
+                hls.currentLevel = -1;
+              } catch {
+                // Ignore level switch errors before manifest is ready.
+              }
+              return;
+            }
+            const targetIndex = resolveHlsLevelIndex(
+              hlsLevelsRef.current,
+              requested,
+            );
+            if (targetIndex < 0) {
+              return;
+            }
+            try {
+              hls.currentLevel = targetIndex;
+              hls.nextLevel = targetIndex;
+            } catch {
+              // Ignore level switch errors before manifest is ready.
+            }
+          };
+          instance.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+            const parsedLevels: HlsLevelInfo[] = data.levels.map((level, index) => ({
+              levelIndex: index,
+              height: Number.isFinite(level.height) ? level.height : 0,
+              width: Number.isFinite(level.width) ? level.width : 0,
+              bitrate: Number.isFinite(level.bitrate) ? level.bitrate : 0,
+              videoCodec: typeof level.videoCodec === 'string' ? level.videoCodec : '',
+              name: typeof level.name === 'string' ? level.name : '',
+            }));
+            hlsLevelsRef.current = parsedLevels;
+            onHlsLevelsChangeRef.current?.(parsedLevels);
+            applyActiveQuality(instance);
+            const fallbackIndex =
+              instance.currentLevel >= 0 ? instance.currentLevel : data.firstLevel;
+            const activeLevel =
+              parsedLevels[fallbackIndex] ??
+              parsedLevels.find((item) => item.levelIndex === fallbackIndex) ??
+              parsedLevels[0];
+            onActiveLevelChangeRef.current?.({
+              auto: instance.autoLevelEnabled,
+              levelIndex:
+                typeof activeLevel?.levelIndex === 'number'
+                  ? activeLevel.levelIndex
+                  : fallbackIndex,
+              height: activeLevel?.height ?? 0,
+              bitrate: activeLevel?.bitrate ?? 0,
+            });
+          });
+          instance.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+            const level =
+              hlsLevelsRef.current.find((item) => item.levelIndex === data.level) ??
+              hlsLevelsRef.current[data.level];
+            onActiveLevelChangeRef.current?.({
+              auto: instance.autoLevelEnabled,
+              levelIndex: data.level,
+              height: level?.height ?? 0,
+              bitrate: level?.bitrate ?? 0,
+            });
+          });
           let hlsRecoveryAttempts = 0;
           instance.on(Hls.Events.ERROR, (_event, data) => {
             if (!data.fatal) {
@@ -456,6 +596,9 @@ export function PlayerStage(props: PlayerStageProps) {
       if (hlsInstance) {
         const instance = hlsInstance;
         hlsInstance = null;
+        if (hlsInstanceRef.current === instance) {
+          hlsInstanceRef.current = null;
+        }
         try {
           instance.stopLoad();
         } catch {
@@ -472,6 +615,8 @@ export function PlayerStage(props: PlayerStageProps) {
           // Ignore destroy errors.
         }
       }
+      hlsLevelsRef.current = [];
+      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       if (managedSource) {
         try {
           video.pause();
@@ -487,7 +632,35 @@ export function PlayerStage(props: PlayerStageProps) {
         }
       }
     };
-  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef]);
+  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef, restorePendingTime]);
+
+  // Apply quality changes directly onto the active hls.js instance without
+  // recreating the player or resetting playback position.
+  useEffect(() => {
+    const instance = hlsInstanceRef.current;
+    if (!instance || resolvedStreamType !== 'hls') {
+      return;
+    }
+    if (activeQualityId === '' || isAutoQualityId(activeQualityId)) {
+      try {
+        instance.nextLevel = -1;
+        instance.currentLevel = -1;
+      } catch {
+        // Ignore level switch errors before manifest is ready.
+      }
+      return;
+    }
+    const targetIndex = resolveHlsLevelIndex(hlsLevelsRef.current, activeQualityId);
+    if (targetIndex < 0) {
+      return;
+    }
+    try {
+      instance.currentLevel = targetIndex;
+      instance.nextLevel = targetIndex;
+    } catch {
+      // Ignore level switch errors before manifest is ready.
+    }
+  }, [activeQualityId, normalizedVideoSrc, resolvedStreamType]);
 
   // Sync real <video> muted / volume / playbackRate from controlled props.
   useEffect(() => {
@@ -569,6 +742,12 @@ export function PlayerStage(props: PlayerStageProps) {
     };
   }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef]);
 
+  useEffect(() => {
+    if (normalizedVideoSrc && Number.isFinite(currentTime) && currentTime > 0) {
+      lastTimeRef.current = currentTime;
+    }
+  }, [currentTime, normalizedVideoSrc]);
+
   const seekTo = useCallback(
     (seconds: number) => {
       const video = videoRef.current;
@@ -576,7 +755,9 @@ export function PlayerStage(props: PlayerStageProps) {
         try {
           const maxDuration =
             Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
-          video.currentTime = clamp(seconds, 0, maxDuration);
+          const target = clamp(seconds, 0, maxDuration);
+          video.currentTime = target;
+          lastTimeRef.current = target;
         } catch {
           // Ignore seek errors before metadata is ready.
         }
@@ -723,6 +904,7 @@ export function PlayerStage(props: PlayerStageProps) {
           muted={normalizedVideoSrc ? effectiveMuted : true}
           preload={normalizedVideoSrc ? 'metadata' : undefined}
           onLoadedMetadata={(event) => {
+            restorePendingTime(event.currentTarget);
             if (normalizedVideoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
               onVideoDuration?.(event.currentTarget.duration);
             }
@@ -734,6 +916,7 @@ export function PlayerStage(props: PlayerStageProps) {
           }}
           onTimeUpdate={(event) => {
             if (normalizedVideoSrc && Number.isFinite(event.currentTarget.currentTime)) {
+              lastTimeRef.current = event.currentTarget.currentTime;
               onVideoTimeUpdate?.(event.currentTarget.currentTime);
             }
           }}

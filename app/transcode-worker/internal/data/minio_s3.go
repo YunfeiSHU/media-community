@@ -30,6 +30,7 @@ type VODPipelineConfig struct {
 	VodBucket       string
 	DockerContainer string
 	FFmpegBin       string
+	FFmpegPreset    string
 	UseDocker       bool
 	VODGRPCAddr     string
 }
@@ -85,6 +86,7 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		VodBucket:       envOrDefault("MINIO_VOD_BUCKET", "vod-media"),
 		DockerContainer: container,
 		FFmpegBin:       ffmpegBin,
+		FFmpegPreset:    envOrDefault("VOD_FFMPEG_PRESET", "superfast"),
 		UseDocker:       useDocker,
 		VODGRPCAddr:     strings.TrimSpace(envOrDefault("VOD_GRPC_ADDR", "127.0.0.1:9001")),
 	}
@@ -239,9 +241,7 @@ func detectObjectContentType(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".m3u8":
 		return "application/vnd.apple.mpegurl"
-	case ".m4s":
-		return "video/iso.segment"
-	case ".mp4":
+	case ".m4s", ".mp4":
 		return "video/mp4"
 	case ".ts":
 		return "video/mp2t"

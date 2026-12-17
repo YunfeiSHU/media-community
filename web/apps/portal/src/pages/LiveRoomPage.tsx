@@ -55,6 +55,7 @@ import {
 } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
 import { resolveLiveStreamSources } from '../lib/streamUrl.ts';
+import { buildLiveQualityOptions } from '../lib/qualityControl.ts';
 import {
   DedupTracker,
   connectRoomCentrifugo,
@@ -80,13 +81,6 @@ export interface LiveRoomPageProps {
   navigate: (to: string, options?: { replace?: boolean }) => void;
   reducedMotion: boolean;
 }
-
-const LIVE_QUALITIES: readonly QualityOption[] = [
-  { id: 'origin', label: '原画 4K', detail: '3840×2160 · H.265 · 12 Mbps' },
-  { id: '1080p60', label: '1080P60 H.265', detail: '1920×1080 · 60fps · 6 Mbps' },
-  { id: '720p', label: '720P H.264', detail: '1280×720 · 30fps · 2.5 Mbps' },
-  { id: '480p', label: '流畅 480P', detail: '854×480 · 30fps · 1 Mbps' },
-];
 
 const DEMO_CHAT_USERS = ['听风吟', '孤星夜雨', '甜甜猫', '晚风过客', '莫小北', '傲世群雄', '浩翰星海', '日落大道'];
 const FALLBACK_COVER: CoverSpec = {
@@ -136,8 +130,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [currentTime, setCurrentTime] = useState(0);
-  const [qualityId, setQualityId] = useState('1080p60');
-  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityId, setQualityId] = useState('origin');
   const [activeLineId, setActiveLineId] = useState('');
   const [lineLoading, setLineLoading] = useState(false);
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
@@ -245,6 +238,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
   const streamName =
     matchedSrsStream?.name || session?.room.srsStream || session?.room.roomId || '';
+  const liveQualityOptions = useMemo<readonly QualityOption[]>(
+    () => buildLiveQualityOptions(matchedSrsStream),
+    [matchedSrsStream],
+  );
   const liveSources = useMemo(
     () =>
       resolveLiveStreamSources(
@@ -398,6 +395,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setMatchedSrsStream(null);
     setStreamError(null);
     setLiveProtocol('flv');
+    setQualityId('origin');
     setDanmakuItems(seedDanmaku());
     setMessages(createSeedChat());
     setContributions(createSeedContributions());
@@ -853,32 +851,25 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     [liveProtocol, liveSources.hlsUrl, push],
   );
 
-  const handleSelectQuality = async (id: string): Promise<void> => {
-    if (qualityLoading || id === qualityId) {
+  const handleSelectQuality = (id: string): void => {
+    if (id === qualityId) {
       return;
     }
-    const target = LIVE_QUALITIES.find((item) => item.id === id);
-    setQualityLoading(true);
-    try {
-      await sleep(420);
-      if (!target) {
-        throw new Error('目标清晰度不可用');
-      }
-      setQualityId(id);
-      push({
-        tone: 'success',
-        title: '清晰度已切换',
-        message: `${target.label} · ${target.detail ?? ''}`,
-      });
-    } catch (error) {
+    const target = liveQualityOptions.find((item) => item.id === id);
+    if (!target) {
       push({
         tone: 'error',
         title: '清晰度切换失败',
-        message: `${errorText(error)}，已保持当前清晰度`,
+        message: '目标清晰度不可用，已保持当前清晰度',
       });
-    } finally {
-      setQualityLoading(false);
+      return;
     }
+    setQualityId(id);
+    push({
+      tone: 'success',
+      title: '清晰度已切换',
+      message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
+    });
   };
 
   const handleSelectLine = async (id: string): Promise<void> => {
@@ -897,7 +888,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         const raw = await api.enterLiveRoom(effectiveRoomId, {
           region: target.provider,
           isp: 'telecom',
-          hevcSupported: qualityId === 'origin' || qualityId === '1080p60',
+          hevcSupported: qualityId === 'origin',
         });
         if (!raw || !raw.room) {
           throw new Error('BFF 未返回可用签名流');
@@ -1226,10 +1217,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               }}
               playbackRate={1}
               onPlaybackRateChange={() => undefined}
-              qualities={LIVE_QUALITIES}
+              qualities={liveQualityOptions}
               activeQualityId={qualityId}
-              qualityLoading={qualityLoading}
-              onSelectQuality={(id) => void handleSelectQuality(id)}
+              qualityLoading={false}
+              onSelectQuality={handleSelectQuality}
               lines={lines}
               activeLineId={activeLineId}
               lineLoading={lineLoading}
@@ -1259,6 +1250,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               effectsEnabled={effectsEnabled}
               onToggleEffects={() => setEffectsEnabled((prev) => !prev)}
               reducedMotion={reducedMotion}
+              resumeKey={effectiveRoomId}
               videoSrc={liveVideoSrc}
               streamType={liveStreamType}
               offlineMessage={offlineMessage}

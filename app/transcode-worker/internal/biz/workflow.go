@@ -65,7 +65,7 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 	opts := workflow.ActivityOptions{
 		TaskQueue:           VodTranscodeTaskQueue,
-		StartToCloseTimeout: 30 * time.Minute,
+		StartToCloseTimeout: 60 * time.Minute,
 		HeartbeatTimeout:    3 * time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    5 * time.Second,

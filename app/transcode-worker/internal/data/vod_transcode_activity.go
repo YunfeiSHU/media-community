@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -47,6 +49,7 @@ type vodPipelineResult struct {
 	SpritePath       string
 	HlsManifestPath  string
 	DashManifestPath string
+	Rungs            []abrRung
 }
 
 // Execute is the Temporal activity entrypoint for VodTranscodeWorkflow.
@@ -163,28 +166,20 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		}
 	}
 
-	// 4. Package CMAF fMP4 HLS (master.m3u8 + init.mp4 + seg_*.m4s).
+	// 4. Package a Multi-Bitrate ABR CMAF fMP4 HLS ladder:
+	//    <cmafRoot>/<quality>/{index.m3u8,init.mp4,seg_*.m4s} plus master.m3u8.
 	cmafDir := outHostDir
 	if cfg.UseDocker {
 		cmafDir = containerDir
 	}
-	const (
-		masterName = "master.m3u8"
-		segName    = "seg_%03d.m4s"
-	)
-	isHEVC := isHEVCCodec(meta.Codec)
-	var cmafErr error
-	if isHEVC {
-		_, cmafErr = runner.RunInDir(ctx, cmafDir, buildCMAFArgs(ffmpegInput, segName, masterName, true, false)...)
-	} else if isH264Codec(meta.Codec) {
-		_, cmafErr = runner.RunInDir(ctx, cmafDir, buildCMAFArgs(ffmpegInput, segName, masterName, false, true)...)
-	} else {
-		_, cmafErr = runner.RunInDir(ctx, cmafDir, buildCMAFArgs(ffmpegInput, segName, masterName, false, false)...)
+	rungs := buildABRLadder(meta)
+	if len(rungs) == 0 {
+		return nil, fmt.Errorf("vod transcode: could not build ABR ladder from %dx%d source", meta.Width, meta.Height)
 	}
-	if cmafErr != nil {
-		// Retry with a software H.264 transcode for unsupported source/copy modes.
-		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildCMAFArgs(ffmpegInput, segName, masterName, false, false)...); retryErr != nil {
-			return nil, fmt.Errorf("vod transcode: package CMAF HLS: %w (fallback: %v)", cmafErr, retryErr)
+	preset := effectiveFFmpegPreset(cfg)
+	for i := range rungs {
+		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[i], preset); err != nil {
+			return nil, fmt.Errorf("vod transcode: encode %s rung: %w", rungs[i].Quality, err)
 		}
 	}
 
@@ -193,49 +188,47 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 			return nil, fmt.Errorf("vod transcode: copy output from container: %w", err)
 		}
 	}
-	entries, err := os.ReadDir(outHostDir)
-	if err != nil {
-		return nil, fmt.Errorf("vod transcode: read output dir: %w", err)
+	if err := os.WriteFile(filepath.Join(outHostDir, "master.m3u8"), []byte(renderMasterPlaylist(rungs)), 0o644); err != nil {
+		return nil, fmt.Errorf("vod transcode: write master playlist: %w", err)
+	}
+	if err := validateTranscodeOutputs(outHostDir, rungs); err != nil {
+		return nil, err
 	}
 
-	// 5. Stream all generated artifacts to MinIO vod-media/<videoId>/.
+	// 5. Stream all generated artifacts to MinIO vod-media/<videoId>/ preserving
+	//    the nested <quality>/ layout.
 	uploaded := make(map[string]struct{})
-	for _, entry := range entries {
+	walkErr := filepath.WalkDir(outHostDir, func(localPath string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
 		if entry.IsDir() {
-			continue
+			return nil
 		}
-		name := entry.Name()
-		if name == "input"+ext {
-			continue
+		relPath, err := filepath.Rel(outHostDir, localPath)
+		if err != nil {
+			return err
 		}
-		localPath := filepath.Join(outHostDir, name)
+		relKey := filepath.ToSlash(relPath)
+		if relKey == "input"+ext {
+			return nil
+		}
 		stat, statErr := entry.Info()
 		if statErr != nil || stat.Size() == 0 {
-			continue
+			return nil
 		}
-		objectKey := input.VideoID + "/" + name
-		if err := a.s3.UploadFile(ctx, cfg.VodBucket, objectKey, localPath, ""); err != nil {
-			return nil, fmt.Errorf("vod transcode: upload %s: %w", objectKey, err)
+		objectKey := input.VideoID + "/" + relKey
+		if err := a.s3.UploadFile(ctx, cfg.VodBucket, objectKey, localPath, detectObjectContentType(localPath)); err != nil {
+			return fmt.Errorf("vod transcode: upload %s: %w", objectKey, err)
 		}
-		uploaded[name] = struct{}{}
+		uploaded[relKey] = struct{}{}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, walkErr
 	}
-	for _, required := range []string{"cover.jpg", "sprite.jpg", "master.m3u8"} {
-		if _, ok := uploaded[required]; !ok {
-			return nil, fmt.Errorf("vod transcode: required output %s was not uploaded", required)
-		}
-	}
-	hasSegment := false
-	for name := range uploaded {
-		if strings.HasPrefix(name, "seg_") && strings.HasSuffix(name, ".m4s") {
-			hasSegment = true
-			break
-		}
-	}
-	if !hasSegment {
-		return nil, fmt.Errorf("vod transcode: no CMAF segments produced")
-	}
-	if _, ok := uploaded["init.mp4"]; !ok {
-		return nil, fmt.Errorf("vod transcode: CMAF init.mp4 was not produced")
+	if err := validateUploadedOutputs(uploaded, rungs); err != nil {
+		return nil, err
 	}
 
 	base := "/" + strings.Trim(cfg.VodBucket, "/") + "/" + input.VideoID
@@ -248,6 +241,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		SpritePath:       base + "/sprite.jpg",
 		HlsManifestPath:  base + "/master.m3u8",
 		DashManifestPath: base + "/master.m3u8",
+		Rungs:            rungs,
 	}
 	return result, nil
 }
@@ -259,19 +253,12 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 	}
 	defer func() { _ = conn.Close() }()
 
-	codec := commonv1.VideoCodec_VIDEO_CODEC_H264
-	if isHEVCCodec(result.Codec) {
-		codec = commonv1.VideoCodec_VIDEO_CODEC_H265
+	bucket := strings.Trim(a.cfg.VodBucket, "/")
+	if bucket == "" {
+		bucket = "vod-media"
 	}
-	quality := qualityLabel(result.Height)
-	bitrate := int32(2500)
-	if result.Height >= 1080 {
-		bitrate = 5000
-	} else if result.Height >= 720 {
-		bitrate = 2500
-	} else {
-		bitrate = 800
-	}
+	base := "/" + bucket + "/" + input.VideoID
+	profiles := buildResultProfiles(base, result)
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := vodClient.UpdateTranscodeResult(callCtx, &vodv1.UpdateTranscodeResultRequest{
@@ -283,13 +270,7 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 		DashManifestPath: result.DashManifestPath,
 		HlsManifestPath:  result.HlsManifestPath,
 		DrmEnabled:       input.EnableDRM,
-		Profiles: []*commonv1.MediaProfile{{
-			Quality:     quality,
-			Width:       result.Width,
-			Height:      result.Height,
-			BitrateKbps: bitrate,
-			Codec:       codec,
-		}},
+		Profiles:         profiles,
 	}); err != nil {
 		return fmt.Errorf("vod transcode: UpdateTranscodeResult callback failed: %w", err)
 	}
@@ -332,6 +313,319 @@ func dialVodGRPC(addr string) (*grpc.ClientConn, vodv1.VodServiceClient, error) 
 		return nil, nil, fmt.Errorf("vod transcode: dial media-vod %s: %w", addr, err)
 	}
 	return conn, vodv1.NewVodServiceClient(conn), nil
+}
+
+// abrRung describes one adaptive-bitrate CMAF HLS rendition.
+type abrRung struct {
+	Quality     string
+	Width       int32
+	Height      int32
+	BitrateKbps int32
+	CopyVideo   bool
+	Codec       string
+}
+
+// buildABRLadder selects a highest-to-lowest ABR ladder for the probed source
+// without ever upscaling. The top rung stream-copies H.264/HEVC sources; all
+// lower rungs are transcoded to H.264 with aligned keyframes.
+func buildABRLadder(meta probeMetadata) []abrRung {
+	srcW, srcH := meta.Width, meta.Height
+	if srcW <= 0 || srcH <= 0 {
+		return nil
+	}
+	canCopy := isH264Codec(meta.Codec) || isHEVCCodec(meta.Codec)
+	copyCodec := "h264"
+	if isHEVCCodec(meta.Codec) {
+		copyCodec = "h265"
+	}
+	makeRung := func(quality string, targetH, bitrateKbps int32, copyVideo bool) abrRung {
+		rung := abrRung{
+			Quality:     quality,
+			BitrateKbps: bitrateKbps,
+			CopyVideo:   copyVideo,
+			Codec:       "h264",
+		}
+		if copyVideo {
+			rung.Width = srcW
+			rung.Height = srcH
+			rung.Codec = copyCodec
+			return rung
+		}
+		targetH = clampTargetHeight(srcH, targetH)
+		rung.Height = targetH
+		rung.Width = evenWidthForHeight(srcW, srcH, targetH)
+		return rung
+	}
+
+	switch {
+	case srcH >= 1080:
+		return []abrRung{
+			makeRung("1080p", 1080, 5000, canCopy),
+			makeRung("720p", 720, 2500, false),
+			makeRung("480p", 480, 1000, false),
+		}
+	case srcH >= 720:
+		return []abrRung{
+			makeRung("720p", 720, 2500, canCopy),
+			makeRung("480p", 480, 1000, false),
+		}
+	case srcH >= 480:
+		return []abrRung{
+			makeRung("480p", 480, 1000, canCopy),
+			makeRung("360p", 360, 600, false),
+		}
+	default:
+		return []abrRung{
+			makeRung(qualityLabel(srcH), srcH, 600, canCopy),
+		}
+	}
+}
+
+func clampTargetHeight(srcH, targetH int32) int32 {
+	if targetH <= 0 || targetH > srcH {
+		targetH = srcH
+	}
+	if targetH > 2 && targetH%2 != 0 {
+		targetH--
+	}
+	return targetH
+}
+
+func evenWidthForHeight(srcW, srcH, targetH int32) int32 {
+	if srcW <= 0 || srcH <= 0 || targetH <= 0 {
+		return 0
+	}
+	w := int32(math.Round(float64(srcW) * float64(targetH) / float64(srcH)))
+	if w < 2 {
+		w = 2
+	}
+	if w%2 != 0 {
+		w++
+	}
+	return w
+}
+
+func effectiveFFmpegPreset(cfg VODPipelineConfig) string {
+	if preset := strings.TrimSpace(cfg.FFmpegPreset); preset != "" {
+		return preset
+	}
+	if preset := strings.TrimSpace(os.Getenv("VOD_FFMPEG_PRESET")); preset != "" {
+		return preset
+	}
+	return "superfast"
+}
+
+func maxRateKbps(bitrateKbps int32) int32 {
+	maxRate := int32(math.Round(float64(bitrateKbps) * 1.15))
+	if maxRate < bitrateKbps {
+		maxRate = bitrateKbps
+	}
+	return maxRate
+}
+
+// buildRungCMAFArgs builds the FFmpeg command for one rung. Paths are relative
+// to the CMAF root so FFmpeg writes <quality>/{index.m3u8,init.mp4,seg_*.m4s}.
+func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, preset string) []string {
+	if strings.TrimSpace(preset) == "" {
+		preset = "superfast"
+	}
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", inputPath,
+		"-map", "0:v:0", "-map", "0:a:0?",
+	}
+	if rung.CopyVideo {
+		args = append(args, "-c:v", "copy")
+		if isHEVCCodec(rung.Codec) || isHEVCCodec(meta.Codec) {
+			args = append(args, "-tag:v", "hvc1")
+		}
+	} else {
+		args = append(args, "-c:v", "libx264", "-preset", preset)
+		if rung.Height > 0 {
+			args = append(args, "-vf", fmt.Sprintf("scale=-2:%d", rung.Height))
+		}
+		args = append(args,
+			"-b:v", fmt.Sprintf("%dk", rung.BitrateKbps),
+			"-maxrate", fmt.Sprintf("%dk", maxRateKbps(rung.BitrateKbps)),
+			"-bufsize", fmt.Sprintf("%dk", rung.BitrateKbps*2),
+			"-pix_fmt", "yuv420p",
+			"-g", "48",
+			"-keyint_min", "48",
+			"-sc_threshold", "0",
+			"-force_key_frames", "expr:gte(t,n_forced*6)",
+		)
+	}
+	args = append(args,
+		"-c:a", "aac",
+		"-b:a", "128k",
+		"-ar", "44100",
+		"-ac", "2",
+		"-f", "hls",
+		"-hls_time", "6",
+		"-hls_list_size", "0",
+		"-hls_segment_type", "fmp4",
+		"-hls_fmp4_init_filename", "init.mp4",
+		"-hls_flags", "independent_segments",
+		"-hls_segment_filename", path.Join(rung.Quality, "seg_%03d.m4s"),
+		path.Join(rung.Quality, "index.m3u8"),
+	)
+	return args
+}
+
+func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string) error {
+	if rung == nil {
+		return fmt.Errorf("nil ABR rung")
+	}
+	if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
+		return fmt.Errorf("prepare rung dir: %w", err)
+	}
+	if _, err := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, *rung, meta, preset)...); err != nil {
+		if !rung.CopyVideo {
+			return err
+		}
+		// Fast stream copy failed (e.g. incompatible source profile): fall back
+		// to a software H.264 encode for this rung.
+		fallback := *rung
+		fallback.CopyVideo = false
+		fallback.Codec = "h264"
+		if fallback.Height <= 0 || fallback.Width <= 0 {
+			return fmt.Errorf("stream copy failed and rung has no dimensions: %w", err)
+		}
+		if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rung.Quality); cleanErr != nil {
+			return fmt.Errorf("stream copy failed (%v) and cleanup failed: %w", err, cleanErr)
+		}
+		if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
+			return fmt.Errorf("stream copy failed (%v) and prepare fallback rung dir failed: %w", err, err)
+		}
+		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, fallback, meta, preset)...); retryErr != nil {
+			return fmt.Errorf("stream copy failed (%v) and software H.264 fallback failed: %w", err, retryErr)
+		}
+		rung.CopyVideo = false
+		rung.Codec = "h264"
+	}
+	return nil
+}
+
+// renderMasterPlaylist produces an RFC-8216 multi-variant master playlist.
+func renderMasterPlaylist(rungs []abrRung) string {
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	b.WriteString("#EXT-X-VERSION:7\n")
+	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
+	for _, rung := range rungs {
+		bandwidth := int64(rung.BitrateKbps+128) * 1000
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,NAME=%q\n",
+			bandwidth, rung.Width, rung.Height, rung.Quality)
+		fmt.Fprintf(&b, "%s/index.m3u8\n", rung.Quality)
+	}
+	return b.String()
+}
+
+func validateTranscodeOutputs(outDir string, rungs []abrRung) error {
+	checkFile := func(rel string) error {
+		stat, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
+		if err != nil || stat.IsDir() || stat.Size() == 0 {
+			return fmt.Errorf("vod transcode: required output %s is missing or empty", rel)
+		}
+		return nil
+	}
+	for _, rel := range []string{"cover.jpg", "sprite.jpg", "master.m3u8"} {
+		if err := checkFile(rel); err != nil {
+			return err
+		}
+	}
+	for _, rung := range rungs {
+		entries, err := os.ReadDir(filepath.Join(outDir, rung.Quality))
+		if err != nil {
+			return fmt.Errorf("vod transcode: read rung %s output: %w", rung.Quality, err)
+		}
+		hasSegment := false
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, "seg_") && strings.HasSuffix(name, ".m4s") {
+				if info, infoErr := entry.Info(); infoErr == nil && info.Size() > 0 {
+					hasSegment = true
+				}
+			}
+		}
+		for _, rel := range []string{rung.Quality + "/index.m3u8", rung.Quality + "/init.mp4"} {
+			if err := checkFile(rel); err != nil {
+				return err
+			}
+		}
+		if !hasSegment {
+			return fmt.Errorf("vod transcode: rung %s produced no CMAF segments", rung.Quality)
+		}
+	}
+	return nil
+}
+
+func validateUploadedOutputs(uploaded map[string]struct{}, rungs []abrRung) error {
+	for _, rel := range []string{"cover.jpg", "sprite.jpg", "master.m3u8"} {
+		if _, ok := uploaded[rel]; !ok {
+			return fmt.Errorf("vod transcode: required output %s was not uploaded", rel)
+		}
+	}
+	for _, rung := range rungs {
+		prefix := rung.Quality + "/"
+		for _, rel := range []string{prefix + "index.m3u8", prefix + "init.mp4"} {
+			if _, ok := uploaded[rel]; !ok {
+				return fmt.Errorf("vod transcode: required output %s was not uploaded", rel)
+			}
+		}
+		hasSegment := false
+		for name := range uploaded {
+			if strings.HasPrefix(name, prefix+"seg_") && strings.HasSuffix(name, ".m4s") {
+				hasSegment = true
+				break
+			}
+		}
+		if !hasSegment {
+			return fmt.Errorf("vod transcode: rung %s has no uploaded CMAF segments", rung.Quality)
+		}
+	}
+	return nil
+}
+
+func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.MediaProfile {
+	if result == nil {
+		return nil
+	}
+	rungs := result.Rungs
+	if len(rungs) == 0 {
+		// Backward-compatible single-profile fallback for callers that predate ABR.
+		bitrate := int32(2500)
+		if result.Height >= 1080 {
+			bitrate = 5000
+		} else if result.Height >= 720 {
+			bitrate = 2500
+		} else {
+			bitrate = 800
+		}
+		rungs = []abrRung{{
+			Quality:     qualityLabel(result.Height),
+			Width:       result.Width,
+			Height:      result.Height,
+			BitrateKbps: bitrate,
+			Codec:       result.Codec,
+		}}
+	}
+	profiles := make([]*commonv1.MediaProfile, 0, len(rungs))
+	for _, rung := range rungs {
+		codec := commonv1.VideoCodec_VIDEO_CODEC_H264
+		if isHEVCCodec(rung.Codec) {
+			codec = commonv1.VideoCodec_VIDEO_CODEC_H265
+		}
+		profiles = append(profiles, &commonv1.MediaProfile{
+			Quality:      rung.Quality,
+			Width:        rung.Width,
+			Height:       rung.Height,
+			BitrateKbps:  rung.BitrateKbps,
+			Codec:        codec,
+			PlaylistPath: base + "/" + rung.Quality + "/index.m3u8",
+		})
+	}
+	return profiles
 }
 
 func qualityLabel(height int32) string {
@@ -432,6 +726,30 @@ func (r *ffmpegRunner) FileExistsNonEmpty(ctx context.Context, filePath string) 
 	return cmd.Run() == nil
 }
 
+func (r *ffmpegRunner) EnsureDir(ctx context.Context, baseDir, relDir string) error {
+	if r.cfg.UseDocker {
+		target := path.Join(baseDir, relDir)
+		out, err := exec.CommandContext(ctx, "docker", "exec", r.cfg.DockerContainer, "mkdir", "-p", target).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("docker mkdir %s: %w: %s", target, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return os.MkdirAll(filepath.Join(baseDir, filepath.FromSlash(relDir)), 0o755)
+}
+
+func (r *ffmpegRunner) RemoveRungDir(ctx context.Context, baseDir, relDir string) error {
+	if r.cfg.UseDocker {
+		target := path.Join(baseDir, relDir)
+		out, err := exec.CommandContext(ctx, "docker", "exec", r.cfg.DockerContainer, "rm", "-rf", target).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("docker rm -rf %s: %w: %s", target, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(baseDir, filepath.FromSlash(relDir)))
+}
+
 func prepareDockerWorkdir(ctx context.Context, container, hostWorkDir, containerDir, inputHost, inputName string) error {
 	initDir := filepath.Join(hostWorkDir, "init")
 	if err := os.MkdirAll(initDir, 0o755); err != nil {
@@ -450,21 +768,36 @@ func copyDockerOutput(ctx context.Context, container, containerDir, outHostDir s
 	if err := os.RemoveAll(outHostDir); err != nil {
 		return err
 	}
-	if out, err := exec.CommandContext(ctx, "docker", "cp", container+":"+containerDir, outHostDir).CombinedOutput(); err != nil {
-		return fmt.Errorf("docker cp output: %w: %s", err, strings.TrimSpace(string(out)))
+	if err := os.MkdirAll(outHostDir, 0o755); err != nil {
+		return err
 	}
-	// Some docker versions nest the copied directory under outHostDir.
-	if entries, err := os.ReadDir(outHostDir); err == nil && len(entries) == 1 && entries[0].IsDir() {
-		nested := filepath.Join(outHostDir, entries[0].Name())
-		for _, entry := range mustReadDir(nested) {
-			_ = os.Rename(filepath.Join(nested, entry.Name()), filepath.Join(outHostDir, entry.Name()))
+	if out, err := exec.CommandContext(ctx, "docker", "cp", container+":"+containerDir+"/.", outHostDir).CombinedOutput(); err != nil {
+		// Older docker versions may not accept the trailing /. syntax; copy the
+		// directory itself and flatten one nesting level when needed.
+		if err := os.RemoveAll(outHostDir); err != nil {
+			return err
 		}
-		_ = os.RemoveAll(nested)
+		if out2, err2 := exec.CommandContext(ctx, "docker", "cp", container+":"+containerDir, outHostDir).CombinedOutput(); err2 != nil {
+			return fmt.Errorf("docker cp output: %w: %s (fallback: %v: %s)", err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))
+		}
+		flattenSingleNestedDir(outHostDir)
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(cleanupCtx, "docker", "exec", container, "rm", "-rf", containerDir).Run()
 	return nil
+}
+
+func flattenSingleNestedDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		return
+	}
+	nested := filepath.Join(dir, entries[0].Name())
+	for _, entry := range mustReadDir(nested) {
+		_ = os.Rename(filepath.Join(nested, entry.Name()), filepath.Join(dir, entry.Name()))
+	}
+	_ = os.RemoveAll(nested)
 }
 
 func mustReadDir(dir string) []os.DirEntry {
