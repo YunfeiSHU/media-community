@@ -19,7 +19,14 @@ type MemoryVodRepo struct {
 	mu       sync.RWMutex
 	videos   map[string]*vodv1.VideoAsset
 	shaIndex map[string]string
-	sessions map[string]string
+	sessions map[string]*memoryUploadSession
+}
+
+type memoryUploadSession struct {
+	ownerUID  string
+	rawKey    string
+	completed bool
+	expiresAt time.Time
 }
 
 // NewMemoryVodRepo initializes a MemoryVodRepo.
@@ -27,9 +34,11 @@ func NewMemoryVodRepo() *MemoryVodRepo {
 	return &MemoryVodRepo{
 		videos:   make(map[string]*vodv1.VideoAsset),
 		shaIndex: make(map[string]string),
-		sessions: make(map[string]string),
+		sessions: make(map[string]*memoryUploadSession),
 	}
 }
+
+var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
 
 func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string) (*vodv1.VideoAsset, error) {
 	r.mu.RLock()
@@ -87,10 +96,18 @@ func (r *MemoryVodRepo) ListVideos(_ context.Context, ownerUID string, onlyReady
 	return filtered[start:end], total, nil
 }
 
-func (r *MemoryVodRepo) SaveUploadSession(_ context.Context, videoID, ownerUID, rawKey string, _ int64, _ time.Time) error {
+func (r *MemoryVodRepo) SaveUploadSession(_ context.Context, videoID, ownerUID, rawKey string, _ int64, expiresAt time.Time) error {
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().Add(15 * time.Minute)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sessions[videoID] = ownerUID + ":" + rawKey
+	r.sessions[videoID] = &memoryUploadSession{
+		ownerUID:  ownerUID,
+		rawKey:    rawKey,
+		completed: false,
+		expiresAt: expiresAt,
+	}
 	return nil
 }
 
@@ -102,7 +119,37 @@ func (r *MemoryVodRepo) MarkUploadCompleted(_ context.Context, videoID string) e
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
 	}
 	v.Status = vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING
+	if session, ok := r.sessions[videoID]; ok && session != nil {
+		session.completed = true
+	}
 	return nil
+}
+
+// CleanupExpiredUploadSessions removes expired incomplete upload sessions for
+// videos that are still UPLOADING. Completed, unexpired, active transcoding and
+// READY sessions are preserved. The operation is idempotent.
+func (r *MemoryVodRepo) CleanupExpiredUploadSessions(_ context.Context, before time.Time) (int64, error) {
+	if before.IsZero() {
+		before = time.Now()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var removed int64
+	for videoID, session := range r.sessions {
+		if session == nil || session.completed {
+			continue
+		}
+		if !session.expiresAt.Before(before) {
+			continue
+		}
+		video, ok := r.videos[videoID]
+		if !ok || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+			continue
+		}
+		delete(r.sessions, videoID)
+		removed++
+	}
+	return removed, nil
 }
 
 func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.UpdateTranscodeResultRequest) (*vodv1.VideoAsset, error) {

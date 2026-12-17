@@ -24,6 +24,7 @@ type PostgresVodRepo struct {
 
 var _ biz.VodRepo = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
+var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
 
 // NewPostgresVodRepo wraps an existing pgxpool.Pool.
 func NewPostgresVodRepo(pool *pgxpool.Pool) *PostgresVodRepo {
@@ -291,6 +292,35 @@ func (r *PostgresVodRepo) MarkUploadCompleted(ctx context.Context, videoID strin
 		return fmt.Errorf("vod: commit mark upload completed: %w", err)
 	}
 	return nil
+}
+
+// CleanupExpiredUploadSessions deletes expired, incomplete upload sessions only
+// when the associated video is still UPLOADING. Active transcoding/auditing or
+// already READY videos are never touched.
+func (r *PostgresVodRepo) CleanupExpiredUploadSessions(ctx context.Context, before time.Time) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("vod: postgres pool is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		before = time.Now()
+	}
+	tag, err := r.pool.Exec(ctx, `
+		DELETE FROM vod.upload_sessions AS us
+		USING vod.videos AS v
+		WHERE us.video_id = v.video_id
+			AND us.completed = FALSE
+			AND us.expires_at < $1
+			AND v.status = $2`,
+		before,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_UPLOADING),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("vod: cleanup expired upload sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.UpdateTranscodeResultRequest) (*vodv1.VideoAsset, error) {

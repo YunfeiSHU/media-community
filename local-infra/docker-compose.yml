@@ -28,6 +28,25 @@ services:
     volumes:
       - minio_data:/data
 
+  # 一次性初始化：幂等创建 raw-upload / vod-media / tmp-chunks 桶并挂载生命周期规则
+  minio-init:
+    image: minio/mc:latest
+    entrypoint: ["/bin/sh", "/scripts/init-minio-lifecycle.sh"]
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      RAW_RETENTION_DAYS: "7"
+      RAW_TRANSCODED_RETENTION_DAYS: "1"
+      TMP_CHUNKS_RETENTION_DAYS: "1"
+    volumes:
+      - ./scripts/init-minio-lifecycle.sh:/scripts/init-minio-lifecycle.sh:ro
+    depends_on:
+      - minio
+    restart: "no"
+
   srs:
     image: ossrs/srs:5
     command: ./objs/srs -c /usr/local/srs/conf/srs.conf

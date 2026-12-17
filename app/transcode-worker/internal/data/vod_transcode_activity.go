@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -25,8 +26,9 @@ import (
 
 // VodTranscodeActivity executes the real MinIO + FFmpeg + gRPC callback pipeline.
 type VodTranscodeActivity struct {
-	cfg VODPipelineConfig
-	s3  *S3MinioClient
+	cfg   VODPipelineConfig
+	s3    *S3MinioClient
+	guard *ScratchAdmissionGuard
 }
 
 // NewVodTranscodeActivity constructs an activity from environment configuration.
@@ -36,7 +38,7 @@ func NewVodTranscodeActivity() *VodTranscodeActivity {
 
 // NewVodTranscodeActivityWithConfig constructs an activity with explicit config.
 func NewVodTranscodeActivityWithConfig(cfg VODPipelineConfig) *VodTranscodeActivity {
-	return &VodTranscodeActivity{cfg: cfg, s3: NewS3MinioClient(cfg)}
+	return &VodTranscodeActivity{cfg: cfg, s3: NewS3MinioClient(cfg), guard: NewScratchAdmissionGuard(cfg)}
 }
 
 // vodPipelineResult captures probe metadata and uploaded object paths.
@@ -65,6 +67,12 @@ func (a *VodTranscodeActivity) Execute(ctx context.Context, input biz.VodTransco
 	}
 	result, err := a.runPipeline(ctx, input)
 	if err != nil {
+		if IsScratchDiskPressureError(err) {
+			// Do not mark the video FAILED: disk pressure is a transient worker
+			// condition and Temporal should reschedule the activity elsewhere.
+			log.Printf("vod transcode: deferring video %s due to scratch disk pressure: %v", input.VideoID, err)
+			return err
+		}
 		a.reportFailure(ctx, input.VideoID, err)
 		return err
 	}
@@ -75,6 +83,9 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	cfg := a.cfg
 	if a.s3 == nil {
 		a.s3 = NewS3MinioClient(cfg)
+	}
+	if err := a.checkScratchAdmission(ctx); err != nil {
+		return nil, err
 	}
 	baseWorkDir := strings.TrimSpace(cfg.WorkDir)
 	if baseWorkDir != "" {
@@ -184,10 +195,8 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		return nil, fmt.Errorf("vod transcode: could not build ABR ladder from %dx%d source", meta.Width, meta.Height)
 	}
 	preset := effectiveFFmpegPreset(cfg)
-	for i := range rungs {
-		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[i], preset); err != nil {
-			return nil, fmt.Errorf("vod transcode: encode %s rung: %w", rungs[i].Quality, err)
-		}
+	if err := encodeMOTRungs(ctx, runner, cmafDir, ffmpegInput, meta, rungs, preset); err != nil {
+		return nil, fmt.Errorf("vod transcode: encode rungs: %w", err)
 	}
 
 	if cfg.UseDocker {
@@ -253,6 +262,46 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	return result, nil
 }
 
+func (a *VodTranscodeActivity) checkScratchAdmission(ctx context.Context) error {
+	if a == nil {
+		return nil
+	}
+	if a.guard != nil {
+		return a.guard.CheckAdmission(ctx)
+	}
+	return NewScratchAdmissionGuard(a.cfg).CheckAdmission(ctx)
+}
+
+// tagRawTranscoded best-effort tags the raw upload object with transcoded=true so
+// the bucket lifecycle rule can reclaim it faster. Failures are only logged and
+// never fail an otherwise-ready video.
+func (a *VodTranscodeActivity) tagRawTranscoded(ctx context.Context, rawKey string) {
+	if a == nil {
+		return
+	}
+	rawKey = strings.TrimLeft(strings.TrimSpace(rawKey), "/")
+	if rawKey == "" {
+		return
+	}
+	client := a.s3
+	if client == nil {
+		client = NewS3MinioClient(a.cfg)
+	}
+	bucket := strings.Trim(a.cfg.RawBucket, "/")
+	if bucket == "" {
+		bucket = "raw-upload"
+	}
+	tagCtx := context.Background()
+	if ctx != nil {
+		tagCtx = context.WithoutCancel(ctx)
+	}
+	tagCtx, cancel := context.WithTimeout(tagCtx, 15*time.Second)
+	defer cancel()
+	if err := client.PutObjectTagging(tagCtx, bucket, rawKey, map[string]string{"transcoded": "true"}); err != nil {
+		log.Printf("vod transcode: tag raw object %s/%s warning (continuing): %v", bucket, rawKey, err)
+	}
+}
+
 func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodTranscodeInput, result *vodPipelineResult) error {
 	conn, vodClient, err := dialVodGRPC(a.cfg.VODGRPCAddr)
 	if err != nil {
@@ -288,6 +337,7 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 	}); err != nil {
 		return fmt.Errorf("vod transcode: ApplyModerationResult callback failed: %w", err)
 	}
+	a.tagRawTranscoded(ctx, input.RawObjectKey)
 	return nil
 }
 
@@ -513,6 +563,135 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 	return nil
 }
 
+// buildMOTCMAFArgs builds a single multi-output FFmpeg command that decodes the
+// input once and uses -filter_complex split to scale N transcoded rungs in
+// parallel into independent CMAF fMP4 HLS renditions. Stream-copy rungs are
+// filtered out (they still use buildRungCMAFArgs). Returns nil when fewer than
+// two rungs require video re-encoding.
+func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string {
+	if strings.TrimSpace(preset) == "" {
+		preset = "superfast"
+	}
+	transcoded := make([]abrRung, 0, len(rungs))
+	for _, rung := range rungs {
+		if rung.CopyVideo {
+			continue
+		}
+		if rung.Height <= 0 {
+			return nil
+		}
+		transcoded = append(transcoded, rung)
+	}
+	if len(transcoded) < 2 {
+		return nil
+	}
+
+	var filter strings.Builder
+	fmt.Fprintf(&filter, "[0:v]split=%d", len(transcoded))
+	for i := range transcoded {
+		fmt.Fprintf(&filter, "[v%d]", i)
+	}
+	for i, rung := range transcoded {
+		fmt.Fprintf(&filter, ";[v%d]scale=-2:%d[out%d]", i, rung.Height, i)
+	}
+
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", inputPath,
+		"-filter_complex", filter.String(),
+	}
+	for i, rung := range transcoded {
+		args = append(args,
+			"-map", fmt.Sprintf("[out%d]", i),
+			"-map", "0:a:0?",
+			"-c:v", "libx264",
+			"-preset", preset,
+			"-b:v", fmt.Sprintf("%dk", rung.BitrateKbps),
+			"-maxrate", fmt.Sprintf("%dk", maxRateKbps(rung.BitrateKbps)),
+			"-bufsize", fmt.Sprintf("%dk", rung.BitrateKbps*2),
+			"-pix_fmt", "yuv420p",
+			"-g", "48",
+			"-keyint_min", "48",
+			"-sc_threshold", "0",
+			"-force_key_frames", "expr:gte(t,n_forced*6)",
+			"-c:a", "aac",
+			"-b:a", "128k",
+			"-ar", "44100",
+			"-ac", "2",
+			"-f", "hls",
+			"-hls_time", "6",
+			"-hls_list_size", "0",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "init.mp4",
+			"-hls_flags", "independent_segments",
+			"-hls_segment_filename", path.Join(rung.Quality, "seg_%03d.m4s"),
+			path.Join(rung.Quality, "index.m3u8"),
+		)
+	}
+	return args
+}
+
+// encodeMOTRungs encodes stream-copy rungs with the single-rung path and runs a
+// single MOT split command for two or more transcoded rungs. If the MOT command
+// fails, failed rung directories are cleaned up and each rung falls back to an
+// independent encodeABRRung for full compatibility.
+func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, preset string) error {
+	if runner == nil {
+		return fmt.Errorf("nil ffmpeg runner")
+	}
+	copyIdx := make([]int, 0, len(rungs))
+	transcodeIdx := make([]int, 0, len(rungs))
+	for i := range rungs {
+		if rungs[i].CopyVideo {
+			copyIdx = append(copyIdx, i)
+		} else {
+			transcodeIdx = append(transcodeIdx, i)
+		}
+	}
+	for _, idx := range copyIdx {
+		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+			return err
+		}
+	}
+	if len(transcodeIdx) < 2 {
+		for _, idx := range transcodeIdx {
+			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	motRungs := make([]abrRung, 0, len(transcodeIdx))
+	for _, idx := range transcodeIdx {
+		motRungs = append(motRungs, rungs[idx])
+	}
+	motArgs := buildMOTCMAFArgs(ffmpegInput, motRungs, preset)
+	if len(motArgs) > 0 {
+		for _, idx := range transcodeIdx {
+			if err := runner.EnsureDir(ctx, cmafDir, rungs[idx].Quality); err != nil {
+				return fmt.Errorf("prepare rung dir: %w", err)
+			}
+		}
+		if _, err := runner.RunInDir(ctx, cmafDir, motArgs...); err == nil {
+			return nil
+		} else {
+			log.Printf("vod transcode: MOT split encode failed, falling back to per-rung encode: %v", err)
+		}
+		for _, idx := range transcodeIdx {
+			if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rungs[idx].Quality); cleanErr != nil {
+				log.Printf("vod transcode: cleanup MOT rung %s warning: %v", rungs[idx].Quality, cleanErr)
+			}
+		}
+	}
+	for _, idx := range transcodeIdx {
+		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // renderMasterPlaylist produces an RFC-8216 multi-variant master playlist.
 func renderMasterPlaylist(rungs []abrRung) string {
 	var b strings.Builder
@@ -688,7 +867,8 @@ func buildSpriteArgs(spriteFilter, spritePath string) []string {
 }
 
 type ffmpegRunner struct {
-	cfg VODPipelineConfig
+	cfg        VODPipelineConfig
+	runInDirFn func(ctx context.Context, workDir string, ffmpegArgs ...string) ([]byte, error)
 }
 
 func (r *ffmpegRunner) Run(ctx context.Context, ffmpegArgs ...string) ([]byte, error) {
@@ -707,6 +887,9 @@ func (r *ffmpegRunner) Run(ctx context.Context, ffmpegArgs ...string) ([]byte, e
 }
 
 func (r *ffmpegRunner) RunInDir(ctx context.Context, workDir string, ffmpegArgs ...string) ([]byte, error) {
+	if r.runInDirFn != nil {
+		return r.runInDirFn(ctx, workDir, ffmpegArgs...)
+	}
 	var cmd *exec.Cmd
 	if r.cfg.UseDocker {
 		args := append([]string{"exec", "-w", workDir, r.cfg.DockerContainer, r.cfg.FFmpegBin}, ffmpegArgs...)

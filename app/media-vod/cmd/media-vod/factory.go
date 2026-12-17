@@ -17,10 +17,6 @@ import (
 func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	temporalAddr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR"))
-	if dsn == "" && temporalAddr == "" {
-		app, err := initVodServer(grpcAddr)
-		return app, func() {}, err
-	}
 
 	var cleanupFns []func()
 	cleanup := func() {
@@ -64,5 +60,6 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 	usecase := biz.NewVodUsecase(repo, signer, workflow)
 	svc := service.NewVodService(usecase)
 	app := server.NewGRPCApp(grpcAddr, svc)
+	app.Reaper = server.NewUploadSessionReaperFromEnv(usecase)
 	return app, cleanup, nil
 }

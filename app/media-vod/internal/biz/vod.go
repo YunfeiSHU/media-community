@@ -44,6 +44,12 @@ type OptionalVideoSHAStore interface {
 	SetVideoSHA256(ctx context.Context, videoID, sha256 string) error
 }
 
+// UploadSessionGCStore is an optional extension implemented by durable repos
+// that can purge expired, incomplete upload sessions.
+type UploadSessionGCStore interface {
+	CleanupExpiredUploadSessions(ctx context.Context, before time.Time) (int64, error)
+}
+
 // WorkflowClient triggers Temporal transcoding DAGs asynchronously.
 type WorkflowClient interface {
 	StartVodTranscodeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool) (workflowID string, err error)
@@ -247,6 +253,30 @@ func (uc *VodUsecase) ApplyModerationResult(ctx context.Context, req *vodv1.Appl
 		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, err
 	}
 	return nextStatus, nil
+}
+
+// CleanupExpiredUploadSessions purges expired upload sessions whose videos are
+// still in the initial UPLOADING state. It is idempotent and safely returns
+// (0, nil) when the underlying repo does not implement UploadSessionGCStore.
+func (uc *VodUsecase) CleanupExpiredUploadSessions(ctx context.Context, before time.Time) (int64, error) {
+	if uc == nil || uc.repo == nil {
+		return 0, nil
+	}
+	store, ok := uc.repo.(UploadSessionGCStore)
+	if !ok {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		nowFn := uc.nowFn
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		before = nowFn()
+	}
+	return store.CleanupExpiredUploadSessions(ctx, before)
 }
 
 func randomHex(nBytes int) string {

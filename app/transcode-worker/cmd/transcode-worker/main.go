@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"strings"
@@ -20,12 +21,22 @@ func main() {
 		log.Printf("reclaimed %d stale vod-worker scratch dir(s)", reclaimed)
 	}
 	log.Printf("vod pipeline config: mode_docker=%v ffmpeg=%s work_dir=%q", cfg.UseDocker, cfg.FFmpegBin, cfg.WorkDir)
+	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" {
+		ensureCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := data.NewS3MinioClient(cfg).EnsureRawBucketLifecycle(ensureCtx); err != nil {
+			log.Printf("minio raw lifecycle warning: %v", err)
+		} else {
+			log.Printf("minio raw lifecycle ensured: bucket=%s retention_days=%d transcoded_days=%d",
+				cfg.RawBucket, cfg.RawRetentionDays, cfg.RawTranscodedRetentionDays)
+		}
+		cancel()
+	}
 
 	runner := data.NewExecMediaRunner()
 	reporter := &data.MemoryResultReporter{}
 	pipeline := biz.NewPipelineUsecase(runner, reporter)
 	workerSrv := biz.NewWorkerServer(pipeline, 128)
-	servers := []transport.Server{workerSrv}
+	servers := []transport.Server{workerSrv, data.NewScratchReaperServer(cfg)}
 
 	if addr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR")); addr != "" {
 		taskQueue := strings.TrimSpace(os.Getenv("TEMPORAL_TASK_QUEUE"))

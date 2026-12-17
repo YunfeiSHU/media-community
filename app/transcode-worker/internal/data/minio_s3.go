@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"mime"
@@ -22,20 +25,33 @@ import (
 
 // VODPipelineConfig configures the real MinIO + FFmpeg transcode activity.
 type VODPipelineConfig struct {
-	Endpoint        string
-	AccessKey       string
-	SecretKey       string
-	Region          string
-	RawBucket       string
-	VodBucket       string
-	WorkDir         string
-	ScratchTTL      time.Duration
-	DockerContainer string
-	FFmpegBin       string
-	FFmpegPreset    string
-	UseDocker       bool
-	VODGRPCAddr     string
+	Endpoint                   string
+	AccessKey                  string
+	SecretKey                  string
+	Region                     string
+	RawBucket                  string
+	VodBucket                  string
+	WorkDir                    string
+	ScratchTTL                 time.Duration
+	DockerContainer            string
+	FFmpegBin                  string
+	FFmpegPreset               string
+	UseDocker                  bool
+	VODGRPCAddr                string
+	MinFreeScratchBytes        uint64
+	MaxScratchUsageRatio       float64
+	ScratchReapInterval        time.Duration
+	RawRetentionDays           int
+	RawTranscodedRetentionDays int
 }
+
+const (
+	defaultMinFreeScratchBytes        uint64 = 4 << 30
+	defaultMaxScratchUsageRatio              = 0.85
+	defaultScratchReapInterval               = 10 * time.Minute
+	defaultRawRetentionDays                  = 7
+	defaultRawTranscodedRetentionDays        = 1
+)
 
 // LoadVODPipelineConfigFromEnv reads the real pipeline configuration with
 // local-development defaults. It prefers native local ffmpeg execution (Option A
@@ -99,19 +115,24 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 	}
 
 	return VODPipelineConfig{
-		Endpoint:        endpoint,
-		AccessKey:       envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
-		SecretKey:       envOrDefault("MINIO_SECRET_KEY", "minioadmin"),
-		Region:          envOrDefault("MINIO_REGION", "us-east-1"),
-		RawBucket:       envOrDefault("MINIO_RAW_BUCKET", "raw-upload"),
-		VodBucket:       envOrDefault("MINIO_VOD_BUCKET", "vod-media"),
-		WorkDir:         strings.TrimSpace(os.Getenv("VOD_WORK_DIR")),
-		ScratchTTL:      scratchTTL,
-		DockerContainer: container,
-		FFmpegBin:       ffmpegBin,
-		FFmpegPreset:    envOrDefault("VOD_FFMPEG_PRESET", "superfast"),
-		UseDocker:       useDocker,
-		VODGRPCAddr:     strings.TrimSpace(envOrDefault("VOD_GRPC_ADDR", "127.0.0.1:9001")),
+		Endpoint:                   endpoint,
+		AccessKey:                  envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
+		SecretKey:                  envOrDefault("MINIO_SECRET_KEY", "minioadmin"),
+		Region:                     envOrDefault("MINIO_REGION", "us-east-1"),
+		RawBucket:                  envOrDefault("MINIO_RAW_BUCKET", "raw-upload"),
+		VodBucket:                  envOrDefault("MINIO_VOD_BUCKET", "vod-media"),
+		WorkDir:                    strings.TrimSpace(os.Getenv("VOD_WORK_DIR")),
+		ScratchTTL:                 scratchTTL,
+		DockerContainer:            container,
+		FFmpegBin:                  ffmpegBin,
+		FFmpegPreset:               envOrDefault("VOD_FFMPEG_PRESET", "superfast"),
+		UseDocker:                  useDocker,
+		VODGRPCAddr:                strings.TrimSpace(envOrDefault("VOD_GRPC_ADDR", "127.0.0.1:9001")),
+		MinFreeScratchBytes:        envUint64OrDefault("VOD_MIN_FREE_BYTES", defaultMinFreeScratchBytes),
+		MaxScratchUsageRatio:       envFloat64OrDefault("VOD_MAX_SCRATCH_USAGE_RATIO", defaultMaxScratchUsageRatio),
+		ScratchReapInterval:        envDurationOrDefault("VOD_SCRATCH_REAP_INTERVAL", defaultScratchReapInterval),
+		RawRetentionDays:           envPositiveIntOrDefault("RAW_RETENTION_DAYS", defaultRawRetentionDays),
+		RawTranscodedRetentionDays: envPositiveIntOrDefault("RAW_TRANSCODED_RETENTION_DAYS", defaultRawTranscodedRetentionDays),
 	}
 }
 
@@ -120,6 +141,54 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envUint64OrDefault(key string, def uint64) uint64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return def
+	}
+	return parsed
+}
+
+func envFloat64OrDefault(key string, def float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || parsed <= 0 || parsed > 1 {
+		return def
+	}
+	return parsed
+}
+
+func envDurationOrDefault(key string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		return def
+	}
+	return parsed
+}
+
+func envPositiveIntOrDefault(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return def
+	}
+	return parsed
 }
 
 // S3MinioClient performs presigned streaming GET/PUT operations against MinIO.
@@ -134,6 +203,316 @@ func NewS3MinioClient(cfg VODPipelineConfig) *S3MinioClient {
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 20 * time.Minute},
 	}
+}
+
+const (
+	s3XMLNamespace = "http://s3.amazonaws.com/doc/2006-03-01/"
+)
+
+type s3LifecycleConfiguration struct {
+	XMLName xml.Name          `xml:"LifecycleConfiguration"`
+	Xmlns   string            `xml:"xmlns,attr"`
+	Rules   []s3LifecycleRule `xml:"Rule"`
+}
+
+type s3LifecycleRule struct {
+	ID                             string                     `xml:"ID"`
+	Status                         string                     `xml:"Status"`
+	Filter                         s3LifecycleFilter          `xml:"Filter"`
+	Expiration                     *s3LifecycleExpiration     `xml:"Expiration,omitempty"`
+	AbortIncompleteMultipartUpload *s3LifecycleAbortMultipart `xml:"AbortIncompleteMultipartUpload,omitempty"`
+}
+
+type s3LifecycleFilter struct {
+	Prefix string          `xml:"Prefix,omitempty"`
+	And    *s3LifecycleAnd `xml:"And,omitempty"`
+}
+
+type s3LifecycleAnd struct {
+	Prefix string           `xml:"Prefix"`
+	Tags   []s3LifecycleTag `xml:"Tag"`
+}
+
+type s3LifecycleTag struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
+}
+
+type s3LifecycleExpiration struct {
+	Days int `xml:"Days"`
+}
+
+type s3LifecycleAbortMultipart struct {
+	DaysAfterInitiation int `xml:"DaysAfterInitiation"`
+}
+
+type s3ObjectTagging struct {
+	XMLName xml.Name       `xml:"Tagging"`
+	Xmlns   string         `xml:"xmlns,attr"`
+	TagSet  s3ObjectTagSet `xml:"TagSet"`
+}
+
+type s3ObjectTagSet struct {
+	Tags []s3LifecycleTag `xml:"Tag"`
+}
+
+// BuildRawLifecycleXML renders the S3 lifecycle configuration for the raw-upload
+// bucket: raw/ objects expire after retentionDays, raw/ objects tagged
+// transcoded=true expire faster after transcodedDays, and stale incomplete
+// multipart uploads are aborted after one day.
+func BuildRawLifecycleXML(retentionDays, transcodedDays int) ([]byte, error) {
+	if retentionDays <= 0 {
+		return nil, fmt.Errorf("minio lifecycle: retentionDays must be positive, got %d", retentionDays)
+	}
+	if transcodedDays <= 0 {
+		return nil, fmt.Errorf("minio lifecycle: transcodedDays must be positive, got %d", transcodedDays)
+	}
+	config := s3LifecycleConfiguration{
+		Xmlns: s3XMLNamespace,
+		Rules: []s3LifecycleRule{
+			{
+				ID:     fmt.Sprintf("expire-raw-after-%dd", retentionDays),
+				Status: "Enabled",
+				Filter: s3LifecycleFilter{Prefix: "raw/"},
+				Expiration: &s3LifecycleExpiration{
+					Days: retentionDays,
+				},
+			},
+			{
+				ID:     fmt.Sprintf("expire-transcoded-raw-after-%dd", transcodedDays),
+				Status: "Enabled",
+				Filter: s3LifecycleFilter{
+					And: &s3LifecycleAnd{
+						Prefix: "raw/",
+						Tags: []s3LifecycleTag{{
+							Key:   "transcoded",
+							Value: "true",
+						}},
+					},
+				},
+				Expiration: &s3LifecycleExpiration{
+					Days: transcodedDays,
+				},
+			},
+			{
+				ID:     "abort-incomplete-multipart-uploads-after-1d",
+				Status: "Enabled",
+				Filter: s3LifecycleFilter{Prefix: "raw/"},
+				AbortIncompleteMultipartUpload: &s3LifecycleAbortMultipart{
+					DaysAfterInitiation: 1,
+				},
+			},
+		},
+	}
+	body, err := xml.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("minio lifecycle: marshal XML: %w", err)
+	}
+	out := make([]byte, 0, len(xml.Header)+len(body))
+	out = append(out, xml.Header...)
+	out = append(out, body...)
+	out = append(out, '\n')
+	return out, nil
+}
+
+// BuildObjectTaggingXML renders an S3 PutObjectTagging XML document with
+// deterministic tag ordering.
+func BuildObjectTaggingXML(tags map[string]string) ([]byte, error) {
+	if len(tags) == 0 {
+		return nil, fmt.Errorf("minio tagging: at least one tag is required")
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	tagList := make([]s3LifecycleTag, 0, len(keys))
+	for _, k := range keys {
+		tagList = append(tagList, s3LifecycleTag{Key: k, Value: tags[k]})
+	}
+	doc := s3ObjectTagging{
+		Xmlns:  s3XMLNamespace,
+		TagSet: s3ObjectTagSet{Tags: tagList},
+	}
+	body, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("minio tagging: marshal XML: %w", err)
+	}
+	out := make([]byte, 0, len(xml.Header)+len(body))
+	out = append(out, xml.Header...)
+	out = append(out, body...)
+	out = append(out, '\n')
+	return out, nil
+}
+
+// PutBucketLifecycle installs the raw-upload lifecycle rules using a properly
+// SigV4-signed S3 PutBucketLifecycleConfiguration request.
+func (c *S3MinioClient) PutBucketLifecycle(ctx context.Context, bucket string, retentionDays, transcodedDays int) error {
+	bucket = strings.Trim(bucket, "/")
+	if bucket == "" {
+		return fmt.Errorf("minio lifecycle: bucket is required")
+	}
+	body, err := BuildRawLifecycleXML(retentionDays, transcodedDays)
+	if err != nil {
+		return err
+	}
+	resp, err := c.doSignedRequest(ctx, http.MethodPut, bucket, "", "lifecycle=", body, map[string]string{
+		"Content-Type": "application/xml",
+	})
+	if err != nil {
+		return fmt.Errorf("minio put bucket lifecycle %s: %w", bucket, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("minio put bucket lifecycle %s failed (%d): %s", bucket, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// PutObjectTagging applies S3 object tags to a single object.
+func (c *S3MinioClient) PutObjectTagging(ctx context.Context, bucket, key string, tags map[string]string) error {
+	bucket = strings.Trim(bucket, "/")
+	key = strings.TrimLeft(strings.TrimSpace(key), "/")
+	if bucket == "" || key == "" {
+		return fmt.Errorf("minio tagging: bucket and key are required")
+	}
+	body, err := BuildObjectTaggingXML(tags)
+	if err != nil {
+		return err
+	}
+	resp, err := c.doSignedRequest(ctx, http.MethodPut, bucket, key, "tagging=", body, map[string]string{
+		"Content-Type": "application/xml",
+	})
+	if err != nil {
+		return fmt.Errorf("minio put object tagging %s/%s: %w", bucket, key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("minio put object tagging %s/%s failed (%d): %s", bucket, key, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// EnsureRawBucketLifecycle applies the configured lifecycle rules to the
+// configured raw bucket. Callers typically invoke this best-effort at startup.
+func (c *S3MinioClient) EnsureRawBucketLifecycle(ctx context.Context) error {
+	if c == nil {
+		return fmt.Errorf("minio lifecycle: client is nil")
+	}
+	bucket := strings.Trim(c.cfg.RawBucket, "/")
+	if bucket == "" {
+		bucket = "raw-upload"
+	}
+	retentionDays := c.cfg.RawRetentionDays
+	if retentionDays <= 0 {
+		retentionDays = defaultRawRetentionDays
+	}
+	transcodedDays := c.cfg.RawTranscodedRetentionDays
+	if transcodedDays <= 0 {
+		transcodedDays = defaultRawTranscodedRetentionDays
+	}
+	return c.PutBucketLifecycle(ctx, bucket, retentionDays, transcodedDays)
+}
+
+func (c *S3MinioClient) doSignedRequest(ctx context.Context, method, bucket, key, canonicalQuery string, body []byte, headers map[string]string) (*http.Response, error) {
+	if c == nil {
+		return nil, fmt.Errorf("minio: client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	parsed, err := url.Parse(strings.TrimRight(c.cfg.Endpoint, "/"))
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("minio: invalid endpoint %q", c.cfg.Endpoint)
+	}
+	if c.cfg.AccessKey == "" || c.cfg.SecretKey == "" {
+		return nil, fmt.Errorf("minio: access key and secret key are required")
+	}
+	region := c.cfg.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
+	canonicalURI := encodeS3Path(bucket, key)
+	payloadHash := sha256Hex(string(body))
+
+	canonicalHeadersMap := make(map[string]string, len(headers)+4)
+	for k, v := range headers {
+		canonicalHeadersMap[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+	}
+	canonicalHeadersMap["host"] = parsed.Host
+	canonicalHeadersMap["x-amz-content-sha256"] = payloadHash
+	canonicalHeadersMap["x-amz-date"] = amzDate
+	if len(body) > 0 {
+		sum := md5.Sum(body)
+		canonicalHeadersMap["content-md5"] = base64.StdEncoding.EncodeToString(sum[:])
+	}
+	headerNames := make([]string, 0, len(canonicalHeadersMap))
+	for name := range canonicalHeadersMap {
+		headerNames = append(headerNames, name)
+	}
+	sort.Strings(headerNames)
+	var canonicalHeaders strings.Builder
+	for _, name := range headerNames {
+		canonicalHeaders.WriteString(name)
+		canonicalHeaders.WriteByte(':')
+		canonicalHeaders.WriteString(canonicalHeadersMap[name])
+		canonicalHeaders.WriteByte('\n')
+	}
+	signedHeaders := strings.Join(headerNames, ";")
+	canonicalRequest := strings.Join([]string{
+		strings.ToUpper(method),
+		canonicalURI,
+		canonicalQuery,
+		canonicalHeaders.String(),
+		signedHeaders,
+		payloadHash,
+	}, "\n")
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		scope,
+		sha256Hex(canonicalRequest),
+	}, "\n")
+	signingKey := deriveSigV4Key(c.cfg.SecretKey, dateStamp, region, "s3")
+	signature := hex.EncodeToString(hmacSHA256Bytes(signingKey, stringToSign))
+	authorization := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		c.cfg.AccessKey, scope, signedHeaders, signature)
+
+	requestURL := fmt.Sprintf("%s://%s%s", parsed.Scheme, parsed.Host, canonicalURI)
+	if canonicalQuery != "" {
+		requestURL += "?" + canonicalQuery
+	}
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), requestURL, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range canonicalHeadersMap {
+		if name == "host" {
+			continue
+		}
+		req.Header.Set(name, value)
+	}
+	req.Header.Set("Authorization", authorization)
+	if body != nil {
+		req.ContentLength = int64(len(body))
+	}
+	client := c.httpClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
 }
 
 // PresignS3URL generates an AWS SigV4 presigned URL for MinIO/S3.
