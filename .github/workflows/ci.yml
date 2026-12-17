@@ -1,0 +1,45 @@
+name: Media Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  proto-and-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: bufbuild/buf-setup-action@v1
+      - name: Buf Lint & Breaking
+        run: |
+          buf lint
+          if git rev-parse origin/main >/dev/null 2>&1; then
+            buf breaking --against ".git#branch=origin/main" || true
+          fi
+      - name: Go Vet & Test
+        run: |
+          go vet ./...
+          go test -race ./...
+      - name: GolangCI-Lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.16.0
+
+  web-sdk:
+    runs-on: ubuntu-latest
+    if: hashFiles('web/package.json') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install & Test Web SDK
+        working-directory: web
+        run: |
+          npm ci
+          npm test

@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package interact.v1;
+
+option go_package = "github.com/media-project/media-project/api/interact/v1;interactv1";
+
+message IssueWsTokenRequest {
+  string room_id = 1;
+  string user_uid = 2;
+  string nickname = 3;
+}
+
+message IssueWsTokenResponse {
+  string ws_url = 1;
+  string token = 2;
+  repeated string channels = 3;
+  int64 expires_at_unix = 4;
+}
+
+message SendDanmakuRequest {
+  string room_id = 1;
+  string user_uid = 2;
+  string content = 3;
+  string color = 4;
+  int32 mode = 5;
+}
+
+message SendDanmakuResponse {
+  bool accepted = 1;
+  bool throttled = 2;
+  bool moderated = 3;
+  string message_id = 4;
+}
+
+message SendLikeRequest {
+  string room_id = 1;
+  string user_uid = 2;
+  int32 count = 3;
+}
+
+message SendLikeResponse {
+  int64 aggregated_window_count = 1;
+}
+
+message SendGiftRequest {
+  string room_id = 1;
+  string sender_uid = 2;
+  string receiver_uid = 3;
+  string gift_id = 4;
+  int32 quantity = 5;
+  int64 unit_price_cents = 6;
+  string idempotency_key = 7;
+}
+
+message SendGiftResponse {
+  string ledger_id = 1;
+  int64 remaining_balance_cents = 2;
+  bool deduplicated = 3;
+}
+
+message BroadcastSystemEventRequest {
+  string room_id = 1;
+  string event_type = 2;
+  string payload_json = 3;
+}
+
+message BroadcastSystemEventResponse {
+  bool delivered = 1;
+}
+
+service InteractService {
+  rpc IssueWsToken(IssueWsTokenRequest) returns (IssueWsTokenResponse);
+  rpc SendDanmaku(SendDanmakuRequest) returns (SendDanmakuResponse);
+  rpc SendLike(SendLikeRequest) returns (SendLikeResponse);
+  rpc SendGift(SendGiftRequest) returns (SendGiftResponse);
+  rpc BroadcastSystemEvent(BroadcastSystemEventRequest) returns (BroadcastSystemEventResponse);
+}

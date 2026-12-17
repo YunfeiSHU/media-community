@@ -1,0 +1,17 @@
+version: v2
+modules:
+  - path: api
+deps:
+  - buf.build/googleapis/googleapis
+  - buf.build/kratos/apis
+lint:
+  use:
+    - STANDARD
+  except:
+    - PACKAGE_VERSION_SUFFIX
+  ignore_only:
+    PACKAGE_DIRECTORY_MATCH:
+      - api/common/v1
+breaking:
+  use:
+    - FILE

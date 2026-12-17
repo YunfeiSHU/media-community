@@ -1,0 +1,34 @@
+/* Design Tokens - Auto-generated */
+/* Do not edit directly - modify tokens.json instead */
+
+/* === PRIMITIVES === */
+:root {
+
+}
+
+/* === SEMANTIC === */
+:root {
+  --color-primary: #0F0F23;
+  --color-on-primary: #FFFFFF;
+  --color-secondary: #1E1B4B;
+  --color-on-secondary: #FFFFFF;
+  --color-accent: #E11D48;
+  --color-on-accent: #FFFFFF;
+  --color-background: #000000;
+  --color-foreground: #F8FAFC;
+  --color-card: #0C0C0D;
+  --color-card-foreground: #F8FAFC;
+  --color-muted: #181818;
+  --color-muted-foreground: #94A3B8;
+  --color-border: #312E81;
+  --color-destructive: #EF4444;
+  --color-on-destructive: #000000;
+  --color-ring: #FFFFFF;
+  --font-heading: Inter, sans-serif;
+  --font-body: Inter, sans-serif;
+}
+
+/* === COMPONENTS === */
+:root {
+
+}

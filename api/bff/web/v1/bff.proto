@@ -1,0 +1,192 @@
+syntax = "proto3";
+
+package bff.web.v1;
+
+import "google/api/annotations.proto";
+import "common/v1/common.proto";
+import "drm/v1/drm.proto";
+import "gslb/v1/gslb.proto";
+import "interact/v1/interact.proto";
+import "live/v1/live.proto";
+import "vod/v1/vod.proto";
+
+option go_package = "github.com/media-project/media-project/api/bff/web/v1;bffwebv1";
+
+message CreateVodUploadRequest {
+  string title = 1;
+  string filename = 2;
+  int64 size_bytes = 3;
+  string sha256 = 4;
+  bool enable_drm = 5;
+}
+
+message CreateVodUploadResponse {
+  string video_id = 1;
+  bool instant_hit = 2;
+  string upload_url = 3;
+  string tus_endpoint = 4;
+  string raw_object_key = 5;
+  int64 expires_at_unix = 6;
+}
+
+message CompleteVodUploadRequest {
+  string video_id = 1;
+  string raw_object_key = 2;
+}
+
+message CompleteVodUploadResponse {
+  string workflow_id = 1;
+  vod.v1.VideoStatus status = 2;
+}
+
+message GetVodPlaybackRequest {
+  string video_id = 1;
+  string region = 2;
+  string isp = 3;
+  bool hevc_supported = 4;
+}
+
+message GetVodPlaybackResponse {
+  vod.v1.VideoAsset video = 1;
+  repeated gslb.v1.SignedStreamLine dash_lines = 2;
+  repeated gslb.v1.SignedStreamLine hls_lines = 3;
+  drm.v1.IssuePlayTokenResponse drm = 4;
+  bool hevc_enabled = 5;
+  repeated string degraded_modules = 6;
+}
+
+message ListVodVideosRequest {
+  common.v1.PageRequest page = 1;
+  string owner_uid = 2;
+  bool only_ready = 3;
+}
+
+message ListVodVideosResponse {
+  repeated vod.v1.VideoAsset videos = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message CreateLiveRoomRequest {
+  string title = 1;
+  int32 max_mic_slots = 2;
+}
+
+message CreateLiveRoomResponse {
+  live.v1.LiveRoom room = 1;
+  string push_url = 2;
+}
+
+message EnterLiveRoomRequest {
+  string room_id = 1;
+  string region = 2;
+  string isp = 3;
+  bool hevc_supported = 4;
+}
+
+message EnterLiveRoomResponse {
+  live.v1.LiveRoom room = 1;
+  repeated gslb.v1.SignedStreamLine flv_lines = 2;
+  repeated gslb.v1.SignedStreamLine hls_lines = 3;
+  interact.v1.IssueWsTokenResponse ws = 4;
+  repeated string degraded_modules = 5;
+}
+
+message JoinLinkMicRequest {
+  string room_id = 1;
+}
+
+message JoinLinkMicResponse {
+  string livekit_room_name = 1;
+  string rtc_token = 2;
+}
+
+message SendDanmakuRequest {
+  string room_id = 1;
+  string content = 2;
+  string color = 3;
+  int32 mode = 4;
+}
+
+message SendDanmakuResponse {
+  bool accepted = 1;
+  bool throttled = 2;
+  bool moderated = 3;
+  string message_id = 4;
+}
+
+message SendGiftRequest {
+  string room_id = 1;
+  string receiver_uid = 2;
+  string gift_id = 3;
+  int32 quantity = 4;
+  int64 unit_price_cents = 5;
+  string idempotency_key = 6;
+}
+
+message SendGiftResponse {
+  string ledger_id = 1;
+  int64 remaining_balance_cents = 2;
+  bool deduplicated = 3;
+}
+
+service BffWebService {
+  rpc CreateVodUpload(CreateVodUploadRequest) returns (CreateVodUploadResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/vod/uploads"
+      body: "*"
+    };
+  }
+
+  rpc CompleteVodUpload(CompleteVodUploadRequest) returns (CompleteVodUploadResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/vod/videos/{video_id}/complete"
+      body: "*"
+    };
+  }
+
+  rpc GetVodPlayback(GetVodPlaybackRequest) returns (GetVodPlaybackResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/vod/videos/{video_id}/playback"
+    };
+  }
+
+  rpc ListVodVideos(ListVodVideosRequest) returns (ListVodVideosResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/vod/videos"
+    };
+  }
+
+  rpc CreateLiveRoom(CreateLiveRoomRequest) returns (CreateLiveRoomResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms"
+      body: "*"
+    };
+  }
+
+  rpc EnterLiveRoom(EnterLiveRoomRequest) returns (EnterLiveRoomResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/live/rooms/{room_id}/enter"
+    };
+  }
+
+  rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/join"
+      body: "*"
+    };
+  }
+
+  rpc SendDanmaku(SendDanmakuRequest) returns (SendDanmakuResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/interact/rooms/{room_id}/danmaku"
+      body: "*"
+    };
+  }
+
+  rpc SendGift(SendGiftRequest) returns (SendGiftResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/interact/rooms/{room_id}/gifts"
+      body: "*"
+    };
+  }
+}

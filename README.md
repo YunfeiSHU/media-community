@@ -16,6 +16,7 @@
 | **04** | [版权保护、多云 CDN 与 Web 兼容规范](docs/04-drm-security-and-cdn.md) | PC / iOS Safari 协议矩阵、CMAF + CBCS（Widevine/FairPlay）加密时序、双水印、多 CDN 调度与内容审核 |
 | **05** | [生产与预发环境配置清单](docs/05-provisioning-checklist.md) | 域名、SSL、DRM 商业授权、CDN & CORS、OSS、K8s 三类节点池、开源中间件与 Nacos/Secret 全量 Checklist |
 | **06** | [本地开发方案与研发路线图](docs/06-local-dev-and-roadmap.md) | 本地 Docker 底座拉起步骤、3 分钟冒烟验证，以及 4 阶段研发与 10万+ 并发压测上线路线图 |
+| **07** | [前端 UI 设计规范与效果图](docs/07-ui-design-spec.md) | PC 与移动端 H5 四张高保真效果图、W3C Design Tokens、播放器层级堆叠与 iOS Safari 适配约束 |
 | **07** | [研发交付追踪与工程治理看板](docs/delivery/README.md) | 4 阶段 17 个小需求的全生命周期评审、设计、单测/回归与 Git 追溯看板 |
 
 ---

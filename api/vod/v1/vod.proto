@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package vod.v1;
+
+import "common/v1/common.proto";
+
+option go_package = "github.com/media-project/media-project/api/vod/v1;vodv1";
+
+enum VideoStatus {
+  VIDEO_STATUS_UNSPECIFIED = 0;
+  VIDEO_STATUS_UPLOADING = 1;
+  VIDEO_STATUS_TRANSCODING = 2;
+  VIDEO_STATUS_AUDITING = 3;
+  VIDEO_STATUS_READY = 4;
+  VIDEO_STATUS_BLOCKED = 5;
+  VIDEO_STATUS_FAILED = 6;
+}
+
+message VideoAsset {
+  string video_id = 1;
+  string owner_uid = 2;
+  string title = 3;
+  string description = 4;
+  VideoStatus status = 5;
+  common.v1.MediaAuditStatus audit_status = 6;
+  int64 duration_ms = 7;
+  string cover_url = 8;
+  string sprite_url = 9;
+  string dash_manifest_path = 10;
+  string hls_manifest_path = 11;
+  bool drm_enabled = 12;
+  string watermark_seed = 13;
+  repeated common.v1.MediaProfile profiles = 14;
+  int64 created_at_unix = 15;
+}
+
+message CreateUploadSessionRequest {
+  string owner_uid = 1;
+  string title = 2;
+  string filename = 3;
+  int64 size_bytes = 4;
+  string sha256 = 5;
+  bool enable_drm = 6;
+}
+
+message CreateUploadSessionResponse {
+  string video_id = 1;
+  bool instant_hit = 2;
+  string upload_url = 3;
+  string tus_endpoint = 4;
+  string raw_object_key = 5;
+  int64 expires_at_unix = 6;
+}
+
+message CompleteUploadRequest {
+  string video_id = 1;
+  string raw_object_key = 2;
+}
+
+message CompleteUploadResponse {
+  string workflow_id = 1;
+  VideoStatus status = 2;
+}
+
+message GetVideoRequest {
+  string video_id = 1;
+}
+
+message GetVideoResponse {
+  VideoAsset video = 1;
+}
+
+message ListVideosRequest {
+  common.v1.PageRequest page = 1;
+  string owner_uid = 2;
+  bool only_ready = 3;
+}
+
+message ListVideosResponse {
+  repeated VideoAsset videos = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message UpdateTranscodeResultRequest {
+  string video_id = 1;
+  bool success = 2;
+  string error_message = 3;
+  int64 duration_ms = 4;
+  string cover_path = 5;
+  string sprite_path = 6;
+  string dash_manifest_path = 7;
+  string hls_manifest_path = 8;
+  bool drm_enabled = 9;
+  string watermark_seed = 10;
+  repeated common.v1.MediaProfile profiles = 11;
+}
+
+message UpdateTranscodeResultResponse {
+  VideoStatus status = 1;
+}
+
+message ApplyModerationResultRequest {
+  string video_id = 1;
+  common.v1.MediaAuditStatus audit_status = 2;
+  string reason = 3;
+}
+
+message ApplyModerationResultResponse {
+  VideoStatus status = 1;
+}
+
+service VodService {
+  rpc CreateUploadSession(CreateUploadSessionRequest) returns (CreateUploadSessionResponse);
+  rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
+  rpc GetVideo(GetVideoRequest) returns (GetVideoResponse);
+  rpc ListVideos(ListVideosRequest) returns (ListVideosResponse);
+  rpc UpdateTranscodeResult(UpdateTranscodeResultRequest) returns (UpdateTranscodeResultResponse);
+  rpc ApplyModerationResult(ApplyModerationResultRequest) returns (ApplyModerationResultResponse);
+}

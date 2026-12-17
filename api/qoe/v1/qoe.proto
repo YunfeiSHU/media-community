@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package qoe.v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "github.com/media-project/media-project/api/qoe/v1;qoev1";
+
+message QoeEvent {
+  string session_id = 1;
+  string resource_id = 2;
+  string user_uid = 3;
+  string cdn_provider = 4;
+  string region = 5;
+  string isp = 6;
+  string player_kernel = 7;
+  string codec = 8;
+  int64 ttff_ms = 9;
+  int32 stall_count = 10;
+  int64 stall_duration_ms = 11;
+  int32 error_code = 12;
+  bool switched_cdn = 13;
+  int64 timestamp_ms = 14;
+}
+
+message ReportQoeBatchRequest {
+  repeated QoeEvent events = 1;
+}
+
+message ReportQoeBatchResponse {
+  int32 accepted = 1;
+}
+
+service QoeService {
+  rpc ReportQoeBatch(ReportQoeBatchRequest) returns (ReportQoeBatchResponse) {
+    option (google.api.http) = {
+      post: "/qoe/v1/report"
+      body: "*"
+    };
+  }
+}

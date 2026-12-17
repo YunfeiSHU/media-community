@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package common.v1;
+
+option go_package = "github.com/media-project/media-project/api/common/v1;commonv1";
+
+message PageRequest {
+  int32 page = 1;
+  int32 page_size = 2;
+}
+
+message PageResponse {
+  int32 page = 1;
+  int32 page_size = 2;
+  int64 total = 3;
+}
+
+enum VideoCodec {
+  VIDEO_CODEC_UNSPECIFIED = 0;
+  VIDEO_CODEC_H264 = 1;
+  VIDEO_CODEC_H265 = 2;
+}
+
+enum MediaAuditStatus {
+  MEDIA_AUDIT_STATUS_UNSPECIFIED = 0;
+  MEDIA_AUDIT_STATUS_PENDING = 1;
+  MEDIA_AUDIT_STATUS_APPROVED = 2;
+  MEDIA_AUDIT_STATUS_REJECTED = 3;
+}
+
+message MediaProfile {
+  string quality = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int32 bitrate_kbps = 4;
+  VideoCodec codec = 5;
+  string playlist_path = 6;
+}

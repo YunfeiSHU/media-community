@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package drm.v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "github.com/media-project/media-project/api/drm/v1;drmv1";
+
+enum DrmScheme {
+  DRM_SCHEME_UNSPECIFIED = 0;
+  DRM_SCHEME_WIDEVINE = 1;
+  DRM_SCHEME_FAIRPLAY = 2;
+}
+
+message WatermarkConfig {
+  string display_text = 1;
+  double opacity = 2;
+  int32 font_size_px = 3;
+  int32 drift_interval_ms = 4;
+  string forensically_embedded_seed = 5;
+}
+
+message IssuePlayTokenRequest {
+  string video_id = 1;
+  string user_uid = 2;
+  string device_id = 3;
+  bool is_vip = 4;
+}
+
+message IssuePlayTokenResponse {
+  string play_token = 1;
+  int64 expires_at_unix = 2;
+  WatermarkConfig watermark = 3;
+}
+
+message AcquireLicenseRequest {
+  DrmScheme scheme = 1;
+  string video_id = 2;
+  string play_token = 3;
+  bytes challenge = 4;
+}
+
+message AcquireLicenseResponse {
+  bytes license = 1;
+  string key_id = 2;
+}
+
+service DrmService {
+  rpc IssuePlayToken(IssuePlayTokenRequest) returns (IssuePlayTokenResponse);
+
+  rpc AcquireLicense(AcquireLicenseRequest) returns (AcquireLicenseResponse) {
+    option (google.api.http) = {
+      post: "/drm/v1/license"
+      body: "*"
+    };
+  }
+}

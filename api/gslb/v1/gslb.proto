@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package gslb.v1;
+
+import "common/v1/common.proto";
+
+option go_package = "github.com/media-project/media-project/api/gslb/v1;gslbv1";
+
+enum StreamKind {
+  STREAM_KIND_UNSPECIFIED = 0;
+  STREAM_KIND_VOD_DASH = 1;
+  STREAM_KIND_VOD_HLS = 2;
+  STREAM_KIND_LIVE_FLV = 3;
+  STREAM_KIND_LIVE_HLS = 4;
+}
+
+message SignedStreamLine {
+  string provider = 1;
+  int32 priority = 2;
+  string url = 3;
+  int64 expires_at_unix = 4;
+  common.v1.VideoCodec codec = 5;
+}
+
+message DispatchStreamRequest {
+  string resource_id = 1;
+  string object_path = 2;
+  StreamKind kind = 3;
+  string client_ip = 4;
+  string region = 5;
+  string isp = 6;
+  string user_uid = 7;
+  bool hevc_supported = 8;
+}
+
+message DispatchStreamResponse {
+  repeated SignedStreamLine lines = 1;
+  int64 refresh_before_unix = 2;
+}
+
+message UpdateCdnHealthRequest {
+  string provider = 1;
+  string region = 2;
+  double stall_rate = 3;
+  double error_rate = 4;
+  bool degraded = 5;
+}
+
+message UpdateCdnHealthResponse {
+  bool accepted = 1;
+}
+
+service GslbService {
+  rpc DispatchStream(DispatchStreamRequest) returns (DispatchStreamResponse);
+  rpc UpdateCdnHealth(UpdateCdnHealthRequest) returns (UpdateCdnHealthResponse);
+}

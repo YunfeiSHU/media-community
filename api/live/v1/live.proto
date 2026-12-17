@@ -1,0 +1,189 @@
+syntax = "proto3";
+
+package live.v1;
+
+import "google/api/annotations.proto";
+
+option go_package = "github.com/media-project/media-project/api/live/v1;livev1";
+
+enum RoomStatus {
+  ROOM_STATUS_UNSPECIFIED = 0;
+  ROOM_STATUS_IDLE = 1;
+  ROOM_STATUS_LIVE = 2;
+  ROOM_STATUS_LINK_MIC = 3;
+  ROOM_STATUS_BANNED = 4;
+}
+
+message LiveRoom {
+  string room_id = 1;
+  string anchor_uid = 2;
+  string title = 3;
+  string stream_key = 4;
+  RoomStatus status = 5;
+  string srs_app = 6;
+  string srs_stream = 7;
+  string livekit_room_name = 8;
+  string egress_id = 9;
+  string dvr_video_id = 10;
+  int32 max_mic_slots = 11;
+  repeated string active_mic_uids = 12;
+  int64 started_at_unix = 13;
+}
+
+message CreateRoomRequest {
+  string anchor_uid = 1;
+  string title = 2;
+  int32 max_mic_slots = 3;
+}
+
+message CreateRoomResponse {
+  LiveRoom room = 1;
+  string push_url = 2;
+}
+
+message GetRoomRequest {
+  string room_id = 1;
+}
+
+message GetRoomResponse {
+  LiveRoom room = 1;
+}
+
+message StartLinkMicRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+  repeated string guest_uids = 3;
+  string layout = 4;
+}
+
+message StartLinkMicResponse {
+  string livekit_room_name = 1;
+  string egress_id = 2;
+  string anchor_rtc_token = 3;
+}
+
+message JoinLinkMicRequest {
+  string room_id = 1;
+  string user_uid = 2;
+}
+
+message JoinLinkMicResponse {
+  string livekit_room_name = 1;
+  string rtc_token = 2;
+}
+
+message LeaveLinkMicRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+  string target_uid = 3;
+  bool mute_only = 4;
+}
+
+message LeaveLinkMicResponse {
+  RoomStatus status = 1;
+  repeated string active_mic_uids = 2;
+}
+
+message ForceCutoffRequest {
+  string room_id = 1;
+  string reason = 2;
+  string operator_uid = 3;
+}
+
+message ForceCutoffResponse {
+  bool disconnected = 1;
+  int64 elapsed_ms = 2;
+}
+
+message OnSrsPublishRequest {
+  string action = 1;
+  string client_id = 2;
+  string ip = 3;
+  string vhost = 4;
+  string app = 5;
+  string stream = 6;
+  string param = 7;
+  string file = 8;
+}
+
+message OnSrsPublishResponse {
+  int32 code = 1;
+  string message = 2;
+}
+
+message OnSrsUnpublishRequest {
+  string action = 1;
+  string client_id = 2;
+  string ip = 3;
+  string vhost = 4;
+  string app = 5;
+  string stream = 6;
+  string param = 7;
+  string file = 8;
+}
+
+message OnSrsUnpublishResponse {
+  int32 code = 1;
+  string message = 2;
+}
+
+message OnSrsDvrRequest {
+  string action = 1;
+  string client_id = 2;
+  string ip = 3;
+  string vhost = 4;
+  string app = 5;
+  string stream = 6;
+  string param = 7;
+  string file = 8;
+}
+
+message OnSrsDvrResponse {
+  int32 code = 1;
+  string message = 2;
+}
+
+message OnLiveKitWebhookRequest {
+  string event = 1;
+  string room_name = 2;
+  string participant_identity = 3;
+  string egress_id = 4;
+}
+
+message OnLiveKitWebhookResponse {
+  bool accepted = 1;
+}
+
+service LiveService {
+  rpc CreateRoom(CreateRoomRequest) returns (CreateRoomResponse);
+  rpc GetRoom(GetRoomRequest) returns (GetRoomResponse);
+  rpc StartLinkMic(StartLinkMicRequest) returns (StartLinkMicResponse);
+  rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse);
+  rpc LeaveLinkMic(LeaveLinkMicRequest) returns (LeaveLinkMicResponse);
+  rpc ForceCutoff(ForceCutoffRequest) returns (ForceCutoffResponse);
+
+  rpc OnSrsPublish(OnSrsPublishRequest) returns (OnSrsPublishResponse) {
+    option (google.api.http) = {
+      post: "/v1/hooks/srs/publish"
+      body: "*"
+    };
+  }
+  rpc OnSrsUnpublish(OnSrsUnpublishRequest) returns (OnSrsUnpublishResponse) {
+    option (google.api.http) = {
+      post: "/v1/hooks/srs/unpublish"
+      body: "*"
+    };
+  }
+  rpc OnSrsDvr(OnSrsDvrRequest) returns (OnSrsDvrResponse) {
+    option (google.api.http) = {
+      post: "/v1/hooks/srs/dvr"
+      body: "*"
+    };
+  }
+  rpc OnLiveKitWebhook(OnLiveKitWebhookRequest) returns (OnLiveKitWebhookResponse) {
+    option (google.api.http) = {
+      post: "/v1/hooks/livekit"
+      body: "*"
+    };
+  }
+}

@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package common.v1;
+
+import "errors/errors.proto";
+
+option go_package = "github.com/media-project/media-project/api/common/v1;commonv1";
+
+enum ErrorReason {
+  option (errors.default_code) = 500;
+
+  ERROR_REASON_UNSPECIFIED = 0;
+
+  // 400 Bad Request
+  ERROR_REASON_INVALID_ARGUMENT = 1 [(errors.code) = 400];
+  ERROR_REASON_IDEMPOTENCY_CONFLICT = 2 [(errors.code) = 409];
+
+  // 401 / 403 Auth & Security
+  ERROR_REASON_UNAUTHORIZED = 3 [(errors.code) = 401];
+  ERROR_REASON_FORBIDDEN = 4 [(errors.code) = 403];
+  ERROR_REASON_REPLAY_DETECTED = 5 [(errors.code) = 403];
+  ERROR_REASON_DRM_FORBIDDEN = 6 [(errors.code) = 403];
+  ERROR_REASON_CONTENT_MODERATION_BLOCKED = 7 [(errors.code) = 403];
+
+  // 404 Not Found
+  ERROR_REASON_VIDEO_NOT_FOUND = 8 [(errors.code) = 404];
+  ERROR_REASON_ROOM_NOT_FOUND = 9 [(errors.code) = 404];
+
+  // 422 / 402 Business state
+  ERROR_REASON_INSUFFICIENT_BALANCE = 10 [(errors.code) = 402];
+  ERROR_REASON_ROOM_NOT_LIVE = 11 [(errors.code) = 422];
+  ERROR_REASON_MIC_SLOT_FULL = 12 [(errors.code) = 422];
+
+  // 429 / 503 Rate limit & Overload
+  ERROR_REASON_RATE_LIMITED = 13 [(errors.code) = 429];
+  ERROR_REASON_OVERLOADED = 14 [(errors.code) = 503];
+  ERROR_REASON_CDN_UNAVAILABLE = 15 [(errors.code) = 503];
+}
