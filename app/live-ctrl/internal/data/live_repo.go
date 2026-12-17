@@ -2,11 +2,13 @@ package data
 
 import (
 	"context"
+	"os"
 	"sync"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
+	"github.com/media-project/media-project/pkg/media/livekit"
 	"github.com/media-project/media-project/pkg/media/srs"
 	"google.golang.org/protobuf/proto"
 )
@@ -16,6 +18,7 @@ type MemoryLiveRepo struct {
 	mu          sync.RWMutex
 	rooms       map[string]*livev1.LiveRoom
 	streamIndex map[string]string
+	livekitIdx  map[string]string
 	clientIDs   map[string]string
 	dvrFiles    map[string][]string
 }
@@ -25,6 +28,7 @@ func NewMemoryLiveRepo() *MemoryLiveRepo {
 	return &MemoryLiveRepo{
 		rooms:       make(map[string]*livev1.LiveRoom),
 		streamIndex: make(map[string]string),
+		livekitIdx:  make(map[string]string),
 		clientIDs:   make(map[string]string),
 		dvrFiles:    make(map[string][]string),
 	}
@@ -37,9 +41,23 @@ func streamKeyIdx(app, stream string) string {
 func (r *MemoryLiveRepo) CreateRoom(_ context.Context, room *livev1.LiveRoom) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.rooms[room.GetRoomId()] = proto.Clone(room).(*livev1.LiveRoom)
+	r.setRoomLocked(room)
 	r.streamIndex[streamKeyIdx(room.GetSrsApp(), room.GetSrsStream())] = room.GetRoomId()
 	return nil
+}
+
+func (r *MemoryLiveRepo) setRoomLocked(room *livev1.LiveRoom) {
+	roomID := room.GetRoomId()
+	lkRoomName := room.GetLivekitRoomName()
+	for name, id := range r.livekitIdx {
+		if id == roomID && name != lkRoomName {
+			delete(r.livekitIdx, name)
+		}
+	}
+	r.rooms[roomID] = proto.Clone(room).(*livev1.LiveRoom)
+	if lkRoomName != "" {
+		r.livekitIdx[lkRoomName] = roomID
+	}
 }
 
 func (r *MemoryLiveRepo) GetRoom(_ context.Context, roomID string) (*livev1.LiveRoom, error) {
@@ -62,10 +80,24 @@ func (r *MemoryLiveRepo) GetRoomByStream(_ context.Context, app, stream string) 
 	return proto.Clone(r.rooms[rid]).(*livev1.LiveRoom), nil
 }
 
+func (r *MemoryLiveRepo) GetRoomByLiveKitName(_ context.Context, roomName string) (*livev1.LiveRoom, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	rid, ok := r.livekitIdx[roomName]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("livekit room %s not found", roomName)
+	}
+	rm, ok := r.rooms[rid]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("livekit room %s not found", roomName)
+	}
+	return proto.Clone(rm).(*livev1.LiveRoom), nil
+}
+
 func (r *MemoryLiveRepo) SaveRoom(_ context.Context, room *livev1.LiveRoom) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.rooms[room.GetRoomId()] = proto.Clone(room).(*livev1.LiveRoom)
+	r.setRoomLocked(room)
 	return nil
 }
 
@@ -133,4 +165,9 @@ func NewSRSStreamController() *SRSStreamController {
 
 func (s *SRSStreamController) KickSRSClient(ctx context.Context, clientID string) error {
 	return s.Client.KickClient(ctx, clientID)
+}
+
+// NewLiveKitRTCController constructs the LiveKit Twirp client from environment variables.
+func NewLiveKitRTCController() *livekit.HTTPClient {
+	return livekit.NewHTTPClient(os.Getenv("LIVEKIT_URL"), os.Getenv("LIVEKIT_API_KEY"), os.Getenv("LIVEKIT_API_SECRET"))
 }

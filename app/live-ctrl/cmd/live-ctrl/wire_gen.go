@@ -19,7 +19,8 @@ func initLiveServers(cfg server.ServerConfig) (*server.Servers, error) {
 	memoryLiveRepo := data.NewMemoryLiveRepo()
 	vodRPCTrigger := data.NewVodRPCTrigger()
 	srsStreamController := data.NewSRSStreamController()
-	liveUsecase := biz.NewLiveUsecase(memoryLiveRepo, vodRPCTrigger, srsStreamController)
+	httpClient := data.NewLiveKitRTCController()
+	liveUsecase := biz.NewLiveUsecase(memoryLiveRepo, vodRPCTrigger, srsStreamController, httpClient)
 	liveService := service.NewLiveService(liveUsecase)
 	servers := server.NewServers(cfg, liveService)
 	return servers, nil

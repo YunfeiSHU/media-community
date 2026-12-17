@@ -9,6 +9,7 @@ import (
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
+	"github.com/media-project/media-project/pkg/media/livekit"
 	"github.com/media-project/media-project/pkg/media/srs"
 )
 
@@ -17,6 +18,7 @@ type LiveRepo interface {
 	CreateRoom(ctx context.Context, room *livev1.LiveRoom) error
 	GetRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error)
 	GetRoomByStream(ctx context.Context, app, stream string) (*livev1.LiveRoom, error)
+	GetRoomByLiveKitName(ctx context.Context, roomName string) (*livev1.LiveRoom, error)
 	SaveRoom(ctx context.Context, room *livev1.LiveRoom) error
 	RecordDVR(ctx context.Context, roomID, filePath, vodVideoID string) error
 	SetActiveClientID(ctx context.Context, roomID, clientID string) error
@@ -38,15 +40,17 @@ type LiveUsecase struct {
 	repo       LiveRepo
 	vodTrigger VodTrigger
 	streamCtrl StreamController
+	rtc        livekit.RTCController
 	pushDomain string
 }
 
 // NewLiveUsecase constructs LiveUsecase.
-func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamController) *LiveUsecase {
+func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamController, rtc livekit.RTCController) *LiveUsecase {
 	return &LiveUsecase{
 		repo:       repo,
 		vodTrigger: vodTrigger,
 		streamCtrl: streamCtrl,
+		rtc:        rtc,
 		pushDomain: "rtmp://localhost:1935",
 	}
 }
@@ -59,6 +63,9 @@ func (uc *LiveUsecase) CreateRoom(ctx context.Context, req *livev1.CreateRoomReq
 	maxSlots := req.GetMaxMicSlots()
 	if maxSlots <= 0 {
 		maxSlots = 8
+	}
+	if maxSlots > maxAllowedMicSlots {
+		maxSlots = maxAllowedMicSlots
 	}
 	roomID := "room_" + randHex(6)
 	streamKey := "sk_" + randHex(12)
@@ -77,8 +84,12 @@ func (uc *LiveUsecase) CreateRoom(ctx context.Context, req *livev1.CreateRoomReq
 	}
 	return &livev1.CreateRoomResponse{
 		Room:    room,
-		PushUrl: fmt.Sprintf("%s/%s/%s?key=%s", uc.pushDomain, room.GetSrsApp(), room.GetSrsStream(), streamKey),
+		PushUrl: uc.buildPushURL(room),
 	}, nil
+}
+
+func (uc *LiveUsecase) buildPushURL(room *livev1.LiveRoom) string {
+	return fmt.Sprintf("%s/%s/%s?key=%s", uc.pushDomain, room.GetSrsApp(), room.GetSrsStream(), room.GetStreamKey())
 }
 
 // GetRoom fetches room state by ID.

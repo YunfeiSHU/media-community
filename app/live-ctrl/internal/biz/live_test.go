@@ -24,7 +24,7 @@ func TestLiveUsecase_PublishAuthUnpublishAndDVR(t *testing.T) {
 	ctx := context.Background()
 	repo := data.NewMemoryLiveRepo()
 	vodTrig := &stubVodTrigger{}
-	uc := biz.NewLiveUsecase(repo, vodTrig, data.NewSRSStreamController())
+	uc := biz.NewLiveUsecase(repo, vodTrig, data.NewSRSStreamController(), nil)
 
 	created, err := uc.CreateRoom(ctx, &livev1.CreateRoomRequest{
 		AnchorUid:   "anchor-1",

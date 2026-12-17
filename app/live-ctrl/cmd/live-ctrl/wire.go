@@ -9,6 +9,7 @@ import (
 	"github.com/media-project/media-project/app/live-ctrl/internal/data"
 	"github.com/media-project/media-project/app/live-ctrl/internal/server"
 	"github.com/media-project/media-project/app/live-ctrl/internal/service"
+	"github.com/media-project/media-project/pkg/media/livekit"
 )
 
 func initLiveServers(cfg server.ServerConfig) (*server.Servers, error) {
@@ -19,6 +20,8 @@ func initLiveServers(cfg server.ServerConfig) (*server.Servers, error) {
 		wire.Bind(new(biz.VodTrigger), new(*data.VodRPCTrigger)),
 		data.NewSRSStreamController,
 		wire.Bind(new(biz.StreamController), new(*data.SRSStreamController)),
+		data.NewLiveKitRTCController,
+		wire.Bind(new(livekit.RTCController), new(*livekit.HTTPClient)),
 		biz.NewLiveUsecase,
 		service.NewLiveService,
 		server.NewServers,

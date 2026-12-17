@@ -41,3 +41,19 @@ func (s *LiveService) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpub
 func (s *LiveService) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
 	return s.uc.OnSrsDvr(ctx, req)
 }
+
+func (s *LiveService) StartLinkMic(ctx context.Context, req *livev1.StartLinkMicRequest) (*livev1.StartLinkMicResponse, error) {
+	return s.uc.StartLinkMic(ctx, req)
+}
+
+func (s *LiveService) JoinLinkMic(ctx context.Context, req *livev1.JoinLinkMicRequest) (*livev1.JoinLinkMicResponse, error) {
+	return s.uc.JoinLinkMic(ctx, req)
+}
+
+func (s *LiveService) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMicRequest) (*livev1.LeaveLinkMicResponse, error) {
+	return s.uc.LeaveLinkMic(ctx, req)
+}
+
+func (s *LiveService) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveKitWebhookRequest) (*livev1.OnLiveKitWebhookResponse, error) {
+	return s.uc.OnLiveKitWebhook(ctx, req)
+}
