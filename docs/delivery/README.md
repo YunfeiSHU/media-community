@@ -39,8 +39,8 @@
 
 | 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **REQ-3.1** | `drm-license` Multi-DRM 代理与 CMAF+CBCS 统一加密 | ⏳ 进行中 | [REQ-3.1](phase-3/REQ-3.1-drm-cbcs.md) | `app/drm-license`、`app/transcode-worker` | - |
-| **REQ-3.2** | 服务端暗水印注入与前端 `MutationObserver` 动态明水印 | ⏳ 待开始 | [REQ-3.2](phase-3/REQ-3.2-dual-watermark.md) | `app/transcode-worker`、`web/packages/player-sdk` | - |
+| **REQ-3.1** | `drm-license` Multi-DRM 代理与 CMAF+CBCS 统一加密 | ✅ 已验收 | [REQ-3.1](phase-3/REQ-3.1-drm-cbcs.md) | `app/drm-license`、`app/transcode-worker` | `feat(req-3.1)` |
+| **REQ-3.2** | 服务端暗水印注入与前端 `MutationObserver` 动态明水印 | ⏳ 进行中 | [REQ-3.2](phase-3/REQ-3.2-dual-watermark.md) | `app/transcode-worker`、`web/packages/player-sdk` | - |
 | **REQ-3.3** | `gslb-cdn` 多云 CDN 签名、Nacos 热权重与前端自动切流 | ⏳ 待开始 | [REQ-3.3](phase-3/REQ-3.3-gslb-cdn.md) | `pkg/cdn`、`app/gslb-cdn`、`web/packages/player-sdk` | - |
 | **REQ-3.4** | 音视频/弹幕内容审核与高危直播 3s 强制断流 | ⏳ 待开始 | [REQ-3.4](phase-3/REQ-3.4-content-moderation.md) | `pkg/moderation`、`app/media-vod`、`app/live-ctrl`、`app/interact` | - |
 

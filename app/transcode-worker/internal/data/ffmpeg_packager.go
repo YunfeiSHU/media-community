@@ -152,6 +152,8 @@ func BuildPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, keyIDH
 		args = append(args,
 			"--enable_raw_key_encryption",
 			"--protection_scheme", "cbcs",
+			"--clear_lead", "0",
+			"--hls_key_uri", fmt.Sprintf("skd://%s", strings.ToLower(keyIDHex)),
 			"--keys", fmt.Sprintf("label=:key_id=%s:key=%s", strings.ToLower(keyIDHex), strings.ToLower(contentKeyHex)),
 			"--protection_systems", "Widevine,FairPlay",
 		)

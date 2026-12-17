@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -54,6 +55,11 @@ type ResultReporter interface {
 	ReportTranscodeResult(ctx context.Context, req *vodv1.UpdateTranscodeResultRequest) error
 }
 
+// DRMKeyProvider provides deterministic 16-byte hex DRM key material for CMAF packaging.
+type DRMKeyProvider interface {
+	GetContentKey(ctx context.Context, videoID string) (keyIDHex string, contentKeyHex string, err error)
+}
+
 // DefaultProfiles returns the baseline adaptive bitrate ladder.
 func DefaultProfiles(enableHEVC bool) []ProfileSpec {
 	ladder := []ProfileSpec{
@@ -71,13 +77,20 @@ func DefaultProfiles(enableHEVC bool) []ProfileSpec {
 
 // PipelineUsecase orchestrates the VOD Temporal DAG activities.
 type PipelineUsecase struct {
-	runner   MediaRunner
-	reporter ResultReporter
+	runner      MediaRunner
+	reporter    ResultReporter
+	keyProvider DRMKeyProvider
 }
 
 // NewPipelineUsecase constructs PipelineUsecase.
 func NewPipelineUsecase(runner MediaRunner, reporter ResultReporter) *PipelineUsecase {
 	return &PipelineUsecase{runner: runner, reporter: reporter}
+}
+
+// WithKeyProvider attaches an optional DRM key provider for encrypted CMAF packaging.
+func (p *PipelineUsecase) WithKeyProvider(provider DRMKeyProvider) *PipelineUsecase {
+	p.keyProvider = provider
+	return p
 }
 
 // Process executes probe -> parallel transcode -> cover/sprite -> CMAF packaging -> callback.
@@ -90,6 +103,12 @@ func (p *PipelineUsecase) Process(ctx context.Context, task TranscodeTask, specs
 	}
 
 	probe, err := p.runner.Probe(ctx, task.InputPath)
+	if err != nil {
+		_ = p.reportFailure(ctx, task.VideoID, err)
+		return err
+	}
+
+	keyIDHex, contentKeyHex, err := p.resolveDRMKeys(ctx, task)
 	if err != nil {
 		_ = p.reportFailure(ctx, task.VideoID, err)
 		return err
@@ -127,7 +146,7 @@ func (p *PipelineUsecase) Process(ctx context.Context, task TranscodeTask, specs
 		return err
 	}
 
-	dashPath, hlsPath, err := p.runner.PackageCMAF(ctx, mp4Paths, task.OutputDir, task.EnableDRM, task.KeyIDHex, task.ContentKeyHex)
+	dashPath, hlsPath, err := p.runner.PackageCMAF(ctx, mp4Paths, task.OutputDir, task.EnableDRM, keyIDHex, contentKeyHex)
 	if err != nil {
 		_ = p.reportFailure(ctx, task.VideoID, err)
 		return err
@@ -148,6 +167,35 @@ func (p *PipelineUsecase) Process(ctx context.Context, task TranscodeTask, specs
 		})
 	}
 	return nil
+}
+
+func (p *PipelineUsecase) resolveDRMKeys(ctx context.Context, task TranscodeTask) (string, string, error) {
+	if !task.EnableDRM {
+		return task.KeyIDHex, task.ContentKeyHex, nil
+	}
+	keyIDHex, contentKeyHex := task.KeyIDHex, task.ContentKeyHex
+	if keyIDHex == "" || contentKeyHex == "" {
+		if p.keyProvider == nil {
+			return "", "", fmt.Errorf("drm key provider is required when enable_drm is true and keys are not supplied")
+		}
+		var err error
+		keyIDHex, contentKeyHex, err = p.keyProvider.GetContentKey(ctx, task.VideoID)
+		if err != nil {
+			return "", "", fmt.Errorf("fetch drm content key: %w", err)
+		}
+	}
+	if !isHex16Bytes(keyIDHex) || !isHex16Bytes(contentKeyHex) {
+		return "", "", fmt.Errorf("drm key_id and content_key must be 16-byte hex strings")
+	}
+	return keyIDHex, contentKeyHex, nil
+}
+
+func isHex16Bytes(v string) bool {
+	if len(v) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
 }
 
 func (p *PipelineUsecase) reportFailure(ctx context.Context, videoID string, err error) error {
