@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app_dev_password
+      POSTGRES_DB: video_platform
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API（前端直传与后端读写）
+      - "9001:9001"   # Web 控制台 (http://localhost:9001)
+    volumes:
+      - minio_data:/data
+
+  srs:
+    image: ossrs/srs:5
+    command: ./objs/srs -c /usr/local/srs/conf/srs.conf
+    ports:
+      - "1935:1935"       # RTMP 推流
+      - "1985:1985"       # HTTP API
+      - "8080:8080"       # HTTP-FLV / HLS 拉流
+      - "10080:10080/udp" # SRT 推流
+    volumes:
+      - ./configs/srs.conf:/usr/local/srs/conf/srs.conf:ro
+      - srs_dvr:/usr/local/srs/objs/nginx/html
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  livekit:
+    image: livekit/livekit-server:latest
+    command: --config /etc/livekit.yaml --node-ip 127.0.0.1
+    ports:
+      - "7880:7880"     # 信令 HTTP/WS
+      - "7881:7881"     # WebRTC TCP
+      - "7882:7882/udp" # WebRTC 单端口 UDP 复用（本地最省事）
+    volumes:
+      - ./configs/livekit.yaml:/etc/livekit.yaml:ro
+    depends_on:
+      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  centrifugo:
+    image: centrifugo/centrifugo:v5
+    ports:
+      - "8100:8000"   # WebSocket 与内置管理台 (http://localhost:8100)
+      - "10000:10000" # 给 Kratos interact 服务调用的 gRPC 端口
+    volumes:
+      - ./configs/centrifugo.json:/centrifugo/config.json:ro
+    depends_on:
+      - redis
+
+volumes:
+  pg_data:
+  minio_data:
+  srs_dvr:

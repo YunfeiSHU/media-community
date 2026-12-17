@@ -1,0 +1,27 @@
+{
+  "token_hmac_secret_key": "local_dev_jwt_secret_change_in_prod",
+  "api_key": "local_dev_http_api_key",
+  "admin": true,
+  "admin_password": "admin",
+  "admin_secret": "local_admin_secret",
+  "grpc_api": true,
+  "grpc_api_key": "local_dev_grpc_key",
+  "grpc_api_port": 10000,
+  "engine": "redis",
+  "redis_address": "redis:6379",
+  "allowed_origins": ["*"],
+  "namespaces": [
+    {
+      "name": "room_chat",
+      "allow_subscribe_for_client": true
+    },
+    {
+      "name": "room_gift",
+      "allow_subscribe_for_client": true
+    },
+    {
+      "name": "room_sys",
+      "allow_subscribe_for_client": true
+    }
+  ]
+}

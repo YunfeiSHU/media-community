@@ -1,0 +1,19 @@
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+
+redis:
+  address: redis:6379
+
+# 注意：LiveKit 要求 secret 长度至少为 32 位，仅限本地开发使用
+keys:
+  devkey: devsecret_local_only_must_be_at_least_32_chars
+
+# 联调宿主机 Kratos live-ctrl 时取消下方注释
+# webhook:
+#   api_key: devkey
+#   urls:
+#     - http://host.docker.internal:8001/v1/hooks/livekit
