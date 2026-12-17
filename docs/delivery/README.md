@@ -1,6 +1,6 @@
 # 研发交付追踪与工程治理看板
 
-本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个可独立评审、编码、单测、回归并入库的小需求**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
+本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，并将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 拆解为阶段 5 的 **4 个生产演进小需求（共 21 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
 
 ---
 
@@ -11,6 +11,7 @@
 - `phase-2/`：阶段 2（超低延迟连麦 + 高并发弹幕与礼物系统）需求文档。
 - `phase-3/`：阶段 3（严格版权保护 + 多云 CDN 智能调度 + 审核合规）需求文档。
 - `phase-4/`：阶段 4（全链路 QoE、GPU 降本与 10万+ 并发压测上线）需求文档。
+- `phase-5/`：阶段 5（生产架构演进优化：存储治理、MOT 与磁盘水位保护、热度分级转码、GOP 分布式并行与 KEDA 双池）需求文档。
 
 ---
 
@@ -52,3 +53,12 @@
 | **REQ-4.2** | K8s 三类节点池、GPU NVENC + KEDA 弹性扩缩与监控配置 | ✅ 已验收 | [REQ-4.2](phase-4/REQ-4.2-k8s-gpu-deploy.md) | `deploy/` | `feat(req-4.2)` |
 | **REQ-4.3** | Web 端 H.265/HEVC 硬解能力探测与灰度下发 | ✅ 已验收 | [REQ-4.3](phase-4/REQ-4.3-hevc-ab-rollout.md) | `app/bff-web`、`web/packages/player-sdk` | `feat(req-4.3)` |
 | **REQ-4.4** | 全链路 10万+ 并发压测套件、混沌演练与终验报告 | ✅ 已验收 | [REQ-4.4](phase-4/REQ-4.4-loadtest-chaos.md) | `scripts/loadtest/`、`test/integration/` | `feat(req-4.4)` |
+
+### 阶段 5：生产架构演进优化（对标 TikTok / Bilibili / YouTube）
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-OPT-1** | MinIO `raw-upload` Lifecycle TTL、对象打标与过期上传会话 GC | ✅ 已验收 | [REQ-OPT-1](phase-5/REQ-OPT-1-storage-lifecycle-gc.md) | `app/transcode-worker`、`app/media-vod`、`local-infra/` | `1d0ac7f` (`feat(opt-phase-a)`) |
+| **REQ-OPT-2** | Worker 跨平台磁盘水位熔断（Admission Guard）与 MOT `-filter_complex split` 加速 | ✅ 已验收 | [REQ-OPT-2](phase-5/REQ-OPT-2-disk-guard-mot.md) | `app/transcode-worker/internal/data/` | `1d0ac7f` (`feat(opt-phase-a)`) |
+| **REQ-OPT-3** | 两阶段热度分级转码（Fast + ClickHouse Heat HQ）与 `master.m3u8` 原子合并 | ✅ 已验收 | [REQ-OPT-3](phase-5/REQ-OPT-3-tiered-heat-transcode.md) | `migrations/postgres/000005_*`、`app/media-vod`、`app/transcode-worker`、`web/apps/portal` | `7bb3488` (`feat(opt-phase-b)`) |
+| **REQ-OPT-4** | GOP 切片分布式 Map-Reduce 并行转码、NVENC 回退与 K8s/KEDA 双池部署 | ✅ 已验收 | [REQ-OPT-4](phase-5/REQ-OPT-4-distributed-gop-keda.md) | `app/transcode-worker`、`app/media-vod`、`deploy/k8s/`、`pkg/deploy/` | `aced6d8` (`feat(opt-phase-c)`) |
