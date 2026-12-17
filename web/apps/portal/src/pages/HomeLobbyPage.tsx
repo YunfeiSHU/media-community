@@ -27,6 +27,7 @@ import { api } from '../lib/api.ts';
 import { normalizeListVodVideos } from '../lib/adapters.ts';
 import { getSafeStorage, readRememberedRooms } from '../lib/sessions.ts';
 import { readUploadedVideos, uploadedRecordToVideoAsset } from '../utils/uploadStore.ts';
+import { LOCAL_MEDIA_SERIES_ID } from '../lib/localMedia.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { Avatar } from '../components/Avatar.tsx';
 import { LiveBadge, Spinner } from '../components/ui.tsx';
@@ -132,7 +133,18 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const { liveCards, vodCards } = useMemo(() => {
     const uploaded = readUploadedVideos().map(uploadedRecordToVideoAsset);
     const lives = mergeLiveCards(rememberedRooms, DEMO_LIVE_ROOMS);
-    const vods = mergeVodCards([...uploaded, ...backendVideos], DEMO_VOD_ASSETS);
+    const mergedVods = mergeVodCards([...uploaded, ...backendVideos], DEMO_VOD_ASSETS);
+    // Keep the local real MP4 series visible on the default lobby grid even
+    // when real backend media assets are present.
+    const localIndex = mergedVods.findIndex((card) => card.id === LOCAL_MEDIA_SERIES_ID);
+    const vods =
+      localIndex > 0
+        ? [
+            mergedVods[localIndex]!,
+            ...mergedVods.slice(0, localIndex),
+            ...mergedVods.slice(localIndex + 1),
+          ]
+        : mergedVods;
     return { liveCards: lives, vodCards: vods };
   }, [backendVideos, rememberedRooms]);
 
@@ -414,6 +426,7 @@ function VodCard({
   const href = buildVodPath(card.id);
   const resolutionTag = card.resolution.includes('4K') ? '4K' : card.resolution || 'HD';
   const hostHue = hashString(card.title) % 360;
+  const localTag = card.tags.find((tag) => tag.includes('本地真实片源'));
   return (
     <a href={href} className="media-card vod-card" onClick={go(href)}>
       <div className="media-card-cover">
@@ -421,6 +434,7 @@ function VodCard({
         <span className="card-badge card-badge-quality">
           {card.drm ? '4K · DRM' : resolutionTag}
         </span>
+        {localTag ? <span className="card-badge card-badge-local">{localTag}</span> : null}
         <span className="card-badge card-badge-duration tabular-nums">{formatDuration(card.durationSec)}</span>
         {card.isNew ? <span className="card-badge card-badge-new card-badge-new-vod">新上传</span> : null}
       </div>

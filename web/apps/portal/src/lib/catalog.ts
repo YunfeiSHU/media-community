@@ -311,6 +311,24 @@ export const HERO_SLIDES: readonly HeroSlide[] = [
 
 export const DEMO_VOD_ASSETS: readonly DemoVodAsset[] = [
   {
+    id: 'vod_demo_makeine',
+    title: '《败犬女主太多了！》',
+    seriesName: '《败犬女主太多了！》',
+    durationSec: 1440,
+    category: 'cinema',
+    tags: ['本地真实片源 · 12 集', '动画', '12 集', '本地 MP4'],
+    views: 524000,
+    rating: 9.3,
+    year: 2024,
+    description:
+      '本地真实片源 D:\\MakeHeroine_MP4\\1.mp4 ~ 12.mp4，共 12 集。支持 HTTP 206 分片流式播放、真实进度拖拽与倍速/字幕切换，无本地文件时自动回退 Canvas 演示流。',
+    episodes: 12,
+    defaultEpisode: 1,
+    cover: { scene: 'music', hue: 338, accent: '#E11D48', secondary: '#06B6D4', seed: 'makeine-local-12' },
+    drm: false,
+    resolution: '1080P',
+  },
+  {
     id: 'vod_demo_star_03',
     title: '星际纪元：第03集 深渊回响',
     seriesName: '星际纪元',

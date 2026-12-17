@@ -36,6 +36,7 @@ import {
 import { formatBytes, formatDuration, shortHash } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, randomToken, sha256Hex } from '../utils/misc.ts';
+import { computeFileFingerprint, shouldUseSampledFingerprint } from '../utils/fileFingerprint.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner, ToggleSwitch } from '../components/ui.tsx';
@@ -236,19 +237,19 @@ export function VodUploadStudioPage({
       setUploadError(null);
       setHashing(true);
       try {
-        const buffer = await file.arrayBuffer();
-        const digest = await sha256Hex(buffer);
+        const digest = await computeFileFingerprint(file);
         if (!mountedRef.current) {
           return;
         }
         setSha256(digest);
+        const sampled = shouldUseSampledFingerprint(file.size);
         push({
           tone: 'success',
-          title: 'SHA256 校验值已计算',
-          message: `${file.name} · ${shortHash(digest, 18)}`,
+          title: sampled ? '大文件采样指纹已计算' : 'SHA256 校验值已计算',
+          message: `${file.name}${sampled ? ' · 首尾 4MB 采样（避免整文件读入内存）' : ''} · ${shortHash(digest, 18)}`,
         });
       } catch {
-        const digest = await sha256Hex(`${file.name}:${file.size}`);
+        const digest = await sha256Hex(`${file.name}:${file.size}:${file.lastModified}`);
         if (mountedRef.current) {
           setSha256(digest);
         }
@@ -350,8 +351,7 @@ export function VodUploadStudioPage({
       setHashing(true);
       try {
         if (selectedFile) {
-          const buffer = await selectedFile.arrayBuffer();
-          digest = await sha256Hex(buffer);
+          digest = await computeFileFingerprint(selectedFile);
         } else {
           digest = await sha256Hex(selectedName);
         }
@@ -673,7 +673,7 @@ export function VodUploadStudioPage({
               {hashing ? (
                 <div className="selected-file-row" role="status">
                   <Spinner size={15} />
-                  <span>正在计算 SHA256 校验值…</span>
+                  <span>正在计算 SHA256 / 采样指纹…</span>
                 </div>
               ) : null}
 
@@ -687,7 +687,11 @@ export function VodUploadStudioPage({
                     <span className="selected-file-name">{selectedName}</span>
                     <span className="selected-file-meta tabular-nums">
                       {formatBytes(sizeBytes)}
-                      {sha256 ? ` · SHA256 ${shortHash(sha256, 18)}` : ' · 待计算 SHA256'}
+                      {sha256
+                        ? selectedFile && shouldUseSampledFingerprint(selectedFile.size)
+                          ? ` · 采样指纹(首尾4MB) ${shortHash(sha256, 18)}`
+                          : ` · SHA256 ${shortHash(sha256, 18)}`
+                        : ' · 待计算 SHA256'}
                     </span>
                   </div>
                   {instantHit ? (

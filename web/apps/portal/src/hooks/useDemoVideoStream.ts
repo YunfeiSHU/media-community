@@ -10,6 +10,8 @@ export interface DemoVideoStreamOptions {
   split: boolean;
   playing: boolean;
   reducedMotion: boolean;
+  /** When false, no canvas / captureStream / rAF is created (real <video> mode). */
+  enabled?: boolean;
 }
 
 export interface DemoVideoStreamHandle {
@@ -29,8 +31,13 @@ export function useDemoVideoStream(options: DemoVideoStreamOptions): DemoVideoSt
   const [fallbackActive, setFallbackActive] = useState(false);
   const latestRef = useRef(options);
   latestRef.current = options;
+  const enabled = options.enabled !== false;
 
   useEffect(() => {
+    if (!enabled) {
+      setFallbackActive(false);
+      return undefined;
+    }
     const video = videoRef.current;
     const host = hostRef.current;
     if (!video || !host) {
@@ -169,10 +176,13 @@ export function useDemoVideoStream(options: DemoVideoStreamOptions): DemoVideoSt
         canvas.parentNode.removeChild(canvas);
       }
     };
-  }, []);
+  }, [enabled]);
 
   // Keep the <video> element in sync with the play/pause state.
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     const video = videoRef.current;
     if (!video) {
       return;
@@ -193,7 +203,7 @@ export function useDemoVideoStream(options: DemoVideoStreamOptions): DemoVideoSt
         // Ignore.
       }
     }
-  }, [options.playing, fallbackActive]);
+  }, [enabled, options.playing, fallbackActive]);
 
   return { videoRef, hostRef, fallbackActive };
 }

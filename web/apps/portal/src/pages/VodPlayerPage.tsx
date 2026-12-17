@@ -24,6 +24,7 @@ import { api } from '../lib/api.ts';
 import { normalizeVodPlayback } from '../lib/adapters.ts';
 import {
   formatCount,
+  formatBytes,
   formatDuration,
   formatViews,
   maskUidLabel,
@@ -38,6 +39,8 @@ import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, sleep } from '../utils/misc.ts';
+import { fetchLocalMediaManifest, resolveLocalMediaEpisodeFile } from '../lib/localMedia.ts';
+import type { LocalMediaManifest } from '../lib/localMedia.ts';
 
 export interface VodPlayerPageProps {
   route: RouteMatch;
@@ -84,6 +87,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [likes, setLikes] = useState(84000);
   const [favorited, setFavorited] = useState(false);
   const [hevcProbeError, setHevcProbeError] = useState<string | null>(null);
+  const [localManifest, setLocalManifest] = useState<LocalMediaManifest | null>(null);
+  const [mediaDuration, setMediaDuration] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -93,6 +98,19 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     };
   }, []);
 
+  // Load the local MP4 manifest once (cached across pages).
+  useEffect(() => {
+    let cancelled = false;
+    void fetchLocalMediaManifest().then((manifest) => {
+      if (!cancelled) {
+        setLocalManifest(manifest);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
   // Load VOD playback session (real BFF -> graceful curated fallback).
   useEffect(() => {
     let cancelled = false;
@@ -101,6 +119,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     setDisplay(null);
     setPlaying(true);
     setCurrentTime(0);
+    setMediaDuration(null);
     setQualityId('uhd-hevc');
     setActiveLineId('');
     setLineLoading(false);
@@ -150,12 +169,27 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     };
   }, [videoId]);
 
-  const duration = useMemo(() => {
+  const fallbackDuration = useMemo(() => {
     if (!display) {
       return 0;
     }
     return episodeDurationFor(display, episode);
   }, [display, episode]);
+
+  const localEpisodeFile = useMemo(
+    () =>
+      display
+        ? resolveLocalMediaEpisodeFile(localManifest, videoId, episode)
+        : null,
+    [display, localManifest, videoId, episode],
+  );
+  const videoSrc = localEpisodeFile?.url;
+  const duration = videoSrc && mediaDuration !== null ? mediaDuration : fallbackDuration;
+
+  useEffect(() => {
+    setMediaDuration(null);
+    setCurrentTime(0);
+  }, [videoSrc]);
 
   const episodeTitle = useMemo(() => {
     if (!display) {
@@ -169,7 +203,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
 
   // Playback clock simulation.
   useEffect(() => {
-    if (!playing || duration <= 0) {
+    if (videoSrc || !playing || duration <= 0) {
       return undefined;
     }
     let last = performance.now();
@@ -180,14 +214,14 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       setCurrentTime((prev) => Math.min(duration, prev + delta * playbackRate));
     }, 200);
     return () => window.clearInterval(timer);
-  }, [playing, duration, playbackRate]);
+  }, [playing, duration, playbackRate, videoSrc]);
 
   useEffect(() => {
-    if (playing && duration > 0 && currentTime >= duration) {
+    if (!videoSrc && playing && duration > 0 && currentTime >= duration) {
       setPlaying(false);
       setCurrentTime(duration);
     }
-  }, [currentTime, duration, playing]);
+  }, [currentTime, duration, playing, videoSrc]);
 
   const lines: LineOption[] = useMemo(() => {
     if (!session) {
@@ -349,7 +383,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     }
   };
 
-  const selectEpisode = (next: number): void => {
+  const selectEpisode = (next: number, announce = true): void => {
     if (!display) {
       return;
     }
@@ -359,12 +393,38 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     }
     setEpisode(bounded);
     setCurrentTime(0);
+    setMediaDuration(null);
     setPlaying(true);
     navigate(buildVodPath(videoId, bounded), { replace: true });
+    if (announce) {
+      push({
+        tone: 'info',
+        title: `已切换至第 ${String(bounded).padStart(2, '0')} 集`,
+        message: display.demoAsset ? getEpisodeTitle(display.demoAsset, bounded) : episodeTitleFor(display, bounded),
+      });
+    }
+  };
+
+  const handleVideoEnded = (): void => {
+    if (!display) {
+      return;
+    }
+    const maxEpisodes = Math.max(1, Math.min(24, display.episodes));
+    if (episode < maxEpisodes) {
+      const next = episode + 1;
+      push({
+        tone: 'info',
+        title: '本集播放结束',
+        message: `自动切换至第 ${String(next).padStart(2, '0')} 集`,
+      });
+      selectEpisode(next, false);
+      return;
+    }
+    setPlaying(false);
     push({
       tone: 'info',
-      title: `已切换至第 ${String(bounded).padStart(2, '0')} 集`,
-      message: display.demoAsset ? getEpisodeTitle(display.demoAsset, bounded) : episodeTitleFor(display, bounded),
+      title: '已播完最后一集',
+      message: '可在选集面板重播或观看相关推荐',
     });
   };
 
@@ -482,6 +542,18 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               subtitleLabel={SUBTITLES[subtitleIndex]}
               onCycleSubtitle={handleCycleSubtitle}
               onBack={() => navigate('/vod')}
+              videoSrc={videoSrc}
+              onVideoDuration={(seconds) => {
+                if (Number.isFinite(seconds) && seconds > 0) {
+                  setMediaDuration(seconds);
+                }
+              }}
+              onVideoTimeUpdate={(seconds) => {
+                if (Number.isFinite(seconds)) {
+                  setCurrentTime(seconds);
+                }
+              }}
+              onVideoEnded={handleVideoEnded}
             />
           </div>
 
@@ -495,7 +567,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                   <span className="tabular-nums">{display.year}</span>
                   <span className="vod-protected-note">
                     <Lock size={12} aria-hidden="true" />
-                    {display.drm ? 'DRM PROTECTED' : '演示片源'}
+                    {display.drm ? 'DRM PROTECTED' : videoSrc ? '本地真实片源' : '演示片源'}
                   </span>
                 </div>
               </div>
@@ -540,6 +612,16 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
             </div>
 
             <p className="vod-description">{display.description}</p>
+
+            {videoSrc && localEpisodeFile ? (
+              <div className="vod-probe-note">
+                <span className="probe-dot is-ok" aria-hidden="true" />
+                <span>
+                  本地真实片源：/media-local/{localEpisodeFile.name}
+                  {' '}（{formatBytes(localEpisodeFile.sizeBytes)} · HTTP 206 分片流式加载）
+                </span>
+              </div>
+            ) : null}
 
             {hevcProbe ? (
               <div className="vod-probe-note">

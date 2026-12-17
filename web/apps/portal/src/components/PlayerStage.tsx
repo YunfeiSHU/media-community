@@ -97,6 +97,10 @@ export interface PlayerStageProps {
   overlayTopLeft?: ReactNode;
   onBack?: () => void;
   eyebrow?: string;
+  videoSrc?: string;
+  onVideoDuration?: (durationSec: number) => void;
+  onVideoTimeUpdate?: (timeSec: number) => void;
+  onVideoEnded?: () => void;
 }
 
 type OpenMenu = 'quality' | 'line' | 'speed' | null;
@@ -152,6 +156,10 @@ export function PlayerStage(props: PlayerStageProps) {
     onCycleSubtitle,
     overlayTopLeft,
     onBack,
+    videoSrc,
+    onVideoDuration,
+    onVideoTimeUpdate,
+    onVideoEnded,
   } = props;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -164,6 +172,7 @@ export function PlayerStage(props: PlayerStageProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+  const [policyMuted, setPolicyMuted] = useState(false);
 
   const cover = props.cover ?? FALLBACK_COVER;
   const seed = props.sceneSeed ?? title ?? 'player';
@@ -175,7 +184,9 @@ export function PlayerStage(props: PlayerStageProps) {
     split: splitScene,
     playing,
     reducedMotion,
+    enabled: !videoSrc,
   });
+  const effectiveMuted = muted || policyMuted;
 
   const activeQuality = qualities.find((item) => item.id === activeQualityId) ?? qualities[0];
   const activeLine = lines.find((item) => item.id === activeLineId) ?? lines[0];
@@ -239,6 +250,105 @@ export function PlayerStage(props: PlayerStageProps) {
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
+  // Sync real <video> muted / volume / playbackRate from controlled props.
+  useEffect(() => {
+    if (!videoSrc) {
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) {
+      return;
+    }
+    video.muted = muted || policyMuted;
+    video.volume = clamp(volume, 0, 1);
+    video.playbackRate = playbackRate;
+  }, [videoSrc, muted, volume, playbackRate, policyMuted, videoRef]);
+
+  // Play/pause real <video>; retry muted when browser autoplay policy rejects sound.
+  useEffect(() => {
+    if (!videoSrc) {
+      return undefined;
+    }
+    const video = videoRef.current;
+    if (!video) {
+      return undefined;
+    }
+    if (!playing) {
+      try {
+        video.pause();
+      } catch {
+        // Ignore pause errors.
+      }
+      return undefined;
+    }
+    if (video.ended) {
+      try {
+        video.currentTime = 0;
+      } catch {
+        // Ignore seek errors while ended.
+      }
+    }
+    let cancelled = false;
+    const attempt = video.play();
+    if (attempt && typeof attempt.catch === 'function') {
+      attempt.catch(() => {
+        if (cancelled || video.muted) {
+          return;
+        }
+        video.muted = true;
+        setPolicyMuted(true);
+        const retry = video.play();
+        if (retry && typeof retry.catch === 'function') {
+          retry.catch(() => undefined);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [videoSrc, playing, videoRef]);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      const video = videoRef.current;
+      if (videoSrc && video) {
+        try {
+          const maxDuration =
+            Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+          video.currentTime = clamp(seconds, 0, maxDuration);
+        } catch {
+          // Ignore seek errors before metadata is ready.
+        }
+      }
+      onSeek(seconds);
+    },
+    [videoSrc, duration, onSeek, videoRef],
+  );
+
+  const handleMuteButton = (): void => {
+    if (policyMuted) {
+      if (videoRef.current) {
+        videoRef.current.muted = false;
+      }
+      setPolicyMuted(false);
+      if (muted) {
+        onToggleMute();
+      }
+      return;
+    }
+    onToggleMute();
+  };
+
+  const handleVolumeInput = (value: number): void => {
+    if (value > 0 && policyMuted) {
+      if (videoRef.current) {
+        videoRef.current.muted = false;
+      }
+      setPolicyMuted(false);
+    }
+    onVolumeChange(value);
+  };
+
   const toggleFullscreen = useCallback(() => {
     const element = stageRef.current;
     if (!element) {
@@ -271,7 +381,7 @@ export function PlayerStage(props: PlayerStageProps) {
     draggingRef.current = true;
     const ratio = ratioFromPointer(event);
     setHoverRatio(ratio);
-    onSeek(ratio * duration);
+    seekTo(ratio * duration);
     showControls();
   };
 
@@ -282,7 +392,7 @@ export function PlayerStage(props: PlayerStageProps) {
     const ratio = ratioFromPointer(event);
     setHoverRatio(ratio);
     if (draggingRef.current) {
-      onSeek(ratio * duration);
+      seekTo(ratio * duration);
     }
   };
 
@@ -302,11 +412,11 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      onSeek(clamp(currentTime - 5, 0, duration));
+      seekTo(clamp(currentTime - 5, 0, duration));
       showControls();
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      onSeek(clamp(currentTime + 5, 0, duration));
+      seekTo(clamp(currentTime + 5, 0, duration));
       showControls();
     }
   };
@@ -338,7 +448,36 @@ export function PlayerStage(props: PlayerStageProps) {
         onClick={onTogglePlay}
         onDoubleClick={toggleFullscreen}
       >
-        <video ref={videoRef} className="player-video" playsInline muted />
+        <video
+          key={videoSrc ?? 'demo-stream'}
+          ref={videoRef}
+          className="player-video"
+          src={videoSrc}
+          loop={mode === 'live'}
+          playsInline
+          muted={videoSrc ? effectiveMuted : true}
+          preload={videoSrc ? 'metadata' : undefined}
+          onLoadedMetadata={(event) => {
+            if (videoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+              onVideoDuration?.(event.currentTarget.duration);
+            }
+          }}
+          onDurationChange={(event) => {
+            if (videoSrc && Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+              onVideoDuration?.(event.currentTarget.duration);
+            }
+          }}
+          onTimeUpdate={(event) => {
+            if (videoSrc) {
+              onVideoTimeUpdate?.(event.currentTarget.currentTime);
+            }
+          }}
+          onEnded={() => {
+            if (videoSrc) {
+              onVideoEnded?.();
+            }
+          }}
+        />
       </div>
 
       {/* z-20: anti-screen-recording dynamic watermark */}
@@ -524,7 +663,7 @@ export function PlayerStage(props: PlayerStageProps) {
                     type="button"
                     className="control-btn control-skip-btn"
                     aria-label="后退 10 秒"
-                    onClick={() => onSeek(clamp(currentTime - 10, 0, duration))}
+                    onClick={() => seekTo(clamp(currentTime - 10, 0, duration))}
                   >
                     <RotateCcw size={17} aria-hidden="true" />
                     <span className="skip-num tabular-nums">10</span>
@@ -533,15 +672,15 @@ export function PlayerStage(props: PlayerStageProps) {
                     type="button"
                     className="control-btn control-skip-btn"
                     aria-label="前进 10 秒"
-                    onClick={() => onSeek(clamp(currentTime + 10, 0, duration))}
+                    onClick={() => seekTo(clamp(currentTime + 10, 0, duration))}
                   >
                     <RotateCw size={17} aria-hidden="true" />
                     <span className="skip-num tabular-nums">10</span>
                   </button>
                 </>
               ) : null}
-              <button type="button" className="control-btn" aria-label={muted ? '取消静音' : '静音'} onClick={onToggleMute}>
-                {muted || volume <= 0 ? <VolumeX size={19} aria-hidden="true" /> : <Volume2 size={19} aria-hidden="true" />}
+              <button type="button" className="control-btn" aria-label={effectiveMuted ? '取消静音' : '静音'} onClick={handleMuteButton}>
+                {effectiveMuted || volume <= 0 ? <VolumeX size={19} aria-hidden="true" /> : <Volume2 size={19} aria-hidden="true" />}
               </button>
               <input
                 type="range"
@@ -549,9 +688,9 @@ export function PlayerStage(props: PlayerStageProps) {
                 min={0}
                 max={1}
                 step={0.05}
-                value={muted ? 0 : volume}
+                value={effectiveMuted ? 0 : volume}
                 aria-label="音量调节"
-                onChange={(event) => onVolumeChange(Number(event.target.value))}
+                onChange={(event) => handleVolumeInput(Number(event.target.value))}
               />
               <span className="time-display tabular-nums">
                 {mode === 'vod'
@@ -754,6 +893,12 @@ export function PlayerStage(props: PlayerStageProps) {
           </div>
         </div>
       </div>
+      {videoSrc && policyMuted ? (
+        <div className="player-sound-hint z-50" role="status">
+          <VolumeX size={14} aria-hidden="true" />
+          <span>浏览器已静音自动播放，点击音量图标开启声音</span>
+        </div>
+      ) : null}
     </div>
   );
 }

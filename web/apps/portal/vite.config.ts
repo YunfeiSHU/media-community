@@ -1,13 +1,27 @@
 import { defineConfig } from 'vite';
+import type { Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLocalMediaMiddleware } from './src/lib/localMediaServer.ts';
 
 const portalRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = path.resolve(portalRoot, '../../..');
 
+function localMediaPlugin(): Plugin {
+  return {
+    name: 'portal-local-media-server',
+    configureServer(server) {
+      server.middlewares.use(createLocalMediaMiddleware());
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(createLocalMediaMiddleware());
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [localMediaPlugin(), react()],
   resolve: {
     alias: {
       '@media/player-sdk': fileURLToPath(

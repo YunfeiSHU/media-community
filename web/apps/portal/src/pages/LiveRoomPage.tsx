@@ -52,6 +52,8 @@ import { getSafeStorage, resolveLiveRoomSession } from '../lib/sessions.ts';
 import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, randomToken, sleep } from '../utils/misc.ts';
+import { fetchLocalMediaManifest, pickLocalMediaFileForRoom } from '../lib/localMedia.ts';
+import type { LocalMediaManifest } from '../lib/localMedia.ts';
 import { GiftEffectQueue } from '@media/danmaku-engine';
 import type { GiftEffectEntry } from '@media/danmaku-engine';
 import { PlayerStage } from '../components/PlayerStage.tsx';
@@ -111,6 +113,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.8);
   const [currentTime, setCurrentTime] = useState(0);
+  const [liveMediaDuration, setLiveMediaDuration] = useState<number | null>(null);
+  const [localManifest, setLocalManifest] = useState<LocalMediaManifest | null>(null);
   const [qualityId, setQualityId] = useState('1080p60');
   const [qualityLoading, setQualityLoading] = useState(false);
   const [activeLineId, setActiveLineId] = useState('');
@@ -175,6 +179,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const cover: CoverSpec = demoRoom?.cover ?? { ...FALLBACK_COVER, seed: requestedRoomId };
   const effectiveRoomId = session?.room.roomId || requestedRoomId;
   const roomNo = effectiveRoomId.replace(/^room_/, '');
+  const localRoomFile = useMemo(
+    () => pickLocalMediaFileForRoom(localManifest, effectiveRoomId),
+    [localManifest, effectiveRoomId],
+  );
+  const localVideoSrc = localRoomFile?.url;
   const watermarkText = `UID ${maskUidLabel('882941')}`;
   const watermarkConfig = useMemo(
     () => ({
@@ -213,6 +222,26 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       setActiveLineId(lines[0]?.id ?? '');
     }
   }, [lineSignature, activeLineId, lines]);
+
+  // Local real MP4 stream for the live room (hashed by room id; looped by PlayerStage).
+  useEffect(() => {
+    let cancelled = false;
+    void fetchLocalMediaManifest().then((manifest) => {
+      if (!cancelled) {
+        setLocalManifest(manifest);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedRoomId]);
+
+  useEffect(() => {
+    setLiveMediaDuration(null);
+    if (localVideoSrc) {
+      setCurrentTime(0);
+    }
+  }, [localVideoSrc]);
 
   // Load / auto-create the live room session.
   useEffect(() => {
@@ -322,7 +351,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       return undefined;
     }
     const clock = window.setInterval(() => {
-      setCurrentTime((prev) => prev + 1);
+      if (!localVideoSrc) {
+        setCurrentTime((prev) => prev + 1);
+      }
       setPk((prev) => {
         const nextCountdown = prev.countdownSeconds > 0 ? prev.countdownSeconds - 1 : 180;
         return { ...prev, countdownSeconds: nextCountdown };
@@ -342,7 +373,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       window.clearInterval(clock);
       window.clearInterval(pkTimer);
     };
-  }, [session, playing]);
+  }, [session, playing, localVideoSrc]);
 
   const appendDanmaku = useCallback((text: string, color?: string, mode?: 'scroll' | 'top') => {
     danmakuSeq.current += 1;
@@ -741,7 +772,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               playing={playing}
               onTogglePlay={handleTogglePlay}
               currentTime={currentTime}
-              duration={14400}
+              duration={localVideoSrc ? liveMediaDuration ?? 0 : 14400}
               onSeek={handleSeek}
               volume={volume}
               muted={muted}
@@ -785,6 +816,17 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               effectsEnabled={effectsEnabled}
               onToggleEffects={() => setEffectsEnabled((prev) => !prev)}
               reducedMotion={reducedMotion}
+              videoSrc={localVideoSrc}
+              onVideoDuration={(seconds) => {
+                if (Number.isFinite(seconds) && seconds > 0) {
+                  setLiveMediaDuration(seconds);
+                }
+              }}
+              onVideoTimeUpdate={(seconds) => {
+                if (Number.isFinite(seconds)) {
+                  setCurrentTime(seconds);
+                }
+              }}
             />
 
             <div className="mobile-live-actions" aria-label="移动端快捷互动">
@@ -1183,5 +1225,4 @@ function colorLabel(value: string): string {
       return '默认';
   }
 }
-
 
