@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
+	"github.com/media-project/media-project/pkg/moderation"
 )
 
 // UploadPresign describes direct-to-object-storage upload credentials.
@@ -46,6 +48,7 @@ type VodUsecase struct {
 	repo     VodRepo
 	signer   StorageSigner
 	workflow WorkflowClient
+	auditor  moderation.ContentAuditor
 	nowFn    func() time.Time
 }
 
@@ -57,6 +60,47 @@ func NewVodUsecase(repo VodRepo, signer StorageSigner, workflow WorkflowClient) 
 		workflow: workflow,
 		nowFn:    time.Now,
 	}
+}
+
+// WithContentAuditor configures the optional media content auditor used by
+// SubmitForModeration.
+func (uc *VodUsecase) WithContentAuditor(auditor moderation.ContentAuditor) *VodUsecase {
+	if auditor != nil {
+		uc.auditor = auditor
+	}
+	return uc
+}
+
+// SubmitForModeration audits sampled video frame labels and the audio ASR
+// transcript, then applies the aggregated decision: only APPROVED videos move
+// to READY, while REJECTED videos are set to BLOCKED.
+func (uc *VodUsecase) SubmitForModeration(ctx context.Context, videoID string, frameLabels []string, audioTranscript string) (vodv1.VideoStatus, error) {
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if uc.auditor == nil {
+		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("content auditor is not configured")
+	}
+	result, err := uc.auditor.AuditMedia(ctx, moderation.MediaAuditInput{
+		VideoID:         videoID,
+		FrameLabels:     append([]string(nil), frameLabels...),
+		AudioTranscript: audioTranscript,
+	})
+	if err != nil {
+		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("audit media: %v", err)
+	}
+	switch result.Status {
+	case commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED,
+		commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_REJECTED:
+	default:
+		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("unsupported audit status: %v", result.Status)
+	}
+	return uc.ApplyModerationResult(ctx, &vodv1.ApplyModerationResultRequest{
+		VideoId:     videoID,
+		AuditStatus: result.Status,
+		Reason:      result.Reason,
+	})
 }
 
 // CreateUploadSession handles instant-hit deduplication or issues presigned upload credentials.

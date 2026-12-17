@@ -35,12 +35,18 @@ type StreamController interface {
 	KickSRSClient(ctx context.Context, clientID string) error
 }
 
+// SystemNotifier notifies the room_sys channel that a room has been banned.
+type SystemNotifier interface {
+	NotifyRoomBanned(ctx context.Context, roomID, reason string) error
+}
+
 // LiveUsecase encapsulates live streaming and hook orchestration.
 type LiveUsecase struct {
 	repo       LiveRepo
 	vodTrigger VodTrigger
 	streamCtrl StreamController
 	rtc        livekit.RTCController
+	notifier   SystemNotifier
 	pushDomain string
 }
 
@@ -53,6 +59,17 @@ func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamContr
 		rtc:        rtc,
 		pushDomain: "rtmp://localhost:1935",
 	}
+}
+
+// NewLiveUsecaseWithNotifier constructs LiveUsecase with a SystemNotifier.
+func NewLiveUsecaseWithNotifier(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamController, rtc livekit.RTCController, notifier SystemNotifier) *LiveUsecase {
+	return NewLiveUsecase(repo, vodTrigger, streamCtrl, rtc).WithSystemNotifier(notifier)
+}
+
+// WithSystemNotifier configures the optional room_sys ban notifier.
+func (uc *LiveUsecase) WithSystemNotifier(notifier SystemNotifier) *LiveUsecase {
+	uc.notifier = notifier
+	return uc
 }
 
 // CreateRoom provisions a live room and generates its RTMP push URL.

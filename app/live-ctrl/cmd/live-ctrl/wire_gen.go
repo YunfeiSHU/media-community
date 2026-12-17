@@ -20,7 +20,8 @@ func initLiveServers(cfg server.ServerConfig) (*server.Servers, error) {
 	vodRPCTrigger := data.NewVodRPCTrigger()
 	srsStreamController := data.NewSRSStreamController()
 	httpClient := data.NewLiveKitRTCController()
-	liveUsecase := biz.NewLiveUsecase(memoryLiveRepo, vodRPCTrigger, srsStreamController, httpClient)
+	centrifugoSystemNotifier := data.NewCentrifugoSystemNotifier()
+	liveUsecase := biz.NewLiveUsecaseWithNotifier(memoryLiveRepo, vodRPCTrigger, srsStreamController, httpClient, centrifugoSystemNotifier)
 	liveService := service.NewLiveService(liveUsecase)
 	servers := server.NewServers(cfg, liveService)
 	return servers, nil

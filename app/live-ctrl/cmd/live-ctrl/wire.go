@@ -22,7 +22,9 @@ func initLiveServers(cfg server.ServerConfig) (*server.Servers, error) {
 		wire.Bind(new(biz.StreamController), new(*data.SRSStreamController)),
 		data.NewLiveKitRTCController,
 		wire.Bind(new(livekit.RTCController), new(*livekit.HTTPClient)),
-		biz.NewLiveUsecase,
+		data.NewCentrifugoSystemNotifier,
+		wire.Bind(new(biz.SystemNotifier), new(*data.CentrifugoSystemNotifier)),
+		biz.NewLiveUsecaseWithNotifier,
 		service.NewLiveService,
 		server.NewServers,
 	))

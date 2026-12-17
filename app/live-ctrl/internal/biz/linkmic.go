@@ -3,6 +3,8 @@ package biz
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
@@ -14,6 +16,7 @@ const (
 	maxAllowedMicSlots  = 9
 	defaultEgressLayout = "grid"
 	livekitRoomPrefix   = "lk_"
+	forceCutoffTimeout  = 3 * time.Second
 )
 
 // StartLinkMic creates a LiveKit room, starts RTMP egress to SRS and issues the anchor token.
@@ -221,6 +224,110 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 	default:
 		return &livev1.OnLiveKitWebhookResponse{Accepted: false}, nil
 	}
+}
+
+// ForceCutoff forcefully disconnects a high-risk live room: it bans and
+// persists the room, concurrently kicks the active SRS publisher, stops
+// LiveKit egress, removes link-mic guests and notifies room_sys. The whole
+// operation is guarded by a hard <= 3s deadline.
+func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffRequest) (*livev1.ForceCutoffResponse, error) {
+	start := time.Now()
+	if req == nil {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("request is required")
+	}
+	roomID := strings.TrimSpace(req.GetRoomId())
+	if roomID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > forceCutoffTimeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, forceCutoffTimeout)
+		defer cancel()
+	}
+
+	room, err := uc.repo.GetRoom(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	originalStatus := room.GetStatus()
+	clientID, err := uc.repo.GetActiveClientID(ctx, roomID)
+	if err != nil {
+		clientID = ""
+	}
+
+	room.Status = livev1.RoomStatus_ROOM_STATUS_BANNED
+	if err := uc.repo.SaveRoom(ctx, room); err != nil {
+		return nil, err
+	}
+
+	type cutoffOp func(context.Context) error
+	ops := make([]cutoffOp, 0, 2+len(room.GetActiveMicUids()))
+	if clientID = strings.TrimSpace(clientID); clientID != "" && uc.streamCtrl != nil {
+		client := clientID
+		ops = append(ops, func(c context.Context) error {
+			return uc.streamCtrl.KickSRSClient(c, client)
+		})
+	}
+
+	linkMicActive := originalStatus == livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		len(room.GetActiveMicUids()) > 0 || room.GetEgressId() != ""
+	if linkMicActive && uc.rtc != nil {
+		lkRoomName := room.GetLivekitRoomName()
+		if lkRoomName == "" {
+			lkRoomName = livekitRoomPrefix + roomID
+		}
+		if egressID := strings.TrimSpace(room.GetEgressId()); egressID != "" {
+			egress := egressID
+			ops = append(ops, func(c context.Context) error {
+				return uc.rtc.StopEgress(c, egress)
+			})
+		}
+		for _, uid := range room.GetActiveMicUids() {
+			identity := strings.TrimSpace(uid)
+			if identity == "" {
+				continue
+			}
+			ops = append(ops, func(c context.Context) error {
+				return uc.rtc.RemoveParticipant(c, lkRoomName, identity)
+			})
+		}
+	}
+
+	if uc.notifier != nil {
+		reason := req.GetReason()
+		ops = append(ops, func(c context.Context) error {
+			return uc.notifier.NotifyRoomBanned(c, roomID, reason)
+		})
+	}
+
+	if len(ops) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(len(ops))
+		for _, op := range ops {
+			run := op
+			go func() {
+				defer wg.Done()
+				_ = run(ctx)
+			}()
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+
+	return &livev1.ForceCutoffResponse{
+		Disconnected: true,
+		ElapsedMs:    time.Since(start).Milliseconds(),
+	}, nil
 }
 
 func removeUID(uids []string, target string) []string {

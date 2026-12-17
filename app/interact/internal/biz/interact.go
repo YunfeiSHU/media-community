@@ -14,6 +14,7 @@ import (
 	interactv1 "github.com/media-project/media-project/api/interact/v1"
 	"github.com/media-project/media-project/pkg/config"
 	"github.com/media-project/media-project/pkg/media/centrifugo"
+	"github.com/media-project/media-project/pkg/moderation"
 )
 
 const (
@@ -41,6 +42,13 @@ type InteractUsecase struct {
 
 	policyMu sync.RWMutex
 	policy   InteractPolicy
+
+	moderationMu       sync.RWMutex
+	moderator          TextModerator
+	muteStore          MuteStore
+	auditSink          ModerationEventSink
+	violationThreshold int
+	muteDuration       time.Duration
 }
 
 // NewInteractUsecase constructs InteractUsecase and subscribes to the
@@ -75,13 +83,18 @@ func NewInteractUsecase(
 		cfg.TokenTTL = defaultTokenTTL
 	}
 	uc := &InteractUsecase{
-		wallet:     wallet,
-		kafka:      kafka,
-		publisher:  publisher,
-		aggregator: aggregator,
-		danmaku:    NewDanmakuLimiter(DefaultDanmakuMaxPerSec),
-		cfg:        cfg,
-		policy:     DefaultInteractPolicy(),
+		wallet:             wallet,
+		kafka:              kafka,
+		publisher:          publisher,
+		aggregator:         aggregator,
+		danmaku:            NewDanmakuLimiter(DefaultDanmakuMaxPerSec),
+		cfg:                cfg,
+		policy:             DefaultInteractPolicy(),
+		moderator:          moderation.NewTrieFilter(nil),
+		muteStore:          NewMemoryMuteStore(),
+		auditSink:          NewMemoryModerationEventSink(),
+		violationThreshold: DefaultViolationMuteThreshold,
+		muteDuration:       DefaultMuteDuration,
 	}
 	if hotConfig != nil {
 		if err := hotConfig.Watch(PolicyConfigKey, uc.handlePolicyUpdate); err != nil {
@@ -170,6 +183,17 @@ func (uc *InteractUsecase) SendDanmaku(ctx context.Context, req *interactv1.Send
 	content := strings.TrimSpace(req.GetContent())
 	if roomID == "" || userUID == "" || content == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id, user_uid and content are required")
+	}
+	blocked, err := uc.moderateDanmaku(ctx, roomID, userUID, content)
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		return &interactv1.SendDanmakuResponse{
+			Accepted:  false,
+			Throttled: false,
+			Moderated: true,
+		}, nil
 	}
 	if !uc.danmaku.Allow(roomID) {
 		return &interactv1.SendDanmakuResponse{

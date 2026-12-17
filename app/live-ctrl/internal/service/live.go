@@ -57,3 +57,9 @@ func (s *LiveService) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMic
 func (s *LiveService) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveKitWebhookRequest) (*livev1.OnLiveKitWebhookResponse, error) {
 	return s.uc.OnLiveKitWebhook(ctx, req)
 }
+
+// ForceCutoff forcibly bans a high-risk room and disconnects publishers/egress
+// within the 3-second compliance deadline.
+func (s *LiveService) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffRequest) (*livev1.ForceCutoffResponse, error) {
+	return s.uc.ForceCutoff(ctx, req)
+}
