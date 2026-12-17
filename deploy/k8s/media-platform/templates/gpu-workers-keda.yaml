@@ -1,0 +1,373 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transcode-worker
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: transcode-worker
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: gpu-worker
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: transcode-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: transcode-worker
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: gpu-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 300
+      nodeSelector:
+        media.example.com/node-pool: gpu-nvenc
+        nvidia.com/gpu.present: "true"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - gpu-nvenc
+                  - key: media.example.com/gpu-model
+                    operator: In
+                    values:
+                      - nvidia-l4
+                      - nvidia-t4
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: transcode-worker
+                topologyKey: kubernetes.io/hostname
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: transcode-worker
+          image: "{{ .Values.global.imageRegistry }}/transcode-worker:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: USE_NVENC
+              value: "true"
+            - name: TEMPORAL_ADDRESS
+              value: temporal-frontend.media-platform.svc.cluster.local:7233
+            - name: TEMPORAL_NAMESPACE
+              value: vod-pipeline
+            - name: TEMPORAL_TASK_QUEUE
+              value: transcode-gpu
+            - name: OSS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: OSS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: DRM_KMS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: drm-kms-api-key
+            - name: MODERATION_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: moderation-api-key
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: 8Gi
+              nvidia.com/gpu: 1
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: transcode-scratch
+              mountPath: /tmp/transcode
+      volumes:
+        - name: transcode-scratch
+          emptyDir:
+            sizeLimit: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transcode-worker-metrics
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: transcode-worker
+    app.kubernetes.io/part-of: media-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: transcode-worker
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: livekit-egress
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: livekit-egress
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: gpu-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: livekit-egress
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: livekit-egress
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: gpu-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 300
+      nodeSelector:
+        media.example.com/node-pool: gpu-nvenc
+        nvidia.com/gpu.present: "true"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - gpu-nvenc
+                  - key: media.example.com/gpu-model
+                    operator: In
+                    values:
+                      - nvidia-l4
+                      - nvidia-t4
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: livekit-egress
+                topologyKey: kubernetes.io/hostname
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: livekit-egress
+          image: "{{ .Values.global.imageRegistry }}/livekit-egress:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9091
+              protocol: TCP
+          env:
+            - name: LIVEKIT_WS_URL
+              value: wss://rtc.example.com
+            - name: LIVEKIT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: livekit-api-key
+            - name: LIVEKIT_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: livekit-api-secret
+            - name: LIVEKIT_EGRESS_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: redis-state-password
+            - name: EGRESS_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-access-key-id
+            - name: EGRESS_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: oss-secret-access-key
+            - name: EGRESS_RTMP_TARGET
+              value: rtmp://srs-origin.media-platform.svc.cluster.local:1935/live
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: 8Gi
+              nvidia.com/gpu: 1
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: egress-scratch
+          emptyDir:
+            sizeLimit: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: livekit-egress-metrics
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: livekit-egress
+    app.kubernetes.io/part-of: media-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: livekit-egress
+  ports:
+    - name: metrics
+      port: 9091
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: transcode-worker-scaledobject
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: transcode-worker
+    app.kubernetes.io/part-of: media-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: transcode-worker
+  minReplicaCount: 1
+  maxReplicaCount: 20
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+        namespace: vod-pipeline
+        taskQueue: transcode-gpu
+        targetBacklog: "20"
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
+        topic: vod.transcode.tasks
+        consumerGroup: transcode-worker-gpu
+        lagThreshold: "50"
+  advanced:
+    restoreToOriginalReplicaCount: false
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 60
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 30
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: livekit-egress-scaledobject
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: livekit-egress
+    app.kubernetes.io/part-of: media-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: livekit-egress
+  minReplicaCount: 1
+  maxReplicaCount: 10
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
+        topic: livekit.egress.tasks
+        consumerGroup: livekit-egress
+        lagThreshold: "20"
+  advanced:
+    restoreToOriginalReplicaCount: false
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Percent
+              value: 25
+              periodSeconds: 60

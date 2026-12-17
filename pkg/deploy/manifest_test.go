@@ -1,0 +1,814 @@
+package deploy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+type manifestDoc struct {
+	File string
+	Doc  map[string]any
+}
+
+type deployArtifacts struct {
+	root     string
+	yamlDocs []manifestDoc
+	rawYAML  map[string]string
+	jsonDocs map[string]map[string]any
+}
+
+func loadDeployArtifacts(t *testing.T) *deployArtifacts {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to resolve test file path")
+	}
+	root := filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy")
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatalf("resolve deploy root: %v", err)
+	}
+	if st, err := os.Stat(absRoot); err != nil || !st.IsDir() {
+		t.Fatalf("deploy directory not found at %s: %v", absRoot, err)
+	}
+
+	var files []string
+	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		files = append(files, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk deploy directory: %v", err)
+	}
+	sort.Strings(files)
+
+	out := &deployArtifacts{
+		root:     absRoot,
+		rawYAML:  make(map[string]string),
+		jsonDocs: make(map[string]map[string]any),
+	}
+	for _, path := range files {
+		rel, err := filepath.Rel(absRoot, path)
+		if err != nil {
+			t.Fatalf("rel path for %s: %v", path, err)
+		}
+		rel = filepath.ToSlash(rel)
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".yaml", ".yml":
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			out.rawYAML[rel] = string(data)
+			docs := decodeYAMLDocs(t, rel, data)
+			if len(docs) == 0 {
+				t.Fatalf("%s contains no YAML documents", rel)
+			}
+			for _, doc := range docs {
+				out.yamlDocs = append(out.yamlDocs, manifestDoc{File: rel, Doc: doc})
+			}
+		case ".json":
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			var parsed any
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				t.Fatalf("invalid JSON in %s: %v", rel, err)
+			}
+			obj, ok := parsed.(map[string]any)
+			if !ok {
+				t.Fatalf("%s: expected top-level JSON object, got %T", rel, parsed)
+			}
+			out.jsonDocs[rel] = obj
+		}
+	}
+	return out
+}
+
+func decodeYAMLDocs(t *testing.T, rel string, data []byte) []map[string]any {
+	t.Helper()
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var docs []map[string]any
+	for {
+		var raw any
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("invalid YAML in %s: %v", rel, err)
+		}
+		if raw == nil {
+			continue
+		}
+		normalized := normalizeYAML(raw)
+		doc, ok := normalized.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: expected YAML mapping document, got %T", rel, normalized)
+		}
+		docs = append(docs, doc)
+	}
+	return docs
+}
+
+func normalizeYAML(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, val := range typed {
+			out[k] = normalizeYAML(val)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(typed))
+		for k, val := range typed {
+			out[fmt.Sprint(k)] = normalizeYAML(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, val := range typed {
+			out[i] = normalizeYAML(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func lookup(v any, keys ...string) (any, bool) {
+	cur := v
+	for _, key := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		cur, ok = m[key]
+		if !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+func toInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float64:
+		if float64(int(n)) == n {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+func docsOfKind(docs []manifestDoc, kind string) []manifestDoc {
+	var out []manifestDoc
+	for _, d := range docs {
+		if k, _ := lookup(d.Doc, "kind"); k == kind {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func findNamedDoc(docs []manifestDoc, kind, name string) (manifestDoc, bool) {
+	for _, d := range docs {
+		if k, _ := lookup(d.Doc, "kind"); k != kind {
+			continue
+		}
+		if n, _ := lookup(d.Doc, "metadata", "name"); n == name {
+			return d, true
+		}
+	}
+	return manifestDoc{}, false
+}
+
+func docsInFile(docs []manifestDoc, file string) []manifestDoc {
+	var out []manifestDoc
+	for _, d := range docs {
+		if d.File == file {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func TestDeployYAMLAndJSONSyntax(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	required := []string{
+		"k8s/media-platform/Chart.yaml",
+		"k8s/media-platform/values.yaml",
+		"k8s/media-platform/templates/biz-services.yaml",
+		"k8s/media-platform/templates/media-edge.yaml",
+		"k8s/media-platform/templates/gpu-workers-keda.yaml",
+		"apisix/routes.yaml",
+		"monitoring/alerts.yaml",
+		"monitoring/grafana-qoe-dashboard.json",
+	}
+	for _, rel := range required {
+		if _, ok := artifacts.rawYAML[rel]; ok {
+			continue
+		}
+		if _, ok := artifacts.jsonDocs[rel]; ok {
+			continue
+		}
+		t.Fatalf("required deploy manifest missing or unparsed: %s", rel)
+	}
+	if len(artifacts.yamlDocs) == 0 {
+		t.Fatal("no Kubernetes YAML documents were parsed")
+	}
+	dashboard, ok := artifacts.jsonDocs["monitoring/grafana-qoe-dashboard.json"]
+	if !ok {
+		t.Fatal("Grafana dashboard JSON was not loaded")
+	}
+	if title, _ := lookup(dashboard, "title"); title == "" {
+		t.Fatal("Grafana dashboard is missing a non-empty title")
+	}
+	panels, ok := lookup(dashboard, "panels")
+	if !ok {
+		t.Fatal("Grafana dashboard is missing panels")
+	}
+	panelList, ok := panels.([]any)
+	if !ok || len(panelList) < 8 {
+		t.Fatalf("expected at least 8 Grafana panels, got %T (%v)", panels, panels)
+	}
+}
+
+func TestThreeNodePoolsAndAffinity(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	valuesDocs := docsInFile(artifacts.yamlDocs, "k8s/media-platform/values.yaml")
+	if len(valuesDocs) == 0 {
+		t.Fatal("values.yaml did not yield a document")
+	}
+	poolsAny, ok := lookup(valuesDocs[0].Doc, "nodePools")
+	if !ok {
+		t.Fatal("values.yaml missing nodePools")
+	}
+	pools, ok := poolsAny.(map[string]any)
+	if !ok {
+		t.Fatalf("values.yaml nodePools is not a map: %T", poolsAny)
+	}
+	expectedPools := []string{"cpu-general", "media-high-network", "gpu-nvenc"}
+	for _, pool := range expectedPools {
+		if _, ok := pools[pool]; !ok {
+			t.Fatalf("values.yaml nodePools missing %q", pool)
+		}
+	}
+
+	seenSelections := map[string]bool{}
+	for _, doc := range docsOfKind(artifacts.yamlDocs, "Deployment") {
+		name, _ := lookup(doc.Doc, "metadata", "name")
+		selectorAny, ok := lookup(doc.Doc, "spec", "template", "spec", "nodeSelector")
+		if !ok {
+			t.Fatalf("deployment %v missing nodeSelector", name)
+		}
+		selector, ok := selectorAny.(map[string]any)
+		if !ok {
+			t.Fatalf("deployment %v nodeSelector is not a map", name)
+		}
+		pool, _ := selector["media.example.com/node-pool"].(string)
+		if pool == "" {
+			t.Fatalf("deployment %v missing media.example.com/node-pool nodeSelector", name)
+		}
+		if _, ok := pools[pool]; !ok {
+			t.Fatalf("deployment %v selects unknown node pool %q", name, pool)
+		}
+		seenSelections[pool] = true
+		if !hasNodeAffinityPool(doc.Doc, pool) {
+			t.Fatalf("deployment %v missing nodeAffinity for pool %q", name, pool)
+		}
+	}
+	for _, pool := range expectedPools {
+		if !seenSelections[pool] {
+			t.Fatalf("no Deployment targets node pool %q", pool)
+		}
+	}
+}
+
+func hasNodeAffinityPool(doc map[string]any, pool string) bool {
+	termsAny, ok := lookup(doc, "spec", "template", "spec", "affinity", "nodeAffinity",
+		"requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+	if !ok {
+		return false
+	}
+	terms, ok := termsAny.([]any)
+	if !ok {
+		return false
+	}
+	for _, termAny := range terms {
+		exprsAny, ok := lookup(termAny, "matchExpressions")
+		if !ok {
+			continue
+		}
+		exprs, ok := exprsAny.([]any)
+		if !ok {
+			continue
+		}
+		for _, exprAny := range exprs {
+			key, _ := lookup(exprAny, "key")
+			if key != "media.example.com/node-pool" {
+				continue
+			}
+			valsAny, _ := lookup(exprAny, "values")
+			vals, _ := valsAny.([]any)
+			for _, v := range vals {
+				if v == pool {
+					return true
+				}
+			}
+			if valsAny == nil && pool == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestBizServicesDeploymentServiceHPA(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/biz-services.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+	services := []string{"bff-web", "media-vod", "live-ctrl", "gslb-cdn", "drm-license", "interact", "qoe-ingest"}
+	for _, name := range services {
+		dep, ok := findNamedDoc(docs, "Deployment", name)
+		if !ok {
+			t.Fatalf("biz-services.yaml missing Deployment %s", name)
+		}
+		graceAny, ok := lookup(dep.Doc, "spec", "template", "spec", "terminationGracePeriodSeconds")
+		if !ok {
+			t.Fatalf("Deployment %s missing terminationGracePeriodSeconds", name)
+		}
+		grace, ok := toInt(graceAny)
+		if !ok || grace != 30 {
+			t.Fatalf("Deployment %s terminationGracePeriodSeconds = %v, want 30", name, graceAny)
+		}
+		selectorAny, ok := lookup(dep.Doc, "spec", "template", "spec", "nodeSelector")
+		if !ok {
+			t.Fatalf("Deployment %s missing nodeSelector", name)
+		}
+		selector, _ := selectorAny.(map[string]any)
+		if selector["media.example.com/node-pool"] != "cpu-general" {
+			t.Fatalf("Deployment %s must target cpu-general node pool", name)
+		}
+		if _, ok := findNamedDoc(docs, "Service", name); !ok {
+			t.Fatalf("biz-services.yaml missing Service %s", name)
+		}
+		if _, ok := findNamedDoc(docs, "HorizontalPodAutoscaler", name); !ok {
+			t.Fatalf("biz-services.yaml missing HorizontalPodAutoscaler %s", name)
+		}
+	}
+}
+
+func TestMediaEdgeHighNetworkDualAZ(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/media-edge.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+	for _, name := range []string{"srs-origin", "livekit-sfu"} {
+		dep, ok := findNamedDoc(docs, "Deployment", name)
+		if !ok {
+			t.Fatalf("media-edge.yaml missing Deployment %s", name)
+		}
+		selectorAny, _ := lookup(dep.Doc, "spec", "template", "spec", "nodeSelector")
+		selector, _ := selectorAny.(map[string]any)
+		if selector["media.example.com/node-pool"] != "media-high-network" {
+			t.Fatalf("Deployment %s must target media-high-network pool", name)
+		}
+		if _, ok := lookup(dep.Doc, "spec", "template", "spec", "affinity", "podAntiAffinity"); !ok {
+			t.Fatalf("Deployment %s missing podAntiAffinity", name)
+		}
+		if !hasNodeAffinityPool(dep.Doc, "media-high-network") {
+			t.Fatalf("Deployment %s missing media-high-network nodeAffinity", name)
+		}
+		if _, ok := findNamedDoc(docs, "Service", name); !ok {
+			t.Fatalf("media-edge.yaml missing Service %s", name)
+		}
+	}
+	raw := artifacts.rawYAML[file]
+	for _, token := range []string{"1935", "10080", "7881", "50000", "60000", "podAntiAffinity", "zone-a", "zone-b"} {
+		if !strings.Contains(raw, token) {
+			t.Fatalf("media-edge.yaml missing required token %q", token)
+		}
+	}
+	netpol, ok := findNamedDoc(docs, "NetworkPolicy", "media-edge-ingress")
+	if !ok {
+		t.Fatal("media-edge.yaml missing media-edge-ingress NetworkPolicy")
+	}
+	if !hasIngressUDPPortRange(netpol.Doc, 50000, 60000) {
+		t.Fatal("media-edge-ingress NetworkPolicy must allow UDP 50000-60000")
+	}
+}
+
+func hasIngressUDPPortRange(doc map[string]any, start, end int) bool {
+	ingressAny, ok := lookup(doc, "spec", "ingress")
+	if !ok {
+		return false
+	}
+	ingress, ok := ingressAny.([]any)
+	if !ok {
+		return false
+	}
+	for _, ruleAny := range ingress {
+		portsAny, _ := lookup(ruleAny, "ports")
+		ports, _ := portsAny.([]any)
+		for _, portAny := range ports {
+			proto, _ := lookup(portAny, "protocol")
+			port, _ := lookup(portAny, "port")
+			endPort, _ := lookup(portAny, "endPort")
+			p, pOK := toInt(port)
+			e, eOK := toInt(endPort)
+			if proto == "UDP" && pOK && eOK && p == start && e == end {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestGPUWorkersNVENCAndKEDA(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/gpu-workers-keda.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+
+	transcode, ok := findNamedDoc(docs, "Deployment", "transcode-worker")
+	if !ok {
+		t.Fatal("gpu-workers-keda.yaml missing transcode-worker Deployment")
+	}
+	graceAny, ok := lookup(transcode.Doc, "spec", "template", "spec", "terminationGracePeriodSeconds")
+	if !ok {
+		t.Fatal("transcode-worker missing terminationGracePeriodSeconds")
+	}
+	grace, ok := toInt(graceAny)
+	if !ok || grace < 300 {
+		t.Fatalf("transcode-worker terminationGracePeriodSeconds = %v, want >= 300", graceAny)
+	}
+
+	for _, name := range []string{"transcode-worker", "livekit-egress"} {
+		dep, ok := findNamedDoc(docs, "Deployment", name)
+		if !ok {
+			t.Fatalf("gpu-workers-keda.yaml missing Deployment %s", name)
+		}
+		if !depHasGPURequest(dep.Doc, "nvidia.com/gpu", 1) {
+			t.Fatalf("Deployment %s must limit nvidia.com/gpu to 1", name)
+		}
+		selectorAny, _ := lookup(dep.Doc, "spec", "template", "spec", "nodeSelector")
+		selector, _ := selectorAny.(map[string]any)
+		if selector["media.example.com/node-pool"] != "gpu-nvenc" {
+			t.Fatalf("Deployment %s must target gpu-nvenc pool", name)
+		}
+		if !hasNodeAffinityPool(dep.Doc, "gpu-nvenc") {
+			t.Fatalf("Deployment %s missing gpu-nvenc nodeAffinity", name)
+		}
+		reqTerms := []string{"nvidia-l4", "nvidia-t4"}
+		for _, model := range reqTerms {
+			if !strings.Contains(fmt.Sprint(dep.Doc), model) {
+				t.Fatalf("Deployment %s missing GPU model affinity %q", name, model)
+			}
+		}
+	}
+
+	scaledObjects := docsOfKind(docs, "ScaledObject")
+	if len(scaledObjects) == 0 {
+		t.Fatal("gpu-workers-keda.yaml missing KEDA ScaledObject")
+	}
+	var transcodeScaled bool
+	for _, so := range scaledObjects {
+		apiVersion, _ := lookup(so.Doc, "apiVersion")
+		if !strings.HasPrefix(fmt.Sprint(apiVersion), "keda.sh/") {
+			t.Fatalf("ScaledObject has unexpected apiVersion %v", apiVersion)
+		}
+		target, _ := lookup(so.Doc, "spec", "scaleTargetRef", "name")
+		if target != "transcode-worker" {
+			continue
+		}
+		transcodeScaled = true
+		triggersAny, ok := lookup(so.Doc, "spec", "triggers")
+		if !ok {
+			t.Fatal("transcode-worker ScaledObject missing triggers")
+		}
+		triggers, ok := triggersAny.([]any)
+		if !ok || len(triggers) == 0 {
+			t.Fatal("transcode-worker ScaledObject triggers must be a non-empty list")
+		}
+		types := map[string]bool{}
+		for _, tr := range triggers {
+			typ, _ := lookup(tr, "type")
+			if s, ok := typ.(string); ok {
+				types[s] = true
+			}
+		}
+		if !types["temporal"] || !types["kafka"] {
+			t.Fatalf("transcode-worker ScaledObject must include temporal and kafka triggers, got %v", types)
+		}
+	}
+	if !transcodeScaled {
+		t.Fatal("missing KEDA ScaledObject targeting transcode-worker")
+	}
+}
+
+func depHasGPURequest(doc map[string]any, resource string, want int) bool {
+	containersAny, ok := lookup(doc, "spec", "template", "spec", "containers")
+	if !ok {
+		return false
+	}
+	containers, ok := containersAny.([]any)
+	if !ok {
+		return false
+	}
+	for _, c := range containers {
+		limitsAny, _ := lookup(c, "resources", "limits")
+		limits, _ := limitsAny.(map[string]any)
+		val, ok := limits[resource]
+		if !ok {
+			continue
+		}
+		if n, ok := toInt(val); ok && n == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAPISIXRoutesExposure(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "apisix/routes.yaml"
+	raw := artifacts.rawYAML[file]
+	if strings.Contains(strings.ToLower(raw), "/v1/hooks") || strings.Contains(strings.ToLower(raw), "/v1/hook") {
+		t.Fatal("APISIX routes must not expose internal /v1/hooks webhook endpoints")
+	}
+	docs := docsInFile(artifacts.yamlDocs, file)
+	if len(docs) == 0 {
+		t.Fatal("apisix/routes.yaml yielded no YAML document")
+	}
+	routesAny, ok := lookup(docs[0].Doc, "routes")
+	if !ok {
+		t.Fatal("apisix/routes.yaml missing top-level routes list")
+	}
+	routes, ok := routesAny.([]any)
+	if !ok {
+		t.Fatalf("apisix routes is not a list: %T", routesAny)
+	}
+	if len(routes) != 3 {
+		t.Fatalf("expected exactly 3 public APISIX routes, got %d", len(routes))
+	}
+	expected := map[string]string{
+		"/api/*": "bff-web.media-platform.svc.cluster.local:8080",
+		"/drm/*": "drm-license.media-platform.svc.cluster.local:8081",
+		"/qoe/*": "qoe-ingest.media-platform.svc.cluster.local:8082",
+	}
+	seen := map[string]bool{}
+	for _, routeAny := range routes {
+		uriAny, _ := lookup(routeAny, "uri")
+		uri, _ := uriAny.(string)
+		wantUpstream, ok := expected[uri]
+		if !ok {
+			t.Fatalf("unexpected public APISIX route uri %q", uri)
+		}
+		if seen[uri] {
+			t.Fatalf("duplicate APISIX route uri %q", uri)
+		}
+		seen[uri] = true
+
+		nodesAny, ok := lookup(routeAny, "upstream", "nodes")
+		if !ok {
+			t.Fatalf("route %s missing upstream nodes", uri)
+		}
+		nodes, ok := nodesAny.(map[string]any)
+		if !ok {
+			t.Fatalf("route %s upstream nodes is not a map", uri)
+		}
+		if _, ok := nodes[wantUpstream]; !ok {
+			t.Fatalf("route %s must target upstream %s, got %v", uri, wantUpstream, nodes)
+		}
+
+		pluginsAny, ok := lookup(routeAny, "plugins")
+		if !ok {
+			t.Fatalf("route %s missing plugins", uri)
+		}
+		plugins, ok := pluginsAny.(map[string]any)
+		if !ok {
+			t.Fatalf("route %s plugins is not a map", uri)
+		}
+		for _, plugin := range []string{"cors", "jwt-auth", "limit-count"} {
+			if _, ok := plugins[plugin]; !ok {
+				t.Fatalf("route %s missing required plugin %q", uri, plugin)
+			}
+		}
+	}
+	for uri := range expected {
+		if !seen[uri] {
+			t.Fatalf("missing required APISIX route %s", uri)
+		}
+	}
+}
+
+var (
+	plaintextSecretLine = regexp.MustCompile(`(?im)^\s*["']?(password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?key|sign[_-]?key|content[_-]?key|token)["']?\s*:\s*["']?[^\s"'{}#]+`)
+	sensitiveYAMLKey    = regexp.MustCompile(`(?i)^(password|passwd|secret|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?key|sign[_-]?key|content[_-]?key|token)$`)
+	sensitiveEnvName    = regexp.MustCompile(`(?i)(PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|API_KEY|ACCESS_KEY|SIGNING_KEY|SIGN_KEY|(^|_)KEY($|_))`)
+)
+
+func TestNoPlaintextSecretsInYAML(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	secretKeyRefs := 0
+	for rel, raw := range artifacts.rawYAML {
+		lower := strings.ToLower(raw)
+		if strings.Contains(lower, "authkey") || strings.Contains(lower, "auth_key") {
+			t.Fatalf("%s contains forbidden plaintext CDN AuthKey marker", rel)
+		}
+		if loc := plaintextSecretLine.FindString(raw); loc != "" {
+			t.Fatalf("%s contains suspected plaintext secret assignment: %q", rel, loc)
+		}
+	}
+
+	for _, doc := range artifacts.yamlDocs {
+		secretKeyRefs += inspectSensitiveEnv(t, doc.File, doc.Doc)
+		inspectSensitiveYAMLKeys(t, doc.File, doc.Doc)
+	}
+	if secretKeyRefs < 15 {
+		t.Fatalf("expected secrets to be injected via secretKeyRef, found only %d references", secretKeyRefs)
+	}
+}
+
+func inspectSensitiveEnv(t *testing.T, file string, v any) int {
+	t.Helper()
+	count := 0
+	switch typed := v.(type) {
+	case map[string]any:
+		for k, val := range typed {
+			if k == "env" {
+				if envs, ok := val.([]any); ok {
+					for _, envAny := range envs {
+						env, ok := envAny.(map[string]any)
+						if !ok {
+							continue
+						}
+						name, _ := env["name"].(string)
+						if !sensitiveEnvName.MatchString(name) {
+							continue
+						}
+						if rawVal, hasValue := env["value"]; hasValue {
+							if s, ok := rawVal.(string); !ok || strings.TrimSpace(s) != "" {
+								t.Errorf("%s: sensitive env %s must not use plaintext value", file, name)
+							}
+						}
+						refAny, ok := env["valueFrom"]
+						ref, refOK := refAny.(map[string]any)
+						secretRefAny, hasSecretRef := ref["secretKeyRef"]
+						secretRef, secretOK := secretRefAny.(map[string]any)
+						if !ok || !refOK || !hasSecretRef || !secretOK {
+							t.Errorf("%s: sensitive env %s must reference valueFrom.secretKeyRef", file, name)
+							continue
+						}
+						keyName, _ := secretRef["name"].(string)
+						keyField, _ := secretRef["key"].(string)
+						if strings.TrimSpace(keyName) == "" || strings.TrimSpace(keyField) == "" {
+							t.Errorf("%s: sensitive env %s secretKeyRef requires non-empty name and key", file, name)
+							continue
+						}
+						count++
+					}
+				}
+			}
+			count += inspectSensitiveEnv(t, file, val)
+		}
+	case []any:
+		for _, val := range typed {
+			count += inspectSensitiveEnv(t, file, val)
+		}
+	}
+	return count
+}
+
+func inspectSensitiveYAMLKeys(t *testing.T, file string, v any) {
+	t.Helper()
+	switch typed := v.(type) {
+	case map[string]any:
+		for k, val := range typed {
+			if sensitiveYAMLKey.MatchString(k) {
+				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" && !strings.HasPrefix(strings.TrimSpace(s), "{{") {
+					t.Errorf("%s: key %q must not contain a plaintext scalar value", file, k)
+				}
+			}
+			inspectSensitiveYAMLKeys(t, file, val)
+		}
+	case []any:
+		for _, val := range typed {
+			inspectSensitiveYAMLKeys(t, file, val)
+		}
+	}
+}
+
+func TestMonitoringAlertsAndDashboard(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "monitoring/alerts.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+	ruleDoc, ok := findNamedDoc(docs, "PrometheusRule", "media-platform-qoe-alerts")
+	if !ok {
+		t.Fatal("monitoring/alerts.yaml missing PrometheusRule media-platform-qoe-alerts")
+	}
+	groupsAny, ok := lookup(ruleDoc.Doc, "spec", "groups")
+	if !ok {
+		t.Fatal("PrometheusRule missing spec.groups")
+	}
+	groups, ok := groupsAny.([]any)
+	if !ok || len(groups) == 0 {
+		t.Fatal("PrometheusRule groups must be a non-empty list")
+	}
+	alertNames := map[string]bool{}
+	var expressions []string
+	for _, groupAny := range groups {
+		rulesAny, _ := lookup(groupAny, "rules")
+		rules, _ := rulesAny.([]any)
+		for _, ruleAny := range rules {
+			alert, _ := lookup(ruleAny, "alert")
+			if s, ok := alert.(string); ok {
+				alertNames[s] = true
+			}
+			expr, _ := lookup(ruleAny, "expr")
+			if s, ok := expr.(string); ok {
+				expressions = append(expressions, s)
+			}
+		}
+	}
+	for _, want := range []string{
+		"CDNStallRateHigh",
+		"QoEErrorRateHigh",
+		"KratosBBRRejectRateHigh",
+		"TranscodeGPUQueueBacklogHigh",
+	} {
+		if !alertNames[want] {
+			t.Fatalf("monitoring/alerts.yaml missing alert %s", want)
+		}
+	}
+	joined := strings.Join(expressions, "\n")
+	for _, token := range []string{"> 0.05", "> 0.02", "[3m]", "kratos_bbr", "queue_backlog"} {
+		if !strings.Contains(joined, token) {
+			t.Fatalf("Prometheus alert expressions missing required token %q", token)
+		}
+	}
+
+	dashboard, ok := artifacts.jsonDocs["monitoring/grafana-qoe-dashboard.json"]
+	if !ok {
+		t.Fatal("monitoring/grafana-qoe-dashboard.json missing")
+	}
+	panelsAny, ok := lookup(dashboard, "panels")
+	if !ok {
+		t.Fatal("Grafana dashboard missing panels")
+	}
+	panels, ok := panelsAny.([]any)
+	if !ok || len(panels) == 0 {
+		t.Fatal("Grafana dashboard panels must be a non-empty list")
+	}
+	for i, panelAny := range panels {
+		panel, ok := panelAny.(map[string]any)
+		if !ok {
+			t.Fatalf("panel %d is not an object", i)
+		}
+		if title, _ := panel["title"].(string); title == "" {
+			t.Fatalf("panel %d missing title", i)
+		}
+		targetsAny, ok := panel["targets"]
+		if !ok {
+			t.Fatalf("panel %d missing targets", i)
+		}
+		targets, ok := targetsAny.([]any)
+		if !ok || len(targets) == 0 {
+			t.Fatalf("panel %d targets must be a non-empty list", i)
+		}
+		for j, targetAny := range targets {
+			target, ok := targetAny.(map[string]any)
+			if !ok {
+				t.Fatalf("panel %d target %d is not an object", i, j)
+			}
+			if expr, _ := target["expr"].(string); strings.TrimSpace(expr) == "" {
+				t.Fatalf("panel %d target %d missing expr", i, j)
+			}
+		}
+	}
+}

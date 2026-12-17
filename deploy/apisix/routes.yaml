@@ -1,0 +1,94 @@
+routes:
+  - id: bff-web-api
+    name: bff-web-api
+    desc: "Public BFF API route; internal webhook routes are intentionally not registered here"
+    uri: /api/*
+    methods:
+      - GET
+      - POST
+      - PUT
+      - PATCH
+      - DELETE
+      - OPTIONS
+    priority: 10
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "bff-web.media-platform.svc.cluster.local:8080": 1
+    plugins:
+      cors:
+        allow_origins: "https://app.example.com,https://m.example.com"
+        allow_methods: "GET,POST,PUT,PATCH,DELETE,OPTIONS"
+        allow_headers: "Authorization,Content-Type,X-Request-Id,X-Device-Id"
+        expose_headers: "Content-Length,Content-Range,Date,X-Request-Id"
+        max_age: 3600
+        allow_credential: true
+      jwt-auth: {}
+      limit-count:
+        count: 3000
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        policy: local
+        rejected_code: 429
+  - id: drm-license
+    name: drm-license
+    desc: "Public DRM license proxy route"
+    uri: /drm/*
+    methods:
+      - GET
+      - POST
+      - OPTIONS
+    priority: 20
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "drm-license.media-platform.svc.cluster.local:8081": 1
+    plugins:
+      cors:
+        allow_origins: "https://app.example.com,https://m.example.com"
+        allow_methods: "GET,POST,OPTIONS"
+        allow_headers: "Authorization,Content-Type,X-Request-Id,X-Device-Id"
+        expose_headers: "Content-Length,Content-Range,Date,X-Request-Id"
+        max_age: 3600
+        allow_credential: true
+      jwt-auth: {}
+      limit-count:
+        count: 1200
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        policy: local
+        rejected_code: 429
+  - id: qoe-ingest
+    name: qoe-ingest
+    desc: "Public player QoE telemetry ingest route"
+    uri: /qoe/*
+    methods:
+      - POST
+      - OPTIONS
+    priority: 20
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "qoe-ingest.media-platform.svc.cluster.local:8082": 1
+    plugins:
+      cors:
+        allow_origins: "https://app.example.com,https://m.example.com"
+        allow_methods: "POST,OPTIONS"
+        allow_headers: "Authorization,Content-Type,X-Request-Id,X-Device-Id"
+        expose_headers: "Content-Length,Date,X-Request-Id"
+        max_age: 3600
+        allow_credential: true
+      jwt-auth: {}
+      limit-count:
+        count: 6000
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        policy: local
+        rejected_code: 429
+#END

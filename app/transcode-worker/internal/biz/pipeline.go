@@ -28,6 +28,9 @@ type ProfileSpec struct {
 	Height      int32
 	BitrateKbps int32
 	Codec       commonv1.VideoCodec
+	// UseNVENC enables NVIDIA hardware encoding (h264_nvenc / hevc_nvenc)
+	// with automatic software fallback when no GPU is available.
+	UseNVENC bool
 }
 
 // TranscodeTask describes a single Temporal DAG job.
@@ -37,6 +40,7 @@ type TranscodeTask struct {
 	OutputDir     string
 	EnableDRM     bool
 	EnableHEVC    bool
+	UseNVENC      bool
 	WatermarkSeed string
 	KeyIDHex      string
 	ContentKeyHex string
@@ -121,6 +125,9 @@ func (p *PipelineUsecase) Process(ctx context.Context, task TranscodeTask, specs
 	for i, spec := range specs {
 		idx := i
 		s := spec
+		if task.UseNVENC {
+			s.UseNVENC = true
+		}
 		outMP4 := filepath.Join(task.OutputDir, fmt.Sprintf("%s_%s.mp4", task.VideoID, s.Quality))
 		mp4Paths[idx] = outMP4
 		profiles[idx] = &commonv1.MediaProfile{

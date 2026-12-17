@@ -20,6 +20,7 @@ type ExecMediaRunner struct {
 	FFprobeBin  string
 	FFmpegBin   string
 	PackagerBin string
+	runCommand  func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // NewExecMediaRunner constructs an ExecMediaRunner using PATH defaults.
@@ -73,10 +74,24 @@ func (r *ExecMediaRunner) Probe(ctx context.Context, inputPath string) (biz.Prob
 }
 
 // BuildTranscodeArgs produces deterministic FFmpeg CLI arguments including optional watermark filter.
+// It remains backward compatible with software encoding unless spec.UseNVENC is enabled.
 func BuildTranscodeArgs(inputPath, outMP4 string, spec biz.ProfileSpec, watermarkSeed string) []string {
+	return BuildTranscodeArgsWithOptions(inputPath, outMP4, spec, watermarkSeed, spec.UseNVENC)
+}
+
+// BuildTranscodeArgsWithOptions produces FFmpeg CLI arguments and optionally selects
+// NVIDIA NVENC hardware encoders (h264_nvenc / hevc_nvenc with -preset p4).
+func BuildTranscodeArgsWithOptions(inputPath, outMP4 string, spec biz.ProfileSpec, watermarkSeed string, useNVENC bool) []string {
 	vcodec := "libx264"
 	if spec.Codec == commonv1.VideoCodec_VIDEO_CODEC_H265 {
 		vcodec = "libx265"
+	}
+	if useNVENC {
+		if spec.Codec == commonv1.VideoCodec_VIDEO_CODEC_H265 {
+			vcodec = "hevc_nvenc"
+		} else {
+			vcodec = "h264_nvenc"
+		}
 	}
 	vf := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
 		spec.Width, spec.Height, spec.Width, spec.Height)
@@ -93,10 +108,15 @@ func BuildTranscodeArgs(inputPath, outMP4 string, spec biz.ProfileSpec, watermar
 		"-y", "-i", inputPath,
 		"-vf", vf,
 		"-c:v", vcodec,
+	}
+	if useNVENC {
+		args = append(args, "-preset", "p4")
+	}
+	args = append(args,
 		"-b:v", fmt.Sprintf("%dk", spec.BitrateKbps),
 		"-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
 		"-c:a", "aac", "-b:a", "128k",
-	}
+	)
 	if watermarkTag != "" {
 		args = append(args, "-metadata", "comment=wm:"+watermarkTag)
 	}
@@ -104,11 +124,28 @@ func BuildTranscodeArgs(inputPath, outMP4 string, spec biz.ProfileSpec, watermar
 	return args
 }
 
+func (r *ExecMediaRunner) execCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if r.runCommand != nil {
+		return r.runCommand(ctx, name, args...)
+	}
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
 func (r *ExecMediaRunner) TranscodeProfile(ctx context.Context, inputPath, outMP4 string, spec biz.ProfileSpec, watermarkSeed string) error {
-	args := BuildTranscodeArgs(inputPath, outMP4, spec, watermarkSeed)
-	cmd := exec.CommandContext(ctx, r.FFmpegBin, args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	args := BuildTranscodeArgsWithOptions(inputPath, outMP4, spec, watermarkSeed, spec.UseNVENC)
+	out, err := r.execCommand(ctx, r.FFmpegBin, args...)
+	if err == nil {
+		return nil
+	}
+	if !spec.UseNVENC {
 		return fmt.Errorf("ffmpeg transcode %s failed: %w: %s", spec.Quality, err, string(out))
+	}
+	// No GPU or NVENC session unavailable: gracefully fall back to software encoding.
+	fallbackArgs := BuildTranscodeArgsWithOptions(inputPath, outMP4, spec, watermarkSeed, false)
+	fallbackOut, fallbackErr := r.execCommand(ctx, r.FFmpegBin, fallbackArgs...)
+	if fallbackErr != nil {
+		return fmt.Errorf("ffmpeg transcode %s failed with NVENC (%v) and software fallback: %w: %s",
+			spec.Quality, err, fallbackErr, string(fallbackOut))
 	}
 	return nil
 }

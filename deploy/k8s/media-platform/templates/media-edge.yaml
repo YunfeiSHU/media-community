@@ -1,0 +1,379 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: srs-origin
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: srs-origin
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: media-edge
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: srs-origin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: srs-origin
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: media-edge
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9972"
+        prometheus.io/path: /metrics
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        media.example.com/node-pool: media-high-network
+        media.example.com/network-profile: high-throughput
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - media-high-network
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+                      - zone-a
+                      - zone-b
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: srs-origin
+              topologyKey: kubernetes.io/hostname
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: srs-origin
+                topologyKey: topology.kubernetes.io/zone
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: srs-origin
+      tolerations:
+        - key: media.example.com/high-network
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: srs-origin
+          image: "{{ .Values.global.imageRegistry }}/srs-origin:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: rtmp
+              containerPort: 1935
+              hostPort: 1935
+              protocol: TCP
+            - name: srt
+              containerPort: 10080
+              hostPort: 10080
+              protocol: UDP
+            - name: http-api
+              containerPort: 1985
+              hostPort: 1985
+              protocol: TCP
+            - name: metrics
+              containerPort: 9972
+              hostPort: 9972
+              protocol: TCP
+          env:
+            - name: SRS_HOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: srs-hook-secret
+            - name: SRS_HOOK_URL
+              value: http://live-ctrl.media-platform.svc.cluster.local:8090
+            - name: SRS_ROOT
+              value: /usr/local/srs/conf
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "8"
+              memory: 8Gi
+          readinessProbe:
+            httpGet:
+              path: /api/v1/versions
+              port: http-api
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rtmp
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_BIND_SERVICE
+          volumeMounts:
+            - name: srs-data
+              mountPath: /usr/local/srs/objs
+      volumes:
+        - name: srs-data
+          emptyDir:
+            sizeLimit: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: srs-origin
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: srs-origin
+    app.kubernetes.io/part-of: media-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: srs-origin
+  ports:
+    - name: rtmp
+      port: 1935
+      targetPort: 1935
+      protocol: TCP
+    - name: srt
+      port: 10080
+      targetPort: 10080
+      protocol: UDP
+    - name: http-api
+      port: 1985
+      targetPort: 1985
+      protocol: TCP
+    - name: metrics
+      port: 9972
+      targetPort: 9972
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: livekit-sfu
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: livekit-sfu
+    app.kubernetes.io/part-of: media-platform
+    app.kubernetes.io/component: media-edge
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: livekit-sfu
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: livekit-sfu
+        app.kubernetes.io/part-of: media-platform
+        app.kubernetes.io/component: media-edge
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "6789"
+        prometheus.io/path: /metrics
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        media.example.com/node-pool: media-high-network
+        media.example.com/network-profile: high-throughput
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: media.example.com/node-pool
+                    operator: In
+                    values:
+                      - media-high-network
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+                      - zone-a
+                      - zone-b
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: livekit-sfu
+              topologyKey: kubernetes.io/hostname
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: livekit-sfu
+                topologyKey: topology.kubernetes.io/zone
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: livekit-sfu
+      tolerations:
+        - key: media.example.com/high-network
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: livekit-sfu
+          image: "{{ .Values.global.imageRegistry }}/livekit-sfu:{{ .Values.global.imageTag }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: rtc-tcp
+              containerPort: 7881
+              hostPort: 7881
+              protocol: TCP
+            - name: rtc-udp-start
+              containerPort: 50000
+              hostPort: 50000
+              protocol: UDP
+            - name: metrics
+              containerPort: 6789
+              hostPort: 6789
+              protocol: TCP
+          env:
+            - name: LIVEKIT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: livekit-api-key
+            - name: LIVEKIT_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: livekit-api-secret
+            - name: LIVEKIT_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: redis-state-password
+            - name: LIVEKIT_TURN_TLS_CERTIFICATE
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: ingress-tls-certificate
+            - name: LIVEKIT_WEBHOOK_URL
+              value: http://live-ctrl.media-platform.svc.cluster.local:8090
+            - name: LIVEKIT_UDP_PORT_START
+              value: "50000"
+            - name: LIVEKIT_UDP_PORT_END
+              value: "60000"
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              cpu: "8"
+              memory: 8Gi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rtc-tcp
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - NET_BIND_SERVICE
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: livekit-sfu
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: livekit-sfu
+    app.kubernetes.io/part-of: media-platform
+  annotations:
+    media.example.com/udp-port-range: "50000-60000"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: livekit-sfu
+  ports:
+    - name: rtc-tcp
+      port: 7881
+      targetPort: 7881
+      protocol: TCP
+    - name: rtc-udp
+      port: 50000
+      targetPort: 50000
+      protocol: UDP
+    - name: metrics
+      port: 6789
+      targetPort: 6789
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: media-edge-ingress
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: media-edge
+    app.kubernetes.io/part-of: media-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - srs-origin
+          - livekit-sfu
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 1935
+        - protocol: UDP
+          port: 10080
+        - protocol: TCP
+          port: 7881
+        - protocol: UDP
+          port: 50000
+          endPort: 60000

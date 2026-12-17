@@ -1,0 +1,87 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: media-platform-qoe-alerts
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: media-platform
+    app.kubernetes.io/part-of: media-platform
+    release: prometheus
+spec:
+  groups:
+    - name: media-platform.qoe.slo
+      interval: 30s
+      rules:
+        - alert: CDNStallRateHigh
+          expr: |
+            (
+              sum(rate(qoe_player_stall_seconds_total[3m]))
+              /
+              clamp_min(sum(rate(qoe_player_play_seconds_total[3m])), 1)
+            ) > 0.05
+          for: 3m
+          labels:
+            severity: critical
+            component: gslb-cdn
+            slo: stall-rate
+          annotations:
+            summary: "CDN playback stall rate exceeds 5% over 3 minutes"
+            description: "The 3-minute player stall rate is above 0.05 (5%). Trigger CDN traffic failover and inspect origin shield health."
+        - alert: QoEErrorRateHigh
+          expr: |
+            (
+              sum(rate(qoe_player_errors_total[3m]))
+              /
+              clamp_min(sum(rate(qoe_player_heartbeats_total[3m])), 1)
+            ) > 0.02
+          for: 3m
+          labels:
+            severity: critical
+            component: qoe-ingest
+            slo: error-rate
+          annotations:
+            summary: "QoE playback error rate exceeds 2%"
+            description: "The 3-minute player error rate is above 0.02 (2%). Check manifest availability, DRM license failures, and CDN edge errors."
+        - alert: KratosBBRRejectRateHigh
+          expr: |
+            (
+              sum(rate(kratos_bbr_rejected_total[5m]))
+              /
+              clamp_min(sum(rate(kratos_bbr_requests_total[5m])), 1)
+            ) > 0.01
+          for: 5m
+          labels:
+            severity: warning
+            component: kratos-middleware
+            slo: bbr-rejection
+          annotations:
+            summary: "Kratos BBR adaptive limiter rejection rate exceeds 1%"
+            description: "Overload protection is rejecting more than 1% of requests for 5 minutes. Scale the affected service or inspect downstream latency."
+        - alert: TranscodeGPUQueueBacklogHigh
+          expr: |
+            max(
+              transcode_gpu_queue_backlog
+              or
+              keda_scaler_metrics_value{scaledobject_name="transcode-worker-scaledobject"}
+            ) > 50
+          for: 5m
+          labels:
+            severity: warning
+            component: transcode-worker
+            slo: gpu-queue
+          annotations:
+            summary: "GPU transcode queue backlog exceeds threshold"
+            description: "Temporal/Kafka GPU queue backlog is above 50 pending tasks. Verify KEDA GPU node pool capacity and NVIDIA device plugin health."
+        - alert: LiveKitEgressQueueBacklogHigh
+          expr: |
+            max(
+              keda_scaler_metrics_value{scaledobject_name="livekit-egress-scaledobject"}
+            ) > 20
+          for: 5m
+          labels:
+            severity: warning
+            component: livekit-egress
+            slo: gpu-queue
+          annotations:
+            summary: "LiveKit Egress GPU queue backlog is elevated"
+            description: "More than 20 egress tasks are pending for 5 minutes. Check LiveKit Egress GPU capacity and Kafka consumer health."

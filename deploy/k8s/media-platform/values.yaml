@@ -1,0 +1,101 @@
+global:
+  namespace: media-platform
+  imageRegistry: registry.example.com/media-platform
+  imageTag: "1.0.0"
+  imagePullPolicy: IfNotPresent
+
+nodePools:
+  cpu-general:
+    labelKey: media.example.com/node-pool
+    labelValue: cpu-general
+    purpose: "General-purpose CPU pool for Kratos microservices, APISIX, Centrifugo, Temporal and Nacos"
+    autoscaling: true
+  media-high-network:
+    labelKey: media.example.com/node-pool
+    labelValue: media-high-network
+    purpose: "Dual-AZ 10GbE high-PPS node pool for SRS Origin and LiveKit SFU"
+    availabilityZones:
+      - zone-a
+      - zone-b
+    taintKey: media.example.com/high-network
+    taintEffect: NoSchedule
+    exposedPorts:
+      - "1935/tcp"
+      - "10080/udp"
+      - "7881/tcp"
+      - "50000-60000/udp"
+  gpu-nvenc:
+    labelKey: media.example.com/node-pool
+    labelValue: gpu-nvenc
+    purpose: "NVIDIA L4/T4 elastic GPU node pool with NVIDIA device plugin and KEDA"
+    gpuModels:
+      - nvidia-l4
+      - nvidia-t4
+    gpuResourceName: nvidia.com/gpu
+    gpuLimit: 1
+    taintKey: nvidia.com/gpu
+    taintEffect: NoSchedule
+
+gracefulShutdown:
+  bizServicesSeconds: 30
+  mediaEdgeSeconds: 60
+  transcodeWorkerSeconds: 300
+  livekitEgressSeconds: 300
+
+secrets:
+  appSecretName: media-platform-secrets
+  referenceMode: secretKeyRef
+  keys:
+    jwtSigningKey: jwt-signing-key
+    databasePassword: db-password
+    redisStatePassword: redis-state-password
+    redisCachePassword: redis-cache-password
+    ossAccessKeyId: oss-access-key-id
+    ossSecretAccessKey: oss-secret-access-key
+    cdnProviderOneSignKey: cdn-provider-1-sign-key
+    cdnProviderTwoSignKey: cdn-provider-2-sign-key
+    srsHookSecret: srs-hook-secret
+    livekitApiKey: livekit-api-key
+    livekitApiSecret: livekit-api-secret
+    centrifugoGrpcApiKey: centrifugo-grpc-api-key
+    drmKmsApiKey: drm-kms-api-key
+    drmFairplayCertificate: drm-fairplay-certificate
+    moderationApiKey: moderation-api-key
+    kafkaSaslCredential: kafka-sasl-credential
+    ingressTlsCertificate: ingress-tls-certificate
+
+bizServices:
+  - bff-web
+  - media-vod
+  - live-ctrl
+  - gslb-cdn
+  - drm-license
+  - interact
+  - qoe-ingest
+
+keda:
+  transcodeWorker:
+    minReplicas: 1
+    maxReplicas: 20
+    pollingInterval: 15
+    cooldownPeriod: 300
+    temporal:
+      endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
+      namespace: vod-pipeline
+      taskQueue: transcode-gpu
+      targetBacklog: "20"
+    kafka:
+      bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
+      topic: vod.transcode.tasks
+      consumerGroup: transcode-worker-gpu
+      lagThreshold: "50"
+  livekitEgress:
+    minReplicas: 1
+    maxReplicas: 10
+    pollingInterval: 15
+    cooldownPeriod: 300
+    kafka:
+      bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
+      topic: livekit.egress.tasks
+      consumerGroup: livekit-egress
+      lagThreshold: "20"

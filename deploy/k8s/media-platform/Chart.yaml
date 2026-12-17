@@ -1,0 +1,16 @@
+apiVersion: v2
+name: media-platform
+description: Production Kubernetes orchestration for the media-platform microservices, media edge, GPU workers, and KEDA autoscaling
+type: application
+version: 4.2.0
+appVersion: "1.0.0"
+keywords:
+  - media
+  - transcode
+  - gpu
+  - livekit
+  - srs
+home: https://example.com/media-platform
+maintainers:
+  - name: media-platform-infra
+    email: infra@example.com

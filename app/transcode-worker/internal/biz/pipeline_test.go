@@ -169,6 +169,58 @@ func TestBuildArgs_CBCSAndHEVC(t *testing.T) {
 	}
 }
 
+type nvencRecordingRunner struct {
+	stubRunner
+	flags []bool
+}
+
+func (r *nvencRecordingRunner) TranscodeProfile(_ context.Context, _, _ string, spec biz.ProfileSpec, _ string) error {
+	r.flags = append(r.flags, spec.UseNVENC)
+	return nil
+}
+
+func TestPipelineUsecase_PropagatesUseNVENC(t *testing.T) {
+	h264 := []biz.ProfileSpec{{
+		Quality: "360p", Width: 640, Height: 360, BitrateKbps: 800,
+		Codec: commonv1.VideoCodec_VIDEO_CODEC_H264,
+	}}
+
+	t.Run("task level option enables NVENC for all profiles", func(t *testing.T) {
+		runner := &nvencRecordingRunner{}
+		uc := biz.NewPipelineUsecase(runner, &data.MemoryResultReporter{})
+		if err := uc.Process(context.Background(), biz.TranscodeTask{
+			VideoID:   "vid-nvenc-task",
+			InputPath: "in.mp4",
+			OutputDir: t.TempDir(),
+			UseNVENC:  true,
+		}, h264); err != nil {
+			t.Fatalf("Process failed: %v", err)
+		}
+		if len(runner.flags) != 1 || !runner.flags[0] {
+			t.Fatalf("expected task UseNVENC to propagate, got %v", runner.flags)
+		}
+	})
+
+	t.Run("profile level option is preserved", func(t *testing.T) {
+		runner := &nvencRecordingRunner{}
+		uc := biz.NewPipelineUsecase(runner, &data.MemoryResultReporter{})
+		specs := []biz.ProfileSpec{{
+			Quality: "360p", Width: 640, Height: 360, BitrateKbps: 800,
+			Codec: commonv1.VideoCodec_VIDEO_CODEC_H264, UseNVENC: true,
+		}}
+		if err := uc.Process(context.Background(), biz.TranscodeTask{
+			VideoID:   "vid-nvenc-profile",
+			InputPath: "in.mp4",
+			OutputDir: t.TempDir(),
+		}, specs); err != nil {
+			t.Fatalf("Process failed: %v", err)
+		}
+		if len(runner.flags) != 1 || !runner.flags[0] {
+			t.Fatalf("expected profile UseNVENC to be preserved, got %v", runner.flags)
+		}
+	})
+}
+
 func TestPipelineUsecase_DRMKeyProviderResolution(t *testing.T) {
 	const (
 		keyIDHex      = "00112233445566778899aabbccddeeff"
