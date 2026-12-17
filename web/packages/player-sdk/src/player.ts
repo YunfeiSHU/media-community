@@ -321,6 +321,30 @@ export class UnifiedMediaPlayer {
     }
   }
 
+  /**
+   * Stop playback and release the active kernel adapter while retaining the
+   * current `StreamSource` so the player can be restored later with `load()`
+   * and `play()`. Used when temporarily switching to an RTC session.
+   */
+  unload(): void {
+    this.assertNotDestroyed('unload');
+    if (!this.currentSourceValue) {
+      return;
+    }
+    this.operationToken += 1;
+    this.teardownAdapter();
+    this.ui?.setRouteLoading(false);
+    this.ui?.setQualityLoading(false);
+    if (
+      this.stateValue !== 'paused' &&
+      this.stateValue !== 'idle' &&
+      this.stateValue !== 'error' &&
+      canTransition(this.stateValue, 'paused')
+    ) {
+      this.transitionTo('paused');
+    }
+  }
+
   async switchQuality(quality: string | StreamQuality): Promise<void> {
     this.assertNotDestroyed('switchQuality');
     const source = this.currentSourceValue;

@@ -6,7 +6,7 @@
   "description": "Web packages for the media platform, including the unified player SDK.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-isolation=none packages/player-sdk/test/player-sdk.test.ts"
+    "test": "node --test --test-isolation=none \"packages/*/test/*.test.ts\""
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
