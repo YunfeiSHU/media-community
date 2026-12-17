@@ -95,8 +95,34 @@ services:
     volumes:
       - ch_data:/var/lib/clickhouse
 
+  # 方案 B：独立容器化 transcode-worker（内置 Linux FFmpeg + 独立 /scratch 临时盘，不借用 srs 容器）
+  # 启用方式：docker compose --profile worker up -d --build transcode-worker
+  transcode-worker:
+    profiles: ["worker"]
+    build:
+      context: ..
+      dockerfile: app/transcode-worker/Dockerfile
+    environment:
+      VOD_FFMPEG_MODE: host
+      VOD_FFMPEG_BIN: ffmpeg
+      VOD_WORK_DIR: /scratch
+      VOD_SCRATCH_TTL: 2h
+      VOD_FFMPEG_PRESET: superfast
+      TEMPORAL_ADDR: host.docker.internal:7233
+      VOD_GRPC_ADDR: host.docker.internal:19001
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    volumes:
+      - worker_scratch:/scratch
+    depends_on:
+      - minio
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 volumes:
   pg_data:
   minio_data:
   srs_dvr:
   ch_data:
+  worker_scratch:

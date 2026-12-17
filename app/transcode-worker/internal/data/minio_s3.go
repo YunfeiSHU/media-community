@@ -28,6 +28,8 @@ type VODPipelineConfig struct {
 	Region          string
 	RawBucket       string
 	VodBucket       string
+	WorkDir         string
+	ScratchTTL      time.Duration
 	DockerContainer string
 	FFmpegBin       string
 	FFmpegPreset    string
@@ -36,36 +38,48 @@ type VODPipelineConfig struct {
 }
 
 // LoadVODPipelineConfigFromEnv reads the real pipeline configuration with
-// local-development defaults. Set VOD_FFMPEG_MODE=host (or an empty
-// VOD_FFMPEG_DOCKER_CONTAINER) to invoke the host ffmpeg binary instead of
-// docker exec.
+// local-development defaults. It prefers native local ffmpeg execution (Option A
+// on host or Option B inside transcode-worker's own container) whenever ffmpeg
+// is available on PATH or VOD_FFMPEG_MODE=host|local is set, avoiding docker cp
+// pollution of the SRS container. Set VOD_FFMPEG_MODE=docker only as fallback.
 func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 	endpoint := strings.TrimRight(envOrDefault("MINIO_ENDPOINT", "http://127.0.0.1:9000"), "/")
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("VOD_FFMPEG_MODE")))
+	ffmpegBin := strings.TrimSpace(os.Getenv("VOD_FFMPEG_BIN"))
 
-	useDocker := true
 	container := "local-infra-srs-1"
+	forceNoDocker := false
 	if raw, ok := os.LookupEnv("VOD_FFMPEG_DOCKER_CONTAINER"); ok {
 		trimmed := strings.TrimSpace(raw)
 		switch strings.ToLower(trimmed) {
 		case "", "host", "local", "none":
-			useDocker = false
+			forceNoDocker = true
 		default:
 			container = trimmed
 		}
 	}
-	if mode == "host" || mode == "local" {
+
+	var useDocker bool
+	switch {
+	case forceNoDocker || mode == "host" || mode == "local":
 		useDocker = false
-	} else if mode == "docker" {
-		useDocker = true
-	}
-	if useDocker {
-		if _, err := exec.LookPath("docker"); err != nil {
+	case mode == "docker":
+		_, err := exec.LookPath("docker")
+		useDocker = err == nil
+	default:
+		// Auto-select host/container-local ffmpeg when installed; only fall back
+		// to docker exec when local ffmpeg is unavailable and docker exists.
+		localProbe := ffmpegBin
+		if localProbe == "" || localProbe == "/usr/local/srs/objs/ffmpeg/bin/ffmpeg" {
+			localProbe = "ffmpeg"
+		}
+		if _, err := exec.LookPath(localProbe); err == nil {
 			useDocker = false
+		} else if _, dockerErr := exec.LookPath("docker"); dockerErr == nil {
+			useDocker = true
 		}
 	}
 
-	ffmpegBin := strings.TrimSpace(os.Getenv("VOD_FFMPEG_BIN"))
 	if ffmpegBin == "" {
 		if useDocker {
 			ffmpegBin = "/usr/local/srs/objs/ffmpeg/bin/ffmpeg"
@@ -77,6 +91,13 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		ffmpegBin = "ffmpeg"
 	}
 
+	scratchTTL := 2 * time.Hour
+	if rawTTL := strings.TrimSpace(os.Getenv("VOD_SCRATCH_TTL")); rawTTL != "" {
+		if parsed, err := time.ParseDuration(rawTTL); err == nil && parsed > 0 {
+			scratchTTL = parsed
+		}
+	}
+
 	return VODPipelineConfig{
 		Endpoint:        endpoint,
 		AccessKey:       envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
@@ -84,6 +105,8 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		Region:          envOrDefault("MINIO_REGION", "us-east-1"),
 		RawBucket:       envOrDefault("MINIO_RAW_BUCKET", "raw-upload"),
 		VodBucket:       envOrDefault("MINIO_VOD_BUCKET", "vod-media"),
+		WorkDir:         strings.TrimSpace(os.Getenv("VOD_WORK_DIR")),
+		ScratchTTL:      scratchTTL,
 		DockerContainer: container,
 		FFmpegBin:       ffmpegBin,
 		FFmpegPreset:    envOrDefault("VOD_FFMPEG_PRESET", "superfast"),

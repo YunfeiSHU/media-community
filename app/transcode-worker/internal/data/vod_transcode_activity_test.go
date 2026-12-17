@@ -633,3 +633,75 @@ func TestVodTranscodeActivity_ReportSuccessLegacySingleProfileFallback(t *testin
 		t.Fatalf("unexpected fallback profile: %+v", got)
 	}
 }
+
+func TestLoadVODPipelineConfigFromEnv_OptionAB(t *testing.T) {
+	t.Setenv("VOD_FFMPEG_MODE", "")
+	t.Setenv("VOD_FFMPEG_DOCKER_CONTAINER", "")
+	t.Setenv("VOD_WORK_DIR", "/scratch")
+	t.Setenv("VOD_SCRATCH_TTL", "90m")
+
+	cfg := LoadVODPipelineConfigFromEnv()
+	if cfg.WorkDir != "/scratch" {
+		t.Fatalf("WorkDir = %q, want /scratch", cfg.WorkDir)
+	}
+	if cfg.ScratchTTL != 90*time.Minute {
+		t.Fatalf("ScratchTTL = %v, want 90m", cfg.ScratchTTL)
+	}
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		if cfg.UseDocker {
+			t.Fatalf("expected UseDocker=false when local ffmpeg is on PATH (Option A/B)")
+		}
+		if cfg.FFmpegBin != "ffmpeg" {
+			t.Fatalf("FFmpegBin = %q, want ffmpeg", cfg.FFmpegBin)
+		}
+	}
+
+	t.Setenv("VOD_FFMPEG_MODE", "docker")
+	t.Setenv("VOD_FFMPEG_DOCKER_CONTAINER", "local-infra-srs-1")
+	t.Setenv("VOD_FFMPEG_BIN", "")
+	dockerCfg := LoadVODPipelineConfigFromEnv()
+	if _, err := exec.LookPath("docker"); err == nil && !dockerCfg.UseDocker {
+		t.Fatalf("expected explicit VOD_FFMPEG_MODE=docker to enable UseDocker fallback")
+	}
+
+	t.Setenv("VOD_FFMPEG_MODE", "host")
+	hostCfg := LoadVODPipelineConfigFromEnv()
+	if hostCfg.UseDocker {
+		t.Fatalf("expected VOD_FFMPEG_MODE=host to disable UseDocker")
+	}
+}
+
+func TestReapStaleScratchDirs(t *testing.T) {
+	root := t.TempDir()
+	staleDir := filepath.Join(root, "vod-worker-vid_old-123")
+	freshDir := filepath.Join(root, "vod-worker-vid_new-456")
+	otherDir := filepath.Join(root, "unrelated-dir")
+	for _, dir := range []string{staleDir, freshDir, otherDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	now := time.Now()
+	staleTime := now.Add(-3 * time.Hour)
+	if err := os.Chtimes(staleDir, staleTime, staleTime); err != nil {
+		t.Fatalf("chtimes staleDir: %v", err)
+	}
+
+	reclaimed, err := ReapStaleScratchDirs(root, 2*time.Hour, now)
+	if err != nil {
+		t.Fatalf("ReapStaleScratchDirs failed: %v", err)
+	}
+	if reclaimed != 1 {
+		t.Fatalf("reclaimed = %d, want 1", reclaimed)
+	}
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("staleDir should have been removed, stat err = %v", err)
+	}
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatalf("freshDir should remain, stat err = %v", err)
+	}
+	if _, err := os.Stat(otherDir); err != nil {
+		t.Fatalf("otherDir should remain, stat err = %v", err)
+	}
+}

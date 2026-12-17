@@ -76,7 +76,13 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	if a.s3 == nil {
 		a.s3 = NewS3MinioClient(cfg)
 	}
-	workDir, err := os.MkdirTemp("", "vod-worker-"+sanitizeID(input.VideoID)+"-")
+	baseWorkDir := strings.TrimSpace(cfg.WorkDir)
+	if baseWorkDir != "" {
+		if err := os.MkdirAll(baseWorkDir, 0o755); err != nil {
+			return nil, fmt.Errorf("vod transcode: create scratch root %s: %w", baseWorkDir, err)
+		}
+	}
+	workDir, err := os.MkdirTemp(baseWorkDir, "vod-worker-"+sanitizeID(input.VideoID)+"-")
 	if err != nil {
 		return nil, fmt.Errorf("vod transcode: create workdir: %w", err)
 	}
@@ -104,6 +110,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		if err := prepareDockerWorkdir(ctx, cfg.DockerContainer, workDir, containerDir, inputHost, "input"+ext); err != nil {
 			return nil, fmt.Errorf("vod transcode: prepare docker workdir: %w", err)
 		}
+		defer cleanupDockerWorkdir(cfg.DockerContainer, containerDir)
 		ffmpegInput = path.Join(containerDir, "input"+ext)
 		ffmpegOut = func(name string) string { return path.Join(containerDir, name) }
 		outHostDir = filepath.Join(workDir, "out")
@@ -764,6 +771,54 @@ func prepareDockerWorkdir(ctx context.Context, container, hostWorkDir, container
 	return nil
 }
 
+func cleanupDockerWorkdir(container, containerDir string) {
+	if strings.TrimSpace(container) == "" || strings.TrimSpace(containerDir) == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(cleanupCtx, "docker", "exec", container, "rm", "-rf", containerDir).Run()
+}
+
+// ReapStaleScratchDirs removes orphaned vod-worker-* scratch directories older
+// than maxAge left behind by prior crashes, SIGKILL, or OOM events.
+func ReapStaleScratchDirs(workDir string, maxAge time.Duration, now time.Time) (int, error) {
+	root := strings.TrimSpace(workDir)
+	if root == "" {
+		root = os.TempDir()
+	}
+	if maxAge <= 0 {
+		maxAge = 2 * time.Hour
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("vod scratch reaper: read %s: %w", root, err)
+	}
+	reclaimed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "vod-worker-") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) < maxAge {
+			continue
+		}
+		if rmErr := os.RemoveAll(filepath.Join(root, entry.Name())); rmErr == nil {
+			reclaimed++
+		}
+	}
+	return reclaimed, nil
+}
+
 func copyDockerOutput(ctx context.Context, container, containerDir, outHostDir string) error {
 	if err := os.RemoveAll(outHostDir); err != nil {
 		return err
@@ -771,6 +826,9 @@ func copyDockerOutput(ctx context.Context, container, containerDir, outHostDir s
 	if err := os.MkdirAll(outHostDir, 0o755); err != nil {
 		return err
 	}
+	// Remove raw input file inside the container before copying outputs back so
+	// docker cp does not duplicate the multi-GB source into host temp storage.
+	_, _ = exec.CommandContext(ctx, "docker", "exec", container, "sh", "-c", "rm -f "+path.Join(containerDir, "input*")).CombinedOutput()
 	if out, err := exec.CommandContext(ctx, "docker", "cp", container+":"+containerDir+"/.", outHostDir).CombinedOutput(); err != nil {
 		// Older docker versions may not accept the trailing /. syntax; copy the
 		// directory itself and flatten one nesting level when needed.
@@ -782,9 +840,7 @@ func copyDockerOutput(ctx context.Context, container, containerDir, outHostDir s
 		}
 		flattenSingleNestedDir(outHostDir)
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = exec.CommandContext(cleanupCtx, "docker", "exec", container, "rm", "-rf", containerDir).Run()
+	cleanupDockerWorkdir(container, containerDir)
 	return nil
 }
 
