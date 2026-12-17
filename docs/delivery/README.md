@@ -22,8 +22,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **REQ-1.1** | Kratos Monorepo 骨架、Buf 契约与 CI 校验 | ✅ 已验收 | [REQ-1.1](phase-1/REQ-1.1-monorepo-ci.md) | `go.mod`、`buf.yaml`、`api/`、`pkg/`、`Makefile`、CI | `feat(req-1.1)` |
 | **REQ-1.2** | PostgreSQL 核心 Schema 与版本化迁移 + sqlc | ✅ 已验收 | [REQ-1.2](phase-1/REQ-1.2-postgres-schema.md) | `migrations/`、`sqlc.yaml`、`pkg/db/` | `feat(req-1.2)` |
-| **REQ-1.3** | 点播核心闭环（`media-vod` + `transcode-worker`） | ⏳ 进行中 | [REQ-1.3](phase-1/REQ-1.3-vod-pipeline.md) | `app/media-vod`、`app/transcode-worker` | - |
-| **REQ-1.4** | 常规直播与聚合层（`live-ctrl` + `bff-web`） | ⏳ 待开始 | [REQ-1.4](phase-1/REQ-1.4-live-bff.md) | `app/live-ctrl`、`app/bff-web` | - |
+| **REQ-1.3** | 点播核心闭环（`media-vod` + `transcode-worker`） | ✅ 已验收 | [REQ-1.3](phase-1/REQ-1.3-vod-pipeline.md) | `app/media-vod`、`app/transcode-worker` | `feat(req-1.3)` |
+| **REQ-1.4** | 常规直播与聚合层（`live-ctrl` + `bff-web`） | ⏳ 进行中 | [REQ-1.4](phase-1/REQ-1.4-live-bff.md) | `app/live-ctrl`、`app/bff-web` | - |
 | **REQ-1.5** | Web 统一播放器 SDK（Shaka / mpegts.js / hls.js） | ⏳ 待开始 | [REQ-1.5](phase-1/REQ-1.5-web-player-sdk.md) | `web/packages/player-sdk` | - |
 
 ### 阶段 2：超低延迟连麦 + 高并发弹幕与礼物系统
