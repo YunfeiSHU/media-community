@@ -1,0 +1,274 @@
+package data
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/media-project/media-project/app/interact/internal/biz"
+	"github.com/media-project/media-project/pkg/media/centrifugo"
+)
+
+// DeductGiftLuaScript is the canonical Redis Lua contract for atomic gift
+// wallet deduction and idempotency deduplication (REQ-2.3 section 2.2).
+//
+// KEYS[1] = wallet:<uid>
+// KEYS[2] = gift_idem:<idempotency_key>
+// ARGV[1] = total_cents
+// ARGV[2] = ledger_id
+// ARGV[3] = ttl_sec
+//
+// Returns:
+//
+//	{0, balance, existing_ledger_id} when the idempotency key already exists
+//	{-1, balance, ""}                when balance < total_cents
+//	{1, new_balance, ledger_id}      after DECRBY + SETEX succeed
+const DeductGiftLuaScript = `
+local wallet_key = KEYS[1]
+local idem_key = KEYS[2]
+local total_cents = tonumber(ARGV[1])
+local ledger_id = ARGV[2]
+local ttl_sec = tonumber(ARGV[3])
+
+if redis.call('EXISTS', idem_key) == 1 then
+  local existing_ledger_id = redis.call('GET', idem_key)
+  local balance = tonumber(redis.call('GET', wallet_key) or '0')
+  return {0, balance, existing_ledger_id}
+end
+
+local balance = tonumber(redis.call('GET', wallet_key) or '0')
+if balance < total_cents then
+  return {-1, balance, ''}
+end
+
+local new_balance = redis.call('DECRBY', wallet_key, total_cents)
+redis.call('SETEX', idem_key, ttl_sec, ledger_id)
+return {1, new_balance, ledger_id}
+`
+
+const (
+	// WalletKeyPrefix is the Redis key prefix for a user's wallet balance.
+	WalletKeyPrefix = "wallet:"
+	// GiftIdemKeyPrefix is the Redis key prefix for gift idempotency records.
+	GiftIdemKeyPrefix = "gift_idem:"
+	// GiftLedgerTopic is the Kafka topic for async billing ledger persistence.
+	GiftLedgerTopic = "interact.gift.ledger"
+	// DefaultIdempotencyTTL is the default idempotency record lifetime.
+	DefaultIdempotencyTTL = 24 * time.Hour
+)
+
+type idemRecord struct {
+	ledgerID  string
+	expiresAt time.Time
+}
+
+// MemoryWalletEngine is a concurrency-safe in-memory WalletEngine that enforces
+// exactly the same atomic deduction + idempotency semantics as
+// DeductGiftLuaScript for local development and race tests.
+type MemoryWalletEngine struct {
+	// IdempotencyTTL controls how long a deduplication record remains valid.
+	// Non-positive values fall back to DefaultIdempotencyTTL.
+	IdempotencyTTL time.Duration
+
+	mu       sync.Mutex
+	balances map[string]int64
+	idem     map[string]idemRecord
+	nowFn    func() time.Time
+}
+
+var _ biz.WalletEngine = (*MemoryWalletEngine)(nil)
+
+// NewMemoryWalletEngine constructs a MemoryWalletEngine with empty balances.
+func NewMemoryWalletEngine() *MemoryWalletEngine {
+	return &MemoryWalletEngine{
+		IdempotencyTTL: DefaultIdempotencyTTL,
+		balances:       make(map[string]int64),
+		idem:           make(map[string]idemRecord),
+		nowFn:          time.Now,
+	}
+}
+
+// NewMemoryWalletEngineWithBalances constructs a MemoryWalletEngine seeded with
+// initial balances in cents.
+func NewMemoryWalletEngineWithBalances(initialBalances map[string]int64) *MemoryWalletEngine {
+	e := NewMemoryWalletEngine()
+	for uid, cents := range initialBalances {
+		e.balances[uid] = cents
+	}
+	return e
+}
+
+// SetBalance sets a user's wallet balance in cents.
+func (e *MemoryWalletEngine) SetBalance(uid string, cents int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.balances == nil {
+		e.balances = make(map[string]int64)
+	}
+	e.balances[uid] = cents
+}
+
+// Balance returns a user's current wallet balance in cents.
+func (e *MemoryWalletEngine) Balance(uid string) int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.balances[uid]
+}
+
+// DeductGift atomically checks idempotency, verifies sufficient balance, then
+// deducts totalCents and records the idempotency key with ledgerID.
+func (e *MemoryWalletEngine) DeductGift(ctx context.Context, senderUID, idempotencyKey string, totalCents int64, ledgerID string) (biz.DeductResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return biz.DeductResult{}, err
+		}
+	}
+	if senderUID == "" || idempotencyKey == "" || ledgerID == "" {
+		return biz.DeductResult{}, fmt.Errorf("interact: sender uid, idempotency key and ledger id are required")
+	}
+	if totalCents <= 0 {
+		return biz.DeductResult{}, fmt.Errorf("interact: total cents must be positive")
+	}
+
+	nowFn := e.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.balances == nil {
+		e.balances = make(map[string]int64)
+	}
+	if e.idem == nil {
+		e.idem = make(map[string]idemRecord)
+	}
+
+	if record, ok := e.idem[idempotencyKey]; ok {
+		if record.expiresAt.IsZero() || now.Before(record.expiresAt) {
+			return biz.DeductResult{
+				Status:       biz.DeductStatusDuplicate,
+				BalanceCents: e.balances[senderUID],
+				LedgerID:     record.ledgerID,
+			}, nil
+		}
+		delete(e.idem, idempotencyKey)
+	}
+
+	balance := e.balances[senderUID]
+	if balance < totalCents {
+		return biz.DeductResult{
+			Status:       biz.DeductStatusInsufficient,
+			BalanceCents: balance,
+			LedgerID:     "",
+		}, nil
+	}
+
+	newBalance := balance - totalCents
+	e.balances[senderUID] = newBalance
+	ttl := e.IdempotencyTTL
+	if ttl <= 0 {
+		ttl = DefaultIdempotencyTTL
+	}
+	e.idem[idempotencyKey] = idemRecord{
+		ledgerID:  ledgerID,
+		expiresAt: now.Add(ttl),
+	}
+	return biz.DeductResult{
+		Status:       biz.DeductStatusSuccess,
+		BalanceCents: newBalance,
+		LedgerID:     ledgerID,
+	}, nil
+}
+
+// MemoryKafkaProducer is an in-memory KafkaProducer that records emitted gift
+// ledger events for tests. Production implementations should publish to
+// GiftLedgerTopic with idempotent producer settings and acks=all.
+type MemoryKafkaProducer struct {
+	mu     sync.RWMutex
+	events []biz.GiftLedgerEvent
+}
+
+var _ biz.KafkaProducer = (*MemoryKafkaProducer)(nil)
+
+// NewMemoryKafkaProducer constructs an empty MemoryKafkaProducer.
+func NewMemoryKafkaProducer() *MemoryKafkaProducer {
+	return &MemoryKafkaProducer{}
+}
+
+// ProduceGiftLedger records a gift ledger event.
+func (p *MemoryKafkaProducer) ProduceGiftLedger(ctx context.Context, event biz.GiftLedgerEvent) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	p.mu.Lock()
+	p.events = append(p.events, event)
+	p.mu.Unlock()
+	return nil
+}
+
+// Events returns a snapshot of recorded ledger events in produce order.
+func (p *MemoryKafkaProducer) Events() []biz.GiftLedgerEvent {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return append([]biz.GiftLedgerEvent(nil), p.events...)
+}
+
+// Count returns the number of recorded ledger events.
+func (p *MemoryKafkaProducer) Count() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.events)
+}
+
+// NewInteractConfig loads interact runtime configuration from environment
+// variables with local-development defaults. Secrets are never logged.
+func NewInteractConfig() biz.InteractConfig {
+	wsURL := os.Getenv("INTERACT_WS_URL")
+	if wsURL == "" {
+		wsURL = os.Getenv("CENTRIFUGO_WS_URL")
+	}
+	if wsURL == "" {
+		wsURL = "ws://localhost:8000/connection/websocket"
+	}
+	secret := os.Getenv("CENTRIFUGO_TOKEN_HMAC_SECRET")
+	if secret == "" {
+		secret = os.Getenv("INTERACT_WS_TOKEN_SECRET")
+	}
+	if secret == "" {
+		// Local development fallback matching local-infra/configs/centrifugo.json.
+		secret = "local_dev_jwt_secret_change_in_prod"
+	}
+	ttl := time.Hour
+	if raw := os.Getenv("INTERACT_WS_TOKEN_TTL"); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			ttl = parsed
+		}
+	}
+	return biz.InteractConfig{
+		WSURL:       wsURL,
+		TokenSecret: secret,
+		TokenTTL:    ttl,
+	}
+}
+
+// NewCentrifugoPublisher builds the internal broadcast publisher. Local/dev and
+// integration tests use the Centrifugo HTTP API; production must point at the
+// Centrifugo gRPC API endpoint (grpc_api_port 10000) configured with
+// grpc_api_key instead, keeping the grpc_api_key in injected secrets only.
+func NewCentrifugoPublisher() *centrifugo.HTTPAPIPublisher {
+	baseURL := os.Getenv("CENTRIFUGO_API_URL")
+	if baseURL == "" {
+		baseURL = "http://localhost:8000"
+	}
+	apiKey := os.Getenv("CENTRIFUGO_API_KEY")
+	if apiKey == "" {
+		apiKey = "local_dev_http_api_key"
+	}
+	return centrifugo.NewHTTPAPIPublisher(baseURL, apiKey)
+}

@@ -32,8 +32,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **REQ-2.1** | `live-ctrl` 集成 LiveKit 连麦管理与 Egress 混流 | ✅ 已验收 | [REQ-2.1](phase-2/REQ-2.1-livekit-egress.md) | `pkg/media/livekit`、`app/live-ctrl` | `feat(req-2.1)` |
 | **REQ-2.2** | Web 端 CDN ↔ LiveKit 连麦平滑切换 | ✅ 已验收 | [REQ-2.2](phase-2/REQ-2.2-web-rtc-switch.md) | `web/packages/player-sdk` | `feat(req-2.2)` |
-| **REQ-2.3** | `interact` 互动服务（礼物 Lua 扣款 + 弹幕聚合 + Centrifugo） | ⏳ 进行中 | [REQ-2.3](phase-2/REQ-2.3-interact-service.md) | `app/interact`、`pkg/media/centrifugo` | - |
-| **REQ-2.4** | Web 前端 Canvas 高性能弹幕引擎与礼物特效队列 | ⏳ 待开始 | [REQ-2.4](phase-2/REQ-2.4-danmaku-gift-ui.md) | `web/packages/danmaku-engine` | - |
+| **REQ-2.3** | `interact` 互动服务（礼物 Lua 扣款 + 弹幕聚合 + Centrifugo） | ✅ 已验收 | [REQ-2.3](phase-2/REQ-2.3-interact-service.md) | `app/interact`、`pkg/media/centrifugo` | `feat(req-2.3)` |
+| **REQ-2.4** | Web 前端 Canvas 高性能弹幕引擎与礼物特效队列 | ⏳ 进行中 | [REQ-2.4](phase-2/REQ-2.4-danmaku-gift-ui.md) | `web/packages/danmaku-engine` | - |
 
 ### 阶段 3：严格版权保护 + 多云 CDN 智能调度 + 审核合规
 
