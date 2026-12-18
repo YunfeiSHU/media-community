@@ -19,6 +19,7 @@ var _ = binding.EncodeURL
 
 const _ = http.SupportPackageIsVersion1
 
+const OperationBffWebServiceAbortVodUpload = "/bff.web.v1.BffWebService/AbortVodUpload"
 const OperationBffWebServiceClearVodWatchHistory = "/bff.web.v1.BffWebService/ClearVodWatchHistory"
 const OperationBffWebServiceCompleteVodUpload = "/bff.web.v1.BffWebService/CompleteVodUpload"
 const OperationBffWebServiceCreateLiveRoom = "/bff.web.v1.BffWebService/CreateLiveRoom"
@@ -27,13 +28,16 @@ const OperationBffWebServiceDeleteVodWatchHistory = "/bff.web.v1.BffWebService/D
 const OperationBffWebServiceEnterLiveRoom = "/bff.web.v1.BffWebService/EnterLiveRoom"
 const OperationBffWebServiceGetVodPlayback = "/bff.web.v1.BffWebService/GetVodPlayback"
 const OperationBffWebServiceJoinLinkMic = "/bff.web.v1.BffWebService/JoinLinkMic"
+const OperationBffWebServiceListVodUploadParts = "/bff.web.v1.BffWebService/ListVodUploadParts"
 const OperationBffWebServiceListVodVideos = "/bff.web.v1.BffWebService/ListVodVideos"
 const OperationBffWebServiceListVodWatchHistory = "/bff.web.v1.BffWebService/ListVodWatchHistory"
 const OperationBffWebServiceRecordVodWatchHistory = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
 const OperationBffWebServiceSendDanmaku = "/bff.web.v1.BffWebService/SendDanmaku"
 const OperationBffWebServiceSendGift = "/bff.web.v1.BffWebService/SendGift"
+const OperationBffWebServiceSignVodUploadParts = "/bff.web.v1.BffWebService/SignVodUploadParts"
 
 type BffWebServiceHTTPServer interface {
+	AbortVodUpload(context.Context, *AbortVodUploadRequest) (*AbortVodUploadResponse, error)
 	ClearVodWatchHistory(context.Context, *ClearVodWatchHistoryRequest) (*ClearVodWatchHistoryResponse, error)
 	CompleteVodUpload(context.Context, *CompleteVodUploadRequest) (*CompleteVodUploadResponse, error)
 	CreateLiveRoom(context.Context, *CreateLiveRoomRequest) (*CreateLiveRoomResponse, error)
@@ -42,17 +46,22 @@ type BffWebServiceHTTPServer interface {
 	EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error)
 	GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
+	ListVodUploadParts(context.Context, *ListVodUploadPartsRequest) (*ListVodUploadPartsResponse, error)
 	ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error)
 	ListVodWatchHistory(context.Context, *ListVodWatchHistoryRequest) (*ListVodWatchHistoryResponse, error)
 	RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error)
 	SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
+	SignVodUploadParts(context.Context, *SignVodUploadPartsRequest) (*SignVodUploadPartsResponse, error)
 }
 
 func RegisterBffWebServiceHTTPServer(s *http.Server, srv BffWebServiceHTTPServer) {
 	r := s.Route("/")
 	r.POST("/api/v1/vod/uploads", _BffWebService_CreateVodUpload0_HTTP_Handler(srv))
 	r.POST("/api/v1/vod/videos/{video_id}/complete", _BffWebService_CompleteVodUpload0_HTTP_Handler(srv))
+	r.POST("/api/v1/vod/uploads/{video_id}/parts/sign", _BffWebService_SignVodUploadParts0_HTTP_Handler(srv))
+	r.GET("/api/v1/vod/uploads/{video_id}/parts", _BffWebService_ListVodUploadParts0_HTTP_Handler(srv))
+	r.POST("/api/v1/vod/uploads/{video_id}/abort", _BffWebService_AbortVodUpload0_HTTP_Handler(srv))
 	r.GET("/api/v1/vod/videos/{video_id}/playback", _BffWebService_GetVodPlayback0_HTTP_Handler(srv))
 	r.GET("/api/v1/vod/videos", _BffWebService_ListVodVideos0_HTTP_Handler(srv))
 	r.PUT("/api/v1/vod/history/{video_id}", _BffWebService_RecordVodWatchHistory0_HTTP_Handler(srv))
@@ -109,6 +118,78 @@ func _BffWebService_CompleteVodUpload0_HTTP_Handler(srv BffWebServiceHTTPServer)
 			return err
 		}
 		reply := out.(*CompleteVodUploadResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_SignVodUploadParts0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in SignVodUploadPartsRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceSignVodUploadParts)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.SignVodUploadParts(ctx, req.(*SignVodUploadPartsRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*SignVodUploadPartsResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_ListVodUploadParts0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in ListVodUploadPartsRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceListVodUploadParts)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.ListVodUploadParts(ctx, req.(*ListVodUploadPartsRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*ListVodUploadPartsResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_AbortVodUpload0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in AbortVodUploadRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceAbortVodUpload)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.AbortVodUpload(ctx, req.(*AbortVodUploadRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*AbortVodUploadResponse)
 		return ctx.Result(200, reply)
 	}
 }
@@ -359,6 +440,7 @@ func _BffWebService_SendGift0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx
 }
 
 type BffWebServiceHTTPClient interface {
+	AbortVodUpload(ctx context.Context, req *AbortVodUploadRequest, opts ...http.CallOption) (rsp *AbortVodUploadResponse, err error)
 	ClearVodWatchHistory(ctx context.Context, req *ClearVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ClearVodWatchHistoryResponse, err error)
 	CompleteVodUpload(ctx context.Context, req *CompleteVodUploadRequest, opts ...http.CallOption) (rsp *CompleteVodUploadResponse, err error)
 	CreateLiveRoom(ctx context.Context, req *CreateLiveRoomRequest, opts ...http.CallOption) (rsp *CreateLiveRoomResponse, err error)
@@ -367,11 +449,13 @@ type BffWebServiceHTTPClient interface {
 	EnterLiveRoom(ctx context.Context, req *EnterLiveRoomRequest, opts ...http.CallOption) (rsp *EnterLiveRoomResponse, err error)
 	GetVodPlayback(ctx context.Context, req *GetVodPlaybackRequest, opts ...http.CallOption) (rsp *GetVodPlaybackResponse, err error)
 	JoinLinkMic(ctx context.Context, req *JoinLinkMicRequest, opts ...http.CallOption) (rsp *JoinLinkMicResponse, err error)
+	ListVodUploadParts(ctx context.Context, req *ListVodUploadPartsRequest, opts ...http.CallOption) (rsp *ListVodUploadPartsResponse, err error)
 	ListVodVideos(ctx context.Context, req *ListVodVideosRequest, opts ...http.CallOption) (rsp *ListVodVideosResponse, err error)
 	ListVodWatchHistory(ctx context.Context, req *ListVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ListVodWatchHistoryResponse, err error)
 	RecordVodWatchHistory(ctx context.Context, req *RecordVodWatchHistoryRequest, opts ...http.CallOption) (rsp *RecordVodWatchHistoryResponse, err error)
 	SendDanmaku(ctx context.Context, req *SendDanmakuRequest, opts ...http.CallOption) (rsp *SendDanmakuResponse, err error)
 	SendGift(ctx context.Context, req *SendGiftRequest, opts ...http.CallOption) (rsp *SendGiftResponse, err error)
+	SignVodUploadParts(ctx context.Context, req *SignVodUploadPartsRequest, opts ...http.CallOption) (rsp *SignVodUploadPartsResponse, err error)
 }
 
 type BffWebServiceHTTPClientImpl struct {
@@ -380,6 +464,19 @@ type BffWebServiceHTTPClientImpl struct {
 
 func NewBffWebServiceHTTPClient(client *http.Client) BffWebServiceHTTPClient {
 	return &BffWebServiceHTTPClientImpl{client}
+}
+
+func (c *BffWebServiceHTTPClientImpl) AbortVodUpload(ctx context.Context, in *AbortVodUploadRequest, opts ...http.CallOption) (*AbortVodUploadResponse, error) {
+	var out AbortVodUploadResponse
+	pattern := "/api/v1/vod/uploads/{video_id}/abort"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceAbortVodUpload))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (c *BffWebServiceHTTPClientImpl) ClearVodWatchHistory(ctx context.Context, in *ClearVodWatchHistoryRequest, opts ...http.CallOption) (*ClearVodWatchHistoryResponse, error) {
@@ -486,6 +583,19 @@ func (c *BffWebServiceHTTPClientImpl) JoinLinkMic(ctx context.Context, in *JoinL
 	return &out, nil
 }
 
+func (c *BffWebServiceHTTPClientImpl) ListVodUploadParts(ctx context.Context, in *ListVodUploadPartsRequest, opts ...http.CallOption) (*ListVodUploadPartsResponse, error) {
+	var out ListVodUploadPartsResponse
+	pattern := "/api/v1/vod/uploads/{video_id}/parts"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationBffWebServiceListVodUploadParts))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *BffWebServiceHTTPClientImpl) ListVodVideos(ctx context.Context, in *ListVodVideosRequest, opts ...http.CallOption) (*ListVodVideosResponse, error) {
 	var out ListVodVideosResponse
 	pattern := "/api/v1/vod/videos"
@@ -543,6 +653,19 @@ func (c *BffWebServiceHTTPClientImpl) SendGift(ctx context.Context, in *SendGift
 	pattern := "/api/v1/interact/rooms/{room_id}/gifts"
 	path := binding.EncodeURL(pattern, in, false)
 	opts = append(opts, http.Operation(OperationBffWebServiceSendGift))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) SignVodUploadParts(ctx context.Context, in *SignVodUploadPartsRequest, opts ...http.CallOption) (*SignVodUploadPartsResponse, error) {
+	var out SignVodUploadPartsResponse
+	pattern := "/api/v1/vod/uploads/{video_id}/parts/sign"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceSignVodUploadParts))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
 	if err != nil {

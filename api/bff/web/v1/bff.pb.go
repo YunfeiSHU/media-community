@@ -112,6 +112,12 @@ type CreateVodUploadResponse struct {
 	TusEndpoint   string                 `protobuf:"bytes,4,opt,name=tus_endpoint,json=tusEndpoint,proto3" json:"tus_endpoint,omitempty"`
 	RawObjectKey  string                 `protobuf:"bytes,5,opt,name=raw_object_key,json=rawObjectKey,proto3" json:"raw_object_key,omitempty"`
 	ExpiresAtUnix int64                  `protobuf:"varint,6,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
+	UploadMode    string                 `protobuf:"bytes,7,opt,name=upload_mode,json=uploadMode,proto3" json:"upload_mode,omitempty"`
+	UploadId      string                 `protobuf:"bytes,8,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	PartSizeBytes int64                  `protobuf:"varint,9,opt,name=part_size_bytes,json=partSizeBytes,proto3" json:"part_size_bytes,omitempty"`
+	TotalParts    int32                  `protobuf:"varint,10,opt,name=total_parts,json=totalParts,proto3" json:"total_parts,omitempty"`
+	Resumed       bool                   `protobuf:"varint,11,opt,name=resumed,proto3" json:"resumed,omitempty"`
+	UploadedParts []*v1.UploadedPart     `protobuf:"bytes,12,rep,name=uploaded_parts,json=uploadedParts,proto3" json:"uploaded_parts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -188,10 +194,54 @@ func (x *CreateVodUploadResponse) GetExpiresAtUnix() int64 {
 	return 0
 }
 
+func (x *CreateVodUploadResponse) GetUploadMode() string {
+	if x != nil {
+		return x.UploadMode
+	}
+	return ""
+}
+
+func (x *CreateVodUploadResponse) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+func (x *CreateVodUploadResponse) GetPartSizeBytes() int64 {
+	if x != nil {
+		return x.PartSizeBytes
+	}
+	return 0
+}
+
+func (x *CreateVodUploadResponse) GetTotalParts() int32 {
+	if x != nil {
+		return x.TotalParts
+	}
+	return 0
+}
+
+func (x *CreateVodUploadResponse) GetResumed() bool {
+	if x != nil {
+		return x.Resumed
+	}
+	return false
+}
+
+func (x *CreateVodUploadResponse) GetUploadedParts() []*v1.UploadedPart {
+	if x != nil {
+		return x.UploadedParts
+	}
+	return nil
+}
+
 type CompleteVodUploadRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
 	RawObjectKey  string                 `protobuf:"bytes,2,opt,name=raw_object_key,json=rawObjectKey,proto3" json:"raw_object_key,omitempty"`
+	UploadId      string                 `protobuf:"bytes,3,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	Parts         []*v1.UploadedPart     `protobuf:"bytes,4,rep,name=parts,proto3" json:"parts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -238,6 +288,20 @@ func (x *CompleteVodUploadRequest) GetRawObjectKey() string {
 		return x.RawObjectKey
 	}
 	return ""
+}
+
+func (x *CompleteVodUploadRequest) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+func (x *CompleteVodUploadRequest) GetParts() []*v1.UploadedPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
 }
 
 type CompleteVodUploadResponse struct {
@@ -292,6 +356,350 @@ func (x *CompleteVodUploadResponse) GetStatus() v1.VideoStatus {
 	return v1.VideoStatus(0)
 }
 
+type SignVodUploadPartsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	UploadId      string                 `protobuf:"bytes,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	PartNumbers   []int32                `protobuf:"varint,3,rep,packed,name=part_numbers,json=partNumbers,proto3" json:"part_numbers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignVodUploadPartsRequest) Reset() {
+	*x = SignVodUploadPartsRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignVodUploadPartsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignVodUploadPartsRequest) ProtoMessage() {}
+
+func (x *SignVodUploadPartsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignVodUploadPartsRequest.ProtoReflect.Descriptor instead.
+func (*SignVodUploadPartsRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SignVodUploadPartsRequest) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *SignVodUploadPartsRequest) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+func (x *SignVodUploadPartsRequest) GetPartNumbers() []int32 {
+	if x != nil {
+		return x.PartNumbers
+	}
+	return nil
+}
+
+type SignVodUploadPartsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	UploadId      string                 `protobuf:"bytes,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	Parts         []*v1.SignedUploadPart `protobuf:"bytes,3,rep,name=parts,proto3" json:"parts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignVodUploadPartsResponse) Reset() {
+	*x = SignVodUploadPartsResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignVodUploadPartsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignVodUploadPartsResponse) ProtoMessage() {}
+
+func (x *SignVodUploadPartsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignVodUploadPartsResponse.ProtoReflect.Descriptor instead.
+func (*SignVodUploadPartsResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *SignVodUploadPartsResponse) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *SignVodUploadPartsResponse) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+func (x *SignVodUploadPartsResponse) GetParts() []*v1.SignedUploadPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+type ListVodUploadPartsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	UploadId      string                 `protobuf:"bytes,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListVodUploadPartsRequest) Reset() {
+	*x = ListVodUploadPartsRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListVodUploadPartsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListVodUploadPartsRequest) ProtoMessage() {}
+
+func (x *ListVodUploadPartsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListVodUploadPartsRequest.ProtoReflect.Descriptor instead.
+func (*ListVodUploadPartsRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ListVodUploadPartsRequest) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *ListVodUploadPartsRequest) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+type ListVodUploadPartsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	UploadId      string                 `protobuf:"bytes,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	PartSizeBytes int64                  `protobuf:"varint,3,opt,name=part_size_bytes,json=partSizeBytes,proto3" json:"part_size_bytes,omitempty"`
+	TotalParts    int32                  `protobuf:"varint,4,opt,name=total_parts,json=totalParts,proto3" json:"total_parts,omitempty"`
+	Parts         []*v1.UploadedPart     `protobuf:"bytes,5,rep,name=parts,proto3" json:"parts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListVodUploadPartsResponse) Reset() {
+	*x = ListVodUploadPartsResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListVodUploadPartsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListVodUploadPartsResponse) ProtoMessage() {}
+
+func (x *ListVodUploadPartsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListVodUploadPartsResponse.ProtoReflect.Descriptor instead.
+func (*ListVodUploadPartsResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ListVodUploadPartsResponse) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *ListVodUploadPartsResponse) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+func (x *ListVodUploadPartsResponse) GetPartSizeBytes() int64 {
+	if x != nil {
+		return x.PartSizeBytes
+	}
+	return 0
+}
+
+func (x *ListVodUploadPartsResponse) GetTotalParts() int32 {
+	if x != nil {
+		return x.TotalParts
+	}
+	return 0
+}
+
+func (x *ListVodUploadPartsResponse) GetParts() []*v1.UploadedPart {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
+}
+
+type AbortVodUploadRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
+	UploadId      string                 `protobuf:"bytes,2,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortVodUploadRequest) Reset() {
+	*x = AbortVodUploadRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortVodUploadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortVodUploadRequest) ProtoMessage() {}
+
+func (x *AbortVodUploadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortVodUploadRequest.ProtoReflect.Descriptor instead.
+func (*AbortVodUploadRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AbortVodUploadRequest) GetVideoId() string {
+	if x != nil {
+		return x.VideoId
+	}
+	return ""
+}
+
+func (x *AbortVodUploadRequest) GetUploadId() string {
+	if x != nil {
+		return x.UploadId
+	}
+	return ""
+}
+
+type AbortVodUploadResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Aborted       bool                   `protobuf:"varint,1,opt,name=aborted,proto3" json:"aborted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AbortVodUploadResponse) Reset() {
+	*x = AbortVodUploadResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AbortVodUploadResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AbortVodUploadResponse) ProtoMessage() {}
+
+func (x *AbortVodUploadResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AbortVodUploadResponse.ProtoReflect.Descriptor instead.
+func (*AbortVodUploadResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AbortVodUploadResponse) GetAborted() bool {
+	if x != nil {
+		return x.Aborted
+	}
+	return false
+}
+
 type GetVodPlaybackRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	VideoId       string                 `protobuf:"bytes,1,opt,name=video_id,json=videoId,proto3" json:"video_id,omitempty"`
@@ -304,7 +712,7 @@ type GetVodPlaybackRequest struct {
 
 func (x *GetVodPlaybackRequest) Reset() {
 	*x = GetVodPlaybackRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[4]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -316,7 +724,7 @@ func (x *GetVodPlaybackRequest) String() string {
 func (*GetVodPlaybackRequest) ProtoMessage() {}
 
 func (x *GetVodPlaybackRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[4]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -329,7 +737,7 @@ func (x *GetVodPlaybackRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVodPlaybackRequest.ProtoReflect.Descriptor instead.
 func (*GetVodPlaybackRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{4}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *GetVodPlaybackRequest) GetVideoId() string {
@@ -374,7 +782,7 @@ type GetVodPlaybackResponse struct {
 
 func (x *GetVodPlaybackResponse) Reset() {
 	*x = GetVodPlaybackResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[5]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -386,7 +794,7 @@ func (x *GetVodPlaybackResponse) String() string {
 func (*GetVodPlaybackResponse) ProtoMessage() {}
 
 func (x *GetVodPlaybackResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[5]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -399,7 +807,7 @@ func (x *GetVodPlaybackResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetVodPlaybackResponse.ProtoReflect.Descriptor instead.
 func (*GetVodPlaybackResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{5}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GetVodPlaybackResponse) GetVideo() *v1.VideoAsset {
@@ -455,7 +863,7 @@ type ListVodVideosRequest struct {
 
 func (x *ListVodVideosRequest) Reset() {
 	*x = ListVodVideosRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[6]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -467,7 +875,7 @@ func (x *ListVodVideosRequest) String() string {
 func (*ListVodVideosRequest) ProtoMessage() {}
 
 func (x *ListVodVideosRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[6]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -480,7 +888,7 @@ func (x *ListVodVideosRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVodVideosRequest.ProtoReflect.Descriptor instead.
 func (*ListVodVideosRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{6}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListVodVideosRequest) GetPage() *v13.PageRequest {
@@ -514,7 +922,7 @@ type ListVodVideosResponse struct {
 
 func (x *ListVodVideosResponse) Reset() {
 	*x = ListVodVideosResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[7]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -526,7 +934,7 @@ func (x *ListVodVideosResponse) String() string {
 func (*ListVodVideosResponse) ProtoMessage() {}
 
 func (x *ListVodVideosResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[7]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -539,7 +947,7 @@ func (x *ListVodVideosResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVodVideosResponse.ProtoReflect.Descriptor instead.
 func (*ListVodVideosResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{7}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListVodVideosResponse) GetVideos() []*v1.VideoAsset {
@@ -570,7 +978,7 @@ type RecordVodWatchHistoryRequest struct {
 
 func (x *RecordVodWatchHistoryRequest) Reset() {
 	*x = RecordVodWatchHistoryRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[8]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -582,7 +990,7 @@ func (x *RecordVodWatchHistoryRequest) String() string {
 func (*RecordVodWatchHistoryRequest) ProtoMessage() {}
 
 func (x *RecordVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[8]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -595,7 +1003,7 @@ func (x *RecordVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordVodWatchHistoryRequest.ProtoReflect.Descriptor instead.
 func (*RecordVodWatchHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{8}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RecordVodWatchHistoryRequest) GetVideoId() string {
@@ -649,7 +1057,7 @@ type RecordVodWatchHistoryResponse struct {
 
 func (x *RecordVodWatchHistoryResponse) Reset() {
 	*x = RecordVodWatchHistoryResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[9]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -661,7 +1069,7 @@ func (x *RecordVodWatchHistoryResponse) String() string {
 func (*RecordVodWatchHistoryResponse) ProtoMessage() {}
 
 func (x *RecordVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[9]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -674,7 +1082,7 @@ func (x *RecordVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordVodWatchHistoryResponse.ProtoReflect.Descriptor instead.
 func (*RecordVodWatchHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{9}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RecordVodWatchHistoryResponse) GetItem() *v1.WatchHistoryItem {
@@ -694,7 +1102,7 @@ type ListVodWatchHistoryRequest struct {
 
 func (x *ListVodWatchHistoryRequest) Reset() {
 	*x = ListVodWatchHistoryRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[10]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -706,7 +1114,7 @@ func (x *ListVodWatchHistoryRequest) String() string {
 func (*ListVodWatchHistoryRequest) ProtoMessage() {}
 
 func (x *ListVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[10]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -719,7 +1127,7 @@ func (x *ListVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVodWatchHistoryRequest.ProtoReflect.Descriptor instead.
 func (*ListVodWatchHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{10}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ListVodWatchHistoryRequest) GetPage() *v13.PageRequest {
@@ -746,7 +1154,7 @@ type ListVodWatchHistoryResponse struct {
 
 func (x *ListVodWatchHistoryResponse) Reset() {
 	*x = ListVodWatchHistoryResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[11]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -758,7 +1166,7 @@ func (x *ListVodWatchHistoryResponse) String() string {
 func (*ListVodWatchHistoryResponse) ProtoMessage() {}
 
 func (x *ListVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[11]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -771,7 +1179,7 @@ func (x *ListVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListVodWatchHistoryResponse.ProtoReflect.Descriptor instead.
 func (*ListVodWatchHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{11}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListVodWatchHistoryResponse) GetItems() []*v1.WatchHistoryItem {
@@ -797,7 +1205,7 @@ type DeleteVodWatchHistoryRequest struct {
 
 func (x *DeleteVodWatchHistoryRequest) Reset() {
 	*x = DeleteVodWatchHistoryRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[12]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -809,7 +1217,7 @@ func (x *DeleteVodWatchHistoryRequest) String() string {
 func (*DeleteVodWatchHistoryRequest) ProtoMessage() {}
 
 func (x *DeleteVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[12]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -822,7 +1230,7 @@ func (x *DeleteVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteVodWatchHistoryRequest.ProtoReflect.Descriptor instead.
 func (*DeleteVodWatchHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{12}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *DeleteVodWatchHistoryRequest) GetVideoId() string {
@@ -841,7 +1249,7 @@ type DeleteVodWatchHistoryResponse struct {
 
 func (x *DeleteVodWatchHistoryResponse) Reset() {
 	*x = DeleteVodWatchHistoryResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[13]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -853,7 +1261,7 @@ func (x *DeleteVodWatchHistoryResponse) String() string {
 func (*DeleteVodWatchHistoryResponse) ProtoMessage() {}
 
 func (x *DeleteVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[13]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -866,7 +1274,7 @@ func (x *DeleteVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteVodWatchHistoryResponse.ProtoReflect.Descriptor instead.
 func (*DeleteVodWatchHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{13}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DeleteVodWatchHistoryResponse) GetDeleted() bool {
@@ -884,7 +1292,7 @@ type ClearVodWatchHistoryRequest struct {
 
 func (x *ClearVodWatchHistoryRequest) Reset() {
 	*x = ClearVodWatchHistoryRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[14]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -896,7 +1304,7 @@ func (x *ClearVodWatchHistoryRequest) String() string {
 func (*ClearVodWatchHistoryRequest) ProtoMessage() {}
 
 func (x *ClearVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[14]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -909,7 +1317,7 @@ func (x *ClearVodWatchHistoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearVodWatchHistoryRequest.ProtoReflect.Descriptor instead.
 func (*ClearVodWatchHistoryRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{14}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{20}
 }
 
 type ClearVodWatchHistoryResponse struct {
@@ -921,7 +1329,7 @@ type ClearVodWatchHistoryResponse struct {
 
 func (x *ClearVodWatchHistoryResponse) Reset() {
 	*x = ClearVodWatchHistoryResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[15]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -933,7 +1341,7 @@ func (x *ClearVodWatchHistoryResponse) String() string {
 func (*ClearVodWatchHistoryResponse) ProtoMessage() {}
 
 func (x *ClearVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[15]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -946,7 +1354,7 @@ func (x *ClearVodWatchHistoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearVodWatchHistoryResponse.ProtoReflect.Descriptor instead.
 func (*ClearVodWatchHistoryResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{15}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ClearVodWatchHistoryResponse) GetDeletedCount() int64 {
@@ -966,7 +1374,7 @@ type CreateLiveRoomRequest struct {
 
 func (x *CreateLiveRoomRequest) Reset() {
 	*x = CreateLiveRoomRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[16]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -978,7 +1386,7 @@ func (x *CreateLiveRoomRequest) String() string {
 func (*CreateLiveRoomRequest) ProtoMessage() {}
 
 func (x *CreateLiveRoomRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[16]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -991,7 +1399,7 @@ func (x *CreateLiveRoomRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateLiveRoomRequest.ProtoReflect.Descriptor instead.
 func (*CreateLiveRoomRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{16}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CreateLiveRoomRequest) GetTitle() string {
@@ -1018,7 +1426,7 @@ type CreateLiveRoomResponse struct {
 
 func (x *CreateLiveRoomResponse) Reset() {
 	*x = CreateLiveRoomResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[17]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1030,7 +1438,7 @@ func (x *CreateLiveRoomResponse) String() string {
 func (*CreateLiveRoomResponse) ProtoMessage() {}
 
 func (x *CreateLiveRoomResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[17]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1043,7 +1451,7 @@ func (x *CreateLiveRoomResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateLiveRoomResponse.ProtoReflect.Descriptor instead.
 func (*CreateLiveRoomResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{17}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CreateLiveRoomResponse) GetRoom() *v14.LiveRoom {
@@ -1072,7 +1480,7 @@ type EnterLiveRoomRequest struct {
 
 func (x *EnterLiveRoomRequest) Reset() {
 	*x = EnterLiveRoomRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[18]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1084,7 +1492,7 @@ func (x *EnterLiveRoomRequest) String() string {
 func (*EnterLiveRoomRequest) ProtoMessage() {}
 
 func (x *EnterLiveRoomRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[18]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1097,7 +1505,7 @@ func (x *EnterLiveRoomRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnterLiveRoomRequest.ProtoReflect.Descriptor instead.
 func (*EnterLiveRoomRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{18}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *EnterLiveRoomRequest) GetRoomId() string {
@@ -1144,7 +1552,7 @@ type EnterLiveRoomResponse struct {
 
 func (x *EnterLiveRoomResponse) Reset() {
 	*x = EnterLiveRoomResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[19]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1156,7 +1564,7 @@ func (x *EnterLiveRoomResponse) String() string {
 func (*EnterLiveRoomResponse) ProtoMessage() {}
 
 func (x *EnterLiveRoomResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[19]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1169,7 +1577,7 @@ func (x *EnterLiveRoomResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnterLiveRoomResponse.ProtoReflect.Descriptor instead.
 func (*EnterLiveRoomResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{19}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *EnterLiveRoomResponse) GetRoom() *v14.LiveRoom {
@@ -1237,7 +1645,7 @@ type JoinLinkMicRequest struct {
 
 func (x *JoinLinkMicRequest) Reset() {
 	*x = JoinLinkMicRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[20]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1249,7 +1657,7 @@ func (x *JoinLinkMicRequest) String() string {
 func (*JoinLinkMicRequest) ProtoMessage() {}
 
 func (x *JoinLinkMicRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[20]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1262,7 +1670,7 @@ func (x *JoinLinkMicRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinLinkMicRequest.ProtoReflect.Descriptor instead.
 func (*JoinLinkMicRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{20}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *JoinLinkMicRequest) GetRoomId() string {
@@ -1282,7 +1690,7 @@ type JoinLinkMicResponse struct {
 
 func (x *JoinLinkMicResponse) Reset() {
 	*x = JoinLinkMicResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[21]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1294,7 +1702,7 @@ func (x *JoinLinkMicResponse) String() string {
 func (*JoinLinkMicResponse) ProtoMessage() {}
 
 func (x *JoinLinkMicResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[21]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1307,7 +1715,7 @@ func (x *JoinLinkMicResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinLinkMicResponse.ProtoReflect.Descriptor instead.
 func (*JoinLinkMicResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{21}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *JoinLinkMicResponse) GetLivekitRoomName() string {
@@ -1336,7 +1744,7 @@ type SendDanmakuRequest struct {
 
 func (x *SendDanmakuRequest) Reset() {
 	*x = SendDanmakuRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[22]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1348,7 +1756,7 @@ func (x *SendDanmakuRequest) String() string {
 func (*SendDanmakuRequest) ProtoMessage() {}
 
 func (x *SendDanmakuRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[22]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1361,7 +1769,7 @@ func (x *SendDanmakuRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendDanmakuRequest.ProtoReflect.Descriptor instead.
 func (*SendDanmakuRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{22}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SendDanmakuRequest) GetRoomId() string {
@@ -1404,7 +1812,7 @@ type SendDanmakuResponse struct {
 
 func (x *SendDanmakuResponse) Reset() {
 	*x = SendDanmakuResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[23]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1416,7 +1824,7 @@ func (x *SendDanmakuResponse) String() string {
 func (*SendDanmakuResponse) ProtoMessage() {}
 
 func (x *SendDanmakuResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[23]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1429,7 +1837,7 @@ func (x *SendDanmakuResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendDanmakuResponse.ProtoReflect.Descriptor instead.
 func (*SendDanmakuResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{23}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SendDanmakuResponse) GetAccepted() bool {
@@ -1474,7 +1882,7 @@ type SendGiftRequest struct {
 
 func (x *SendGiftRequest) Reset() {
 	*x = SendGiftRequest{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[24]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1486,7 +1894,7 @@ func (x *SendGiftRequest) String() string {
 func (*SendGiftRequest) ProtoMessage() {}
 
 func (x *SendGiftRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[24]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1499,7 +1907,7 @@ func (x *SendGiftRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendGiftRequest.ProtoReflect.Descriptor instead.
 func (*SendGiftRequest) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{24}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SendGiftRequest) GetRoomId() string {
@@ -1555,7 +1963,7 @@ type SendGiftResponse struct {
 
 func (x *SendGiftResponse) Reset() {
 	*x = SendGiftResponse{}
-	mi := &file_bff_web_v1_bff_proto_msgTypes[25]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1567,7 +1975,7 @@ func (x *SendGiftResponse) String() string {
 func (*SendGiftResponse) ProtoMessage() {}
 
 func (x *SendGiftResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_bff_web_v1_bff_proto_msgTypes[25]
+	mi := &file_bff_web_v1_bff_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1580,7 +1988,7 @@ func (x *SendGiftResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendGiftResponse.ProtoReflect.Descriptor instead.
 func (*SendGiftResponse) Descriptor() ([]byte, []int) {
-	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{25}
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *SendGiftResponse) GetLedgerId() string {
@@ -1617,7 +2025,7 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\x12\x16\n" +
 	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x1d\n" +
 	"\n" +
-	"enable_drm\x18\x05 \x01(\bR\tenableDrm\"\xe5\x01\n" +
+	"enable_drm\x18\x05 \x01(\bR\tenableDrm\"\xc3\x03\n" +
 	"\x17CreateVodUploadResponse\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1f\n" +
 	"\vinstant_hit\x18\x02 \x01(\bR\n" +
@@ -1626,14 +2034,48 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"upload_url\x18\x03 \x01(\tR\tuploadUrl\x12!\n" +
 	"\ftus_endpoint\x18\x04 \x01(\tR\vtusEndpoint\x12$\n" +
 	"\x0eraw_object_key\x18\x05 \x01(\tR\frawObjectKey\x12&\n" +
-	"\x0fexpires_at_unix\x18\x06 \x01(\x03R\rexpiresAtUnix\"[\n" +
+	"\x0fexpires_at_unix\x18\x06 \x01(\x03R\rexpiresAtUnix\x12\x1f\n" +
+	"\vupload_mode\x18\a \x01(\tR\n" +
+	"uploadMode\x12\x1b\n" +
+	"\tupload_id\x18\b \x01(\tR\buploadId\x12&\n" +
+	"\x0fpart_size_bytes\x18\t \x01(\x03R\rpartSizeBytes\x12\x1f\n" +
+	"\vtotal_parts\x18\n" +
+	" \x01(\x05R\n" +
+	"totalParts\x12\x18\n" +
+	"\aresumed\x18\v \x01(\bR\aresumed\x12;\n" +
+	"\x0euploaded_parts\x18\f \x03(\v2\x14.vod.v1.UploadedPartR\ruploadedParts\"\xa4\x01\n" +
 	"\x18CompleteVodUploadRequest\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12$\n" +
-	"\x0eraw_object_key\x18\x02 \x01(\tR\frawObjectKey\"i\n" +
+	"\x0eraw_object_key\x18\x02 \x01(\tR\frawObjectKey\x12\x1b\n" +
+	"\tupload_id\x18\x03 \x01(\tR\buploadId\x12*\n" +
+	"\x05parts\x18\x04 \x03(\v2\x14.vod.v1.UploadedPartR\x05parts\"i\n" +
 	"\x19CompleteVodUploadResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12+\n" +
-	"\x06status\x18\x02 \x01(\x0e2\x13.vod.v1.VideoStatusR\x06status\"\x83\x01\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x13.vod.v1.VideoStatusR\x06status\"v\n" +
+	"\x19SignVodUploadPartsRequest\x12\x19\n" +
+	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
+	"\tupload_id\x18\x02 \x01(\tR\buploadId\x12!\n" +
+	"\fpart_numbers\x18\x03 \x03(\x05R\vpartNumbers\"\x84\x01\n" +
+	"\x1aSignVodUploadPartsResponse\x12\x19\n" +
+	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
+	"\tupload_id\x18\x02 \x01(\tR\buploadId\x12.\n" +
+	"\x05parts\x18\x03 \x03(\v2\x18.vod.v1.SignedUploadPartR\x05parts\"S\n" +
+	"\x19ListVodUploadPartsRequest\x12\x19\n" +
+	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
+	"\tupload_id\x18\x02 \x01(\tR\buploadId\"\xc9\x01\n" +
+	"\x1aListVodUploadPartsResponse\x12\x19\n" +
+	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
+	"\tupload_id\x18\x02 \x01(\tR\buploadId\x12&\n" +
+	"\x0fpart_size_bytes\x18\x03 \x01(\x03R\rpartSizeBytes\x12\x1f\n" +
+	"\vtotal_parts\x18\x04 \x01(\x05R\n" +
+	"totalParts\x12*\n" +
+	"\x05parts\x18\x05 \x03(\v2\x14.vod.v1.UploadedPartR\x05parts\"O\n" +
+	"\x15AbortVodUploadRequest\x12\x19\n" +
+	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
+	"\tupload_id\x18\x02 \x01(\tR\buploadId\"2\n" +
+	"\x16AbortVodUploadResponse\x12\x18\n" +
+	"\aaborted\x18\x01 \x01(\bR\aaborted\"\x83\x01\n" +
 	"\x15GetVodPlaybackRequest\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x10\n" +
@@ -1724,10 +2166,13 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"\x10SendGiftResponse\x12\x1b\n" +
 	"\tledger_id\x18\x01 \x01(\tR\bledgerId\x126\n" +
 	"\x17remaining_balance_cents\x18\x02 \x01(\x03R\x15remainingBalanceCents\x12\"\n" +
-	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated2\xe0\r\n" +
+	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated2\x9b\x11\n" +
 	"\rBffWebService\x12z\n" +
 	"\x0fCreateVodUpload\x12\".bff.web.v1.CreateVodUploadRequest\x1a#.bff.web.v1.CreateVodUploadResponse\"\x1e\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/api/v1/vod/uploads\x12\x93\x01\n" +
-	"\x11CompleteVodUpload\x12$.bff.web.v1.CompleteVodUploadRequest\x1a%.bff.web.v1.CompleteVodUploadResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/vod/videos/{video_id}/complete\x12\x87\x01\n" +
+	"\x11CompleteVodUpload\x12$.bff.web.v1.CompleteVodUploadRequest\x1a%.bff.web.v1.CompleteVodUploadResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/vod/videos/{video_id}/complete\x12\x99\x01\n" +
+	"\x12SignVodUploadParts\x12%.bff.web.v1.SignVodUploadPartsRequest\x1a&.bff.web.v1.SignVodUploadPartsResponse\"4\x82\xd3\xe4\x93\x02.:\x01*\")/api/v1/vod/uploads/{video_id}/parts/sign\x12\x91\x01\n" +
+	"\x12ListVodUploadParts\x12%.bff.web.v1.ListVodUploadPartsRequest\x1a&.bff.web.v1.ListVodUploadPartsResponse\",\x82\xd3\xe4\x93\x02&\x12$/api/v1/vod/uploads/{video_id}/parts\x12\x88\x01\n" +
+	"\x0eAbortVodUpload\x12!.bff.web.v1.AbortVodUploadRequest\x1a\".bff.web.v1.AbortVodUploadResponse\"/\x82\xd3\xe4\x93\x02):\x01*\"$/api/v1/vod/uploads/{video_id}/abort\x12\x87\x01\n" +
 	"\x0eGetVodPlayback\x12!.bff.web.v1.GetVodPlaybackRequest\x1a\".bff.web.v1.GetVodPlaybackResponse\".\x82\xd3\xe4\x93\x02(\x12&/api/v1/vod/videos/{video_id}/playback\x12p\n" +
 	"\rListVodVideos\x12 .bff.web.v1.ListVodVideosRequest\x1a!.bff.web.v1.ListVodVideosResponse\"\x1a\x82\xd3\xe4\x93\x02\x14\x12\x12/api/v1/vod/videos\x12\x97\x01\n" +
 	"\x15RecordVodWatchHistory\x12(.bff.web.v1.RecordVodWatchHistoryRequest\x1a).bff.web.v1.RecordVodWatchHistoryResponse\")\x82\xd3\xe4\x93\x02#:\x01*\x1a\x1e/api/v1/vod/history/{video_id}\x12\x83\x01\n" +
@@ -1755,95 +2200,113 @@ func file_bff_web_v1_bff_proto_rawDescGZIP() []byte {
 	return file_bff_web_v1_bff_proto_rawDescData
 }
 
-var file_bff_web_v1_bff_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
+var file_bff_web_v1_bff_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_bff_web_v1_bff_proto_goTypes = []any{
 	(*CreateVodUploadRequest)(nil),        // 0: bff.web.v1.CreateVodUploadRequest
 	(*CreateVodUploadResponse)(nil),       // 1: bff.web.v1.CreateVodUploadResponse
 	(*CompleteVodUploadRequest)(nil),      // 2: bff.web.v1.CompleteVodUploadRequest
 	(*CompleteVodUploadResponse)(nil),     // 3: bff.web.v1.CompleteVodUploadResponse
-	(*GetVodPlaybackRequest)(nil),         // 4: bff.web.v1.GetVodPlaybackRequest
-	(*GetVodPlaybackResponse)(nil),        // 5: bff.web.v1.GetVodPlaybackResponse
-	(*ListVodVideosRequest)(nil),          // 6: bff.web.v1.ListVodVideosRequest
-	(*ListVodVideosResponse)(nil),         // 7: bff.web.v1.ListVodVideosResponse
-	(*RecordVodWatchHistoryRequest)(nil),  // 8: bff.web.v1.RecordVodWatchHistoryRequest
-	(*RecordVodWatchHistoryResponse)(nil), // 9: bff.web.v1.RecordVodWatchHistoryResponse
-	(*ListVodWatchHistoryRequest)(nil),    // 10: bff.web.v1.ListVodWatchHistoryRequest
-	(*ListVodWatchHistoryResponse)(nil),   // 11: bff.web.v1.ListVodWatchHistoryResponse
-	(*DeleteVodWatchHistoryRequest)(nil),  // 12: bff.web.v1.DeleteVodWatchHistoryRequest
-	(*DeleteVodWatchHistoryResponse)(nil), // 13: bff.web.v1.DeleteVodWatchHistoryResponse
-	(*ClearVodWatchHistoryRequest)(nil),   // 14: bff.web.v1.ClearVodWatchHistoryRequest
-	(*ClearVodWatchHistoryResponse)(nil),  // 15: bff.web.v1.ClearVodWatchHistoryResponse
-	(*CreateLiveRoomRequest)(nil),         // 16: bff.web.v1.CreateLiveRoomRequest
-	(*CreateLiveRoomResponse)(nil),        // 17: bff.web.v1.CreateLiveRoomResponse
-	(*EnterLiveRoomRequest)(nil),          // 18: bff.web.v1.EnterLiveRoomRequest
-	(*EnterLiveRoomResponse)(nil),         // 19: bff.web.v1.EnterLiveRoomResponse
-	(*JoinLinkMicRequest)(nil),            // 20: bff.web.v1.JoinLinkMicRequest
-	(*JoinLinkMicResponse)(nil),           // 21: bff.web.v1.JoinLinkMicResponse
-	(*SendDanmakuRequest)(nil),            // 22: bff.web.v1.SendDanmakuRequest
-	(*SendDanmakuResponse)(nil),           // 23: bff.web.v1.SendDanmakuResponse
-	(*SendGiftRequest)(nil),               // 24: bff.web.v1.SendGiftRequest
-	(*SendGiftResponse)(nil),              // 25: bff.web.v1.SendGiftResponse
-	(v1.VideoStatus)(0),                   // 26: vod.v1.VideoStatus
-	(*v1.VideoAsset)(nil),                 // 27: vod.v1.VideoAsset
-	(*v11.SignedStreamLine)(nil),          // 28: gslb.v1.SignedStreamLine
-	(*v12.IssuePlayTokenResponse)(nil),    // 29: drm.v1.IssuePlayTokenResponse
-	(*v13.PageRequest)(nil),               // 30: common.v1.PageRequest
-	(*v13.PageResponse)(nil),              // 31: common.v1.PageResponse
-	(*v1.WatchHistoryItem)(nil),           // 32: vod.v1.WatchHistoryItem
-	(*v14.LiveRoom)(nil),                  // 33: live.v1.LiveRoom
-	(*v15.IssueWsTokenResponse)(nil),      // 34: interact.v1.IssueWsTokenResponse
-	(*v13.MediaProfile)(nil),              // 35: common.v1.MediaProfile
+	(*SignVodUploadPartsRequest)(nil),     // 4: bff.web.v1.SignVodUploadPartsRequest
+	(*SignVodUploadPartsResponse)(nil),    // 5: bff.web.v1.SignVodUploadPartsResponse
+	(*ListVodUploadPartsRequest)(nil),     // 6: bff.web.v1.ListVodUploadPartsRequest
+	(*ListVodUploadPartsResponse)(nil),    // 7: bff.web.v1.ListVodUploadPartsResponse
+	(*AbortVodUploadRequest)(nil),         // 8: bff.web.v1.AbortVodUploadRequest
+	(*AbortVodUploadResponse)(nil),        // 9: bff.web.v1.AbortVodUploadResponse
+	(*GetVodPlaybackRequest)(nil),         // 10: bff.web.v1.GetVodPlaybackRequest
+	(*GetVodPlaybackResponse)(nil),        // 11: bff.web.v1.GetVodPlaybackResponse
+	(*ListVodVideosRequest)(nil),          // 12: bff.web.v1.ListVodVideosRequest
+	(*ListVodVideosResponse)(nil),         // 13: bff.web.v1.ListVodVideosResponse
+	(*RecordVodWatchHistoryRequest)(nil),  // 14: bff.web.v1.RecordVodWatchHistoryRequest
+	(*RecordVodWatchHistoryResponse)(nil), // 15: bff.web.v1.RecordVodWatchHistoryResponse
+	(*ListVodWatchHistoryRequest)(nil),    // 16: bff.web.v1.ListVodWatchHistoryRequest
+	(*ListVodWatchHistoryResponse)(nil),   // 17: bff.web.v1.ListVodWatchHistoryResponse
+	(*DeleteVodWatchHistoryRequest)(nil),  // 18: bff.web.v1.DeleteVodWatchHistoryRequest
+	(*DeleteVodWatchHistoryResponse)(nil), // 19: bff.web.v1.DeleteVodWatchHistoryResponse
+	(*ClearVodWatchHistoryRequest)(nil),   // 20: bff.web.v1.ClearVodWatchHistoryRequest
+	(*ClearVodWatchHistoryResponse)(nil),  // 21: bff.web.v1.ClearVodWatchHistoryResponse
+	(*CreateLiveRoomRequest)(nil),         // 22: bff.web.v1.CreateLiveRoomRequest
+	(*CreateLiveRoomResponse)(nil),        // 23: bff.web.v1.CreateLiveRoomResponse
+	(*EnterLiveRoomRequest)(nil),          // 24: bff.web.v1.EnterLiveRoomRequest
+	(*EnterLiveRoomResponse)(nil),         // 25: bff.web.v1.EnterLiveRoomResponse
+	(*JoinLinkMicRequest)(nil),            // 26: bff.web.v1.JoinLinkMicRequest
+	(*JoinLinkMicResponse)(nil),           // 27: bff.web.v1.JoinLinkMicResponse
+	(*SendDanmakuRequest)(nil),            // 28: bff.web.v1.SendDanmakuRequest
+	(*SendDanmakuResponse)(nil),           // 29: bff.web.v1.SendDanmakuResponse
+	(*SendGiftRequest)(nil),               // 30: bff.web.v1.SendGiftRequest
+	(*SendGiftResponse)(nil),              // 31: bff.web.v1.SendGiftResponse
+	(*v1.UploadedPart)(nil),               // 32: vod.v1.UploadedPart
+	(v1.VideoStatus)(0),                   // 33: vod.v1.VideoStatus
+	(*v1.SignedUploadPart)(nil),           // 34: vod.v1.SignedUploadPart
+	(*v1.VideoAsset)(nil),                 // 35: vod.v1.VideoAsset
+	(*v11.SignedStreamLine)(nil),          // 36: gslb.v1.SignedStreamLine
+	(*v12.IssuePlayTokenResponse)(nil),    // 37: drm.v1.IssuePlayTokenResponse
+	(*v13.PageRequest)(nil),               // 38: common.v1.PageRequest
+	(*v13.PageResponse)(nil),              // 39: common.v1.PageResponse
+	(*v1.WatchHistoryItem)(nil),           // 40: vod.v1.WatchHistoryItem
+	(*v14.LiveRoom)(nil),                  // 41: live.v1.LiveRoom
+	(*v15.IssueWsTokenResponse)(nil),      // 42: interact.v1.IssueWsTokenResponse
+	(*v13.MediaProfile)(nil),              // 43: common.v1.MediaProfile
 }
 var file_bff_web_v1_bff_proto_depIdxs = []int32{
-	26, // 0: bff.web.v1.CompleteVodUploadResponse.status:type_name -> vod.v1.VideoStatus
-	27, // 1: bff.web.v1.GetVodPlaybackResponse.video:type_name -> vod.v1.VideoAsset
-	28, // 2: bff.web.v1.GetVodPlaybackResponse.dash_lines:type_name -> gslb.v1.SignedStreamLine
-	28, // 3: bff.web.v1.GetVodPlaybackResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
-	29, // 4: bff.web.v1.GetVodPlaybackResponse.drm:type_name -> drm.v1.IssuePlayTokenResponse
-	30, // 5: bff.web.v1.ListVodVideosRequest.page:type_name -> common.v1.PageRequest
-	27, // 6: bff.web.v1.ListVodVideosResponse.videos:type_name -> vod.v1.VideoAsset
-	31, // 7: bff.web.v1.ListVodVideosResponse.page:type_name -> common.v1.PageResponse
-	32, // 8: bff.web.v1.RecordVodWatchHistoryResponse.item:type_name -> vod.v1.WatchHistoryItem
-	30, // 9: bff.web.v1.ListVodWatchHistoryRequest.page:type_name -> common.v1.PageRequest
-	32, // 10: bff.web.v1.ListVodWatchHistoryResponse.items:type_name -> vod.v1.WatchHistoryItem
-	31, // 11: bff.web.v1.ListVodWatchHistoryResponse.page:type_name -> common.v1.PageResponse
-	33, // 12: bff.web.v1.CreateLiveRoomResponse.room:type_name -> live.v1.LiveRoom
-	33, // 13: bff.web.v1.EnterLiveRoomResponse.room:type_name -> live.v1.LiveRoom
-	28, // 14: bff.web.v1.EnterLiveRoomResponse.flv_lines:type_name -> gslb.v1.SignedStreamLine
-	28, // 15: bff.web.v1.EnterLiveRoomResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
-	34, // 16: bff.web.v1.EnterLiveRoomResponse.ws:type_name -> interact.v1.IssueWsTokenResponse
-	35, // 17: bff.web.v1.EnterLiveRoomResponse.abr_profiles:type_name -> common.v1.MediaProfile
-	0,  // 18: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
-	2,  // 19: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
-	4,  // 20: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
-	6,  // 21: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
-	8,  // 22: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
-	10, // 23: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
-	12, // 24: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
-	14, // 25: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
-	16, // 26: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
-	18, // 27: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
-	20, // 28: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
-	22, // 29: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
-	24, // 30: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
-	1,  // 31: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
-	3,  // 32: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
-	5,  // 33: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
-	7,  // 34: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
-	9,  // 35: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
-	11, // 36: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
-	13, // 37: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
-	15, // 38: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
-	17, // 39: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
-	19, // 40: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
-	21, // 41: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
-	23, // 42: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
-	25, // 43: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
-	31, // [31:44] is the sub-list for method output_type
-	18, // [18:31] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	32, // 0: bff.web.v1.CreateVodUploadResponse.uploaded_parts:type_name -> vod.v1.UploadedPart
+	32, // 1: bff.web.v1.CompleteVodUploadRequest.parts:type_name -> vod.v1.UploadedPart
+	33, // 2: bff.web.v1.CompleteVodUploadResponse.status:type_name -> vod.v1.VideoStatus
+	34, // 3: bff.web.v1.SignVodUploadPartsResponse.parts:type_name -> vod.v1.SignedUploadPart
+	32, // 4: bff.web.v1.ListVodUploadPartsResponse.parts:type_name -> vod.v1.UploadedPart
+	35, // 5: bff.web.v1.GetVodPlaybackResponse.video:type_name -> vod.v1.VideoAsset
+	36, // 6: bff.web.v1.GetVodPlaybackResponse.dash_lines:type_name -> gslb.v1.SignedStreamLine
+	36, // 7: bff.web.v1.GetVodPlaybackResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
+	37, // 8: bff.web.v1.GetVodPlaybackResponse.drm:type_name -> drm.v1.IssuePlayTokenResponse
+	38, // 9: bff.web.v1.ListVodVideosRequest.page:type_name -> common.v1.PageRequest
+	35, // 10: bff.web.v1.ListVodVideosResponse.videos:type_name -> vod.v1.VideoAsset
+	39, // 11: bff.web.v1.ListVodVideosResponse.page:type_name -> common.v1.PageResponse
+	40, // 12: bff.web.v1.RecordVodWatchHistoryResponse.item:type_name -> vod.v1.WatchHistoryItem
+	38, // 13: bff.web.v1.ListVodWatchHistoryRequest.page:type_name -> common.v1.PageRequest
+	40, // 14: bff.web.v1.ListVodWatchHistoryResponse.items:type_name -> vod.v1.WatchHistoryItem
+	39, // 15: bff.web.v1.ListVodWatchHistoryResponse.page:type_name -> common.v1.PageResponse
+	41, // 16: bff.web.v1.CreateLiveRoomResponse.room:type_name -> live.v1.LiveRoom
+	41, // 17: bff.web.v1.EnterLiveRoomResponse.room:type_name -> live.v1.LiveRoom
+	36, // 18: bff.web.v1.EnterLiveRoomResponse.flv_lines:type_name -> gslb.v1.SignedStreamLine
+	36, // 19: bff.web.v1.EnterLiveRoomResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
+	42, // 20: bff.web.v1.EnterLiveRoomResponse.ws:type_name -> interact.v1.IssueWsTokenResponse
+	43, // 21: bff.web.v1.EnterLiveRoomResponse.abr_profiles:type_name -> common.v1.MediaProfile
+	0,  // 22: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
+	2,  // 23: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
+	4,  // 24: bff.web.v1.BffWebService.SignVodUploadParts:input_type -> bff.web.v1.SignVodUploadPartsRequest
+	6,  // 25: bff.web.v1.BffWebService.ListVodUploadParts:input_type -> bff.web.v1.ListVodUploadPartsRequest
+	8,  // 26: bff.web.v1.BffWebService.AbortVodUpload:input_type -> bff.web.v1.AbortVodUploadRequest
+	10, // 27: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
+	12, // 28: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
+	14, // 29: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
+	16, // 30: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
+	18, // 31: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
+	20, // 32: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
+	22, // 33: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
+	24, // 34: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
+	26, // 35: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
+	28, // 36: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
+	30, // 37: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
+	1,  // 38: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
+	3,  // 39: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
+	5,  // 40: bff.web.v1.BffWebService.SignVodUploadParts:output_type -> bff.web.v1.SignVodUploadPartsResponse
+	7,  // 41: bff.web.v1.BffWebService.ListVodUploadParts:output_type -> bff.web.v1.ListVodUploadPartsResponse
+	9,  // 42: bff.web.v1.BffWebService.AbortVodUpload:output_type -> bff.web.v1.AbortVodUploadResponse
+	11, // 43: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
+	13, // 44: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
+	15, // 45: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
+	17, // 46: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
+	19, // 47: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
+	21, // 48: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
+	23, // 49: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
+	25, // 50: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
+	27, // 51: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
+	29, // 52: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
+	31, // 53: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
+	38, // [38:54] is the sub-list for method output_type
+	22, // [22:38] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_bff_web_v1_bff_proto_init() }
@@ -1857,7 +2320,7 @@ func file_bff_web_v1_bff_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bff_web_v1_bff_proto_rawDesc), len(file_bff_web_v1_bff_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   26,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

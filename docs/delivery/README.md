@@ -78,6 +78,6 @@
 
 | 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **REQ-7.1** | 点播 S3/MinIO Multipart 分片上传引擎与断点持久化 | ✅ 已验收 | [REQ-7.1](phase-7/REQ-7.1-vod-multipart-engine.md) | `migrations/postgres/000007_*`、`api/vod/v1`、`app/media-vod` | `feat(req-7.1)` |
-| **REQ-7.2** | BFF 点播分片上传 REST 聚合接口与鉴权透传 | 🚧 开发中 | [REQ-7.2](phase-7/REQ-7.2-vod-multipart-bff-api.md) | `api/bff/web/v1`、`app/bff-web` | `<待提交>` |
-| **REQ-7.3** | Web 端大文件并发分片直传、重试与断点续传工作台 | ⏳ 待开发 | [REQ-7.3](phase-7/REQ-7.3-web-vod-multipart-resumable-ui.md) | `web/apps/portal` | `<待提交>` |
+| **REQ-7.1** | 点播 S3/MinIO Multipart 分片上传引擎与断点持久化 | ✅ 已验收 | [REQ-7.1](phase-7/REQ-7.1-vod-multipart-engine.md) | `migrations/postgres/000007_*`、`api/vod/v1`、`app/media-vod` | `9695692` (`feat(req-7.1)`) |
+| **REQ-7.2** | BFF 点播分片上传 REST 聚合接口与鉴权透传 | ✅ 已验收 | [REQ-7.2](phase-7/REQ-7.2-vod-multipart-bff-api.md) | `api/bff/web/v1`、`app/bff-web` | `feat(req-7.2)` |
+| **REQ-7.3** | Web 端大文件并发分片直传、重试与断点续传工作台 | 🚧 开发中 | [REQ-7.3](phase-7/REQ-7.3-web-vod-multipart-resumable-ui.md) | `web/apps/portal` | `<待提交>` |

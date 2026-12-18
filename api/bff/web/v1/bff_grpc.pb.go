@@ -21,6 +21,9 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	BffWebService_CreateVodUpload_FullMethodName       = "/bff.web.v1.BffWebService/CreateVodUpload"
 	BffWebService_CompleteVodUpload_FullMethodName     = "/bff.web.v1.BffWebService/CompleteVodUpload"
+	BffWebService_SignVodUploadParts_FullMethodName    = "/bff.web.v1.BffWebService/SignVodUploadParts"
+	BffWebService_ListVodUploadParts_FullMethodName    = "/bff.web.v1.BffWebService/ListVodUploadParts"
+	BffWebService_AbortVodUpload_FullMethodName        = "/bff.web.v1.BffWebService/AbortVodUpload"
 	BffWebService_GetVodPlayback_FullMethodName        = "/bff.web.v1.BffWebService/GetVodPlayback"
 	BffWebService_ListVodVideos_FullMethodName         = "/bff.web.v1.BffWebService/ListVodVideos"
 	BffWebService_RecordVodWatchHistory_FullMethodName = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
@@ -40,6 +43,9 @@ const (
 type BffWebServiceClient interface {
 	CreateVodUpload(ctx context.Context, in *CreateVodUploadRequest, opts ...grpc.CallOption) (*CreateVodUploadResponse, error)
 	CompleteVodUpload(ctx context.Context, in *CompleteVodUploadRequest, opts ...grpc.CallOption) (*CompleteVodUploadResponse, error)
+	SignVodUploadParts(ctx context.Context, in *SignVodUploadPartsRequest, opts ...grpc.CallOption) (*SignVodUploadPartsResponse, error)
+	ListVodUploadParts(ctx context.Context, in *ListVodUploadPartsRequest, opts ...grpc.CallOption) (*ListVodUploadPartsResponse, error)
+	AbortVodUpload(ctx context.Context, in *AbortVodUploadRequest, opts ...grpc.CallOption) (*AbortVodUploadResponse, error)
 	GetVodPlayback(ctx context.Context, in *GetVodPlaybackRequest, opts ...grpc.CallOption) (*GetVodPlaybackResponse, error)
 	ListVodVideos(ctx context.Context, in *ListVodVideosRequest, opts ...grpc.CallOption) (*ListVodVideosResponse, error)
 	RecordVodWatchHistory(ctx context.Context, in *RecordVodWatchHistoryRequest, opts ...grpc.CallOption) (*RecordVodWatchHistoryResponse, error)
@@ -75,6 +81,36 @@ func (c *bffWebServiceClient) CompleteVodUpload(ctx context.Context, in *Complet
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CompleteVodUploadResponse)
 	err := c.cc.Invoke(ctx, BffWebService_CompleteVodUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) SignVodUploadParts(ctx context.Context, in *SignVodUploadPartsRequest, opts ...grpc.CallOption) (*SignVodUploadPartsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignVodUploadPartsResponse)
+	err := c.cc.Invoke(ctx, BffWebService_SignVodUploadParts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ListVodUploadParts(ctx context.Context, in *ListVodUploadPartsRequest, opts ...grpc.CallOption) (*ListVodUploadPartsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListVodUploadPartsResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ListVodUploadParts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) AbortVodUpload(ctx context.Context, in *AbortVodUploadRequest, opts ...grpc.CallOption) (*AbortVodUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AbortVodUploadResponse)
+	err := c.cc.Invoke(ctx, BffWebService_AbortVodUpload_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +233,9 @@ func (c *bffWebServiceClient) SendGift(ctx context.Context, in *SendGiftRequest,
 type BffWebServiceServer interface {
 	CreateVodUpload(context.Context, *CreateVodUploadRequest) (*CreateVodUploadResponse, error)
 	CompleteVodUpload(context.Context, *CompleteVodUploadRequest) (*CompleteVodUploadResponse, error)
+	SignVodUploadParts(context.Context, *SignVodUploadPartsRequest) (*SignVodUploadPartsResponse, error)
+	ListVodUploadParts(context.Context, *ListVodUploadPartsRequest) (*ListVodUploadPartsResponse, error)
+	AbortVodUpload(context.Context, *AbortVodUploadRequest) (*AbortVodUploadResponse, error)
 	GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error)
 	ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error)
 	RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error)
@@ -223,6 +262,15 @@ func (UnimplementedBffWebServiceServer) CreateVodUpload(context.Context, *Create
 }
 func (UnimplementedBffWebServiceServer) CompleteVodUpload(context.Context, *CompleteVodUploadRequest) (*CompleteVodUploadResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CompleteVodUpload not implemented")
+}
+func (UnimplementedBffWebServiceServer) SignVodUploadParts(context.Context, *SignVodUploadPartsRequest) (*SignVodUploadPartsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SignVodUploadParts not implemented")
+}
+func (UnimplementedBffWebServiceServer) ListVodUploadParts(context.Context, *ListVodUploadPartsRequest) (*ListVodUploadPartsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListVodUploadParts not implemented")
+}
+func (UnimplementedBffWebServiceServer) AbortVodUpload(context.Context, *AbortVodUploadRequest) (*AbortVodUploadResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AbortVodUpload not implemented")
 }
 func (UnimplementedBffWebServiceServer) GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetVodPlayback not implemented")
@@ -310,6 +358,60 @@ func _BffWebService_CompleteVodUpload_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BffWebServiceServer).CompleteVodUpload(ctx, req.(*CompleteVodUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_SignVodUploadParts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignVodUploadPartsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).SignVodUploadParts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_SignVodUploadParts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).SignVodUploadParts(ctx, req.(*SignVodUploadPartsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ListVodUploadParts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListVodUploadPartsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ListVodUploadParts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ListVodUploadParts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ListVodUploadParts(ctx, req.(*ListVodUploadPartsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_AbortVodUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AbortVodUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).AbortVodUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_AbortVodUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).AbortVodUpload(ctx, req.(*AbortVodUploadRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -526,6 +628,18 @@ var BffWebService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CompleteVodUpload",
 			Handler:    _BffWebService_CompleteVodUpload_Handler,
+		},
+		{
+			MethodName: "SignVodUploadParts",
+			Handler:    _BffWebService_SignVodUploadParts_Handler,
+		},
+		{
+			MethodName: "ListVodUploadParts",
+			Handler:    _BffWebService_ListVodUploadParts_Handler,
+		},
+		{
+			MethodName: "AbortVodUpload",
+			Handler:    _BffWebService_AbortVodUpload_Handler,
 		},
 		{
 			MethodName: "GetVodPlayback",

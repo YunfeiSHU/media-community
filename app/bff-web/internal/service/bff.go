@@ -26,6 +26,18 @@ func (s *BffService) CompleteVodUpload(ctx context.Context, req *bffwebv1.Comple
 	return s.uc.CompleteVodUpload(ctx, req)
 }
 
+func (s *BffService) SignVodUploadParts(ctx context.Context, req *bffwebv1.SignVodUploadPartsRequest) (*bffwebv1.SignVodUploadPartsResponse, error) {
+	return s.uc.SignVodUploadParts(ctx, req)
+}
+
+func (s *BffService) ListVodUploadParts(ctx context.Context, req *bffwebv1.ListVodUploadPartsRequest) (*bffwebv1.ListVodUploadPartsResponse, error) {
+	return s.uc.ListVodUploadParts(ctx, req)
+}
+
+func (s *BffService) AbortVodUpload(ctx context.Context, req *bffwebv1.AbortVodUploadRequest) (*bffwebv1.AbortVodUploadResponse, error) {
+	return s.uc.AbortVodUpload(ctx, req)
+}
+
 func (s *BffService) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPlaybackRequest) (*bffwebv1.GetVodPlaybackResponse, error) {
 	return s.uc.GetVodPlayback(ctx, req)
 }

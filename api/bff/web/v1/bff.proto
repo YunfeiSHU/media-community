@@ -27,16 +27,58 @@ message CreateVodUploadResponse {
   string tus_endpoint = 4;
   string raw_object_key = 5;
   int64 expires_at_unix = 6;
+  string upload_mode = 7;
+  string upload_id = 8;
+  int64 part_size_bytes = 9;
+  int32 total_parts = 10;
+  bool resumed = 11;
+  repeated vod.v1.UploadedPart uploaded_parts = 12;
 }
 
 message CompleteVodUploadRequest {
   string video_id = 1;
   string raw_object_key = 2;
+  string upload_id = 3;
+  repeated vod.v1.UploadedPart parts = 4;
 }
 
 message CompleteVodUploadResponse {
   string workflow_id = 1;
   vod.v1.VideoStatus status = 2;
+}
+
+message SignVodUploadPartsRequest {
+  string video_id = 1;
+  string upload_id = 2;
+  repeated int32 part_numbers = 3;
+}
+
+message SignVodUploadPartsResponse {
+  string video_id = 1;
+  string upload_id = 2;
+  repeated vod.v1.SignedUploadPart parts = 3;
+}
+
+message ListVodUploadPartsRequest {
+  string video_id = 1;
+  string upload_id = 2;
+}
+
+message ListVodUploadPartsResponse {
+  string video_id = 1;
+  string upload_id = 2;
+  int64 part_size_bytes = 3;
+  int32 total_parts = 4;
+  repeated vod.v1.UploadedPart parts = 5;
+}
+
+message AbortVodUploadRequest {
+  string video_id = 1;
+  string upload_id = 2;
+}
+
+message AbortVodUploadResponse {
+  bool aborted = 1;
 }
 
 message GetVodPlaybackRequest {
@@ -180,6 +222,26 @@ service BffWebService {
   rpc CompleteVodUpload(CompleteVodUploadRequest) returns (CompleteVodUploadResponse) {
     option (google.api.http) = {
       post: "/api/v1/vod/videos/{video_id}/complete"
+      body: "*"
+    };
+  }
+
+  rpc SignVodUploadParts(SignVodUploadPartsRequest) returns (SignVodUploadPartsResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/vod/uploads/{video_id}/parts/sign"
+      body: "*"
+    };
+  }
+
+  rpc ListVodUploadParts(ListVodUploadPartsRequest) returns (ListVodUploadPartsResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/vod/uploads/{video_id}/parts"
+    };
+  }
+
+  rpc AbortVodUpload(AbortVodUploadRequest) returns (AbortVodUploadResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/vod/uploads/{video_id}/abort"
       body: "*"
     };
   }

@@ -79,6 +79,11 @@ func callerUID(ctx context.Context) (string, bool) {
 
 // CreateVodUpload forwards upload session creation with authenticated owner_uid.
 func (uc *BffUsecase) CreateVodUpload(ctx context.Context, req *bffwebv1.CreateVodUploadRequest) (*bffwebv1.CreateVodUploadResponse, error) {
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Vod.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
 		OwnerUid:  uid,
@@ -98,14 +103,27 @@ func (uc *BffUsecase) CreateVodUpload(ctx context.Context, req *bffwebv1.CreateV
 		TusEndpoint:   resp.GetTusEndpoint(),
 		RawObjectKey:  resp.GetRawObjectKey(),
 		ExpiresAtUnix: resp.GetExpiresAtUnix(),
+		UploadMode:    resp.GetUploadMode(),
+		UploadId:      resp.GetUploadId(),
+		PartSizeBytes: resp.GetPartSizeBytes(),
+		TotalParts:    resp.GetTotalParts(),
+		Resumed:       resp.GetResumed(),
+		UploadedParts: resp.GetUploadedParts(),
 	}, nil
 }
 
 // CompleteVodUpload completes an upload and triggers transcode.
 func (uc *BffUsecase) CompleteVodUpload(ctx context.Context, req *bffwebv1.CompleteVodUploadRequest) (*bffwebv1.CompleteVodUploadResponse, error) {
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	resp, err := uc.clients.Vod.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:      req.GetVideoId(),
 		RawObjectKey: req.GetRawObjectKey(),
+		UploadId:     req.GetUploadId(),
+		Parts:        req.GetParts(),
 	})
 	if err != nil {
 		return nil, err
@@ -114,6 +132,89 @@ func (uc *BffUsecase) CompleteVodUpload(ctx context.Context, req *bffwebv1.Compl
 		WorkflowId: resp.GetWorkflowId(),
 		Status:     resp.GetStatus(),
 	}, nil
+}
+
+// SignVodUploadParts issues presigned part URLs for a multipart upload owned by the caller.
+func (uc *BffUsecase) SignVodUploadParts(ctx context.Context, req *bffwebv1.SignVodUploadPartsRequest) (*bffwebv1.SignVodUploadPartsResponse, error) {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if len(req.GetPartNumbers()) == 0 {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("part_numbers is required")
+	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.SignUploadParts(ctx, &vodv1.SignUploadPartsRequest{
+		VideoId:     videoID,
+		OwnerUid:    uid,
+		UploadId:    req.GetUploadId(),
+		PartNumbers: req.GetPartNumbers(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.SignVodUploadPartsResponse{
+		VideoId:  resp.GetVideoId(),
+		UploadId: resp.GetUploadId(),
+		Parts:    resp.GetParts(),
+	}, nil
+}
+
+// ListVodUploadParts lists already-uploaded parts for a multipart upload owned by the caller.
+func (uc *BffUsecase) ListVodUploadParts(ctx context.Context, req *bffwebv1.ListVodUploadPartsRequest) (*bffwebv1.ListVodUploadPartsResponse, error) {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.ListUploadParts(ctx, &vodv1.ListUploadPartsRequest{
+		VideoId:  videoID,
+		OwnerUid: uid,
+		UploadId: req.GetUploadId(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ListVodUploadPartsResponse{
+		VideoId:       resp.GetVideoId(),
+		UploadId:      resp.GetUploadId(),
+		PartSizeBytes: resp.GetPartSizeBytes(),
+		TotalParts:    resp.GetTotalParts(),
+		Parts:         resp.GetParts(),
+	}, nil
+}
+
+// AbortVodUpload aborts a multipart upload owned by the caller and releases S3 fragments.
+func (uc *BffUsecase) AbortVodUpload(ctx context.Context, req *bffwebv1.AbortVodUploadRequest) (*bffwebv1.AbortVodUploadResponse, error) {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Vod.AbortUpload(ctx, &vodv1.AbortUploadRequest{
+		VideoId:  videoID,
+		OwnerUid: uid,
+		UploadId: req.GetUploadId(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.AbortVodUploadResponse{Aborted: resp.GetAborted()}, nil
 }
 
 // ListVodVideos lists ready VOD assets.

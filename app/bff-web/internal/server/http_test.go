@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
+	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/bff-web/internal/biz"
 	"github.com/media-project/media-project/app/bff-web/internal/server"
 	"github.com/media-project/media-project/app/bff-web/internal/service"
@@ -75,6 +77,358 @@ func TestBffHTTPServer_EnterRoomRouteAndJWT(t *testing.T) {
 	if parsed.GetRoom() == nil || parsed.GetRoom().GetRoomId() != "r100" {
 		t.Fatalf("unexpected room payload: %+v", parsed.GetRoom())
 	}
+}
+
+type routeMockVod struct {
+	vodv1.VodServiceClient
+	createResp      *vodv1.CreateUploadSessionResponse
+	completeResp    *vodv1.CompleteUploadResponse
+	signResp        *vodv1.SignUploadPartsResponse
+	listResp        *vodv1.ListUploadPartsResponse
+	abortResp       *vodv1.AbortUploadResponse
+	lastCreateReq   *vodv1.CreateUploadSessionRequest
+	lastCompleteReq *vodv1.CompleteUploadRequest
+	lastSignReq     *vodv1.SignUploadPartsRequest
+	lastListReq     *vodv1.ListUploadPartsRequest
+	lastAbortReq    *vodv1.AbortUploadRequest
+	err             error
+}
+
+func (m *routeMockVod) CreateUploadSession(_ context.Context, req *vodv1.CreateUploadSessionRequest, _ ...grpc.CallOption) (*vodv1.CreateUploadSessionResponse, error) {
+	m.lastCreateReq = req
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.createResp != nil {
+		return m.createResp, nil
+	}
+	return &vodv1.CreateUploadSessionResponse{}, nil
+}
+
+func (m *routeMockVod) CompleteUpload(_ context.Context, req *vodv1.CompleteUploadRequest, _ ...grpc.CallOption) (*vodv1.CompleteUploadResponse, error) {
+	m.lastCompleteReq = req
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.completeResp != nil {
+		return m.completeResp, nil
+	}
+	return &vodv1.CompleteUploadResponse{}, nil
+}
+
+func (m *routeMockVod) SignUploadParts(_ context.Context, req *vodv1.SignUploadPartsRequest, _ ...grpc.CallOption) (*vodv1.SignUploadPartsResponse, error) {
+	m.lastSignReq = req
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.signResp != nil {
+		return m.signResp, nil
+	}
+	return &vodv1.SignUploadPartsResponse{}, nil
+}
+
+func (m *routeMockVod) ListUploadParts(_ context.Context, req *vodv1.ListUploadPartsRequest, _ ...grpc.CallOption) (*vodv1.ListUploadPartsResponse, error) {
+	m.lastListReq = req
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.listResp != nil {
+		return m.listResp, nil
+	}
+	return &vodv1.ListUploadPartsResponse{}, nil
+}
+
+func (m *routeMockVod) AbortUpload(_ context.Context, req *vodv1.AbortUploadRequest, _ ...grpc.CallOption) (*vodv1.AbortUploadResponse, error) {
+	m.lastAbortReq = req
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.abortResp != nil {
+		return m.abortResp, nil
+	}
+	return &vodv1.AbortUploadResponse{}, nil
+}
+
+func signVodRouteToken(t *testing.T, secret, uid string) string {
+	t.Helper()
+	tok, err := middleware.SignJWT(middleware.UserClaims{
+		UserID:  uid,
+		Role:    "uploader",
+		ExpUnix: time.Now().Add(time.Hour).Unix(),
+	}, secret)
+	if err != nil {
+		t.Fatalf("SignJWT failed: %v", err)
+	}
+	return tok
+}
+
+func readAll(t *testing.T, resp *http.Response) []byte {
+	t.Helper()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body failed: %v", err)
+	}
+	return body
+}
+
+func TestBffHTTPServer_VodMultipartRoutes(t *testing.T) {
+	const secret = "http-vod-multipart-secret"
+	const tokenUID = "u-http-vod"
+	token := signVodRouteToken(t, secret, tokenUID)
+
+	newServer := func(vod *routeMockVod) *httptest.Server {
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Vod: vod})
+		srv := server.NewHTTPServer(":0", secret, false, service.NewBffService(uc))
+		return httptest.NewServer(http.HandlerFunc(srv.ServeHTTP))
+	}
+
+	t.Run("POST /api/v1/vod/uploads multipart response", func(t *testing.T) {
+		vod := &routeMockVod{
+			createResp: &vodv1.CreateUploadSessionResponse{
+				VideoId:       "vid_http_mp",
+				InstantHit:    false,
+				RawObjectKey:  "raw/u-http-vod/vid_http_mp.mp4",
+				ExpiresAtUnix: 1_700_001_000,
+				UploadMode:    "multipart",
+				UploadId:      "upload-http-1",
+				PartSizeBytes: 8 * 1024 * 1024,
+				TotalParts:    4,
+				Resumed:       true,
+				UploadedParts: []*vodv1.UploadedPart{{PartNumber: 1, Etag: "etag-1", SizeBytes: 8 * 1024 * 1024}},
+			},
+		}
+		srv := newServer(vod)
+		defer srv.Close()
+
+		body, err := protojson.Marshal(&bffwebv1.CreateVodUploadRequest{
+			Title:     "HTTP Multipart",
+			Filename:  "multipart.mp4",
+			SizeBytes: 30 * 1024 * 1024,
+			Sha256:    "abc123",
+		})
+		if err != nil {
+			t.Fatalf("protojson marshal failed: %v", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/vod/uploads", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		var parsed bffwebv1.CreateVodUploadResponse
+		if err := protojson.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v", err)
+		}
+		if parsed.GetUploadMode() != "multipart" || parsed.GetUploadId() != "upload-http-1" ||
+			parsed.GetPartSizeBytes() != 8*1024*1024 || parsed.GetTotalParts() != 4 || !parsed.GetResumed() {
+			t.Fatalf("unexpected multipart response: %+v", &parsed)
+		}
+		if len(parsed.GetUploadedParts()) != 1 || parsed.GetUploadedParts()[0].GetPartNumber() != 1 ||
+			parsed.GetUploadedParts()[0].GetEtag() != "etag-1" {
+			t.Fatalf("unexpected uploaded_parts: %+v", parsed.GetUploadedParts())
+		}
+		if vod.lastCreateReq.GetOwnerUid() != tokenUID || vod.lastCreateReq.GetTitle() != "HTTP Multipart" ||
+			vod.lastCreateReq.GetFilename() != "multipart.mp4" || vod.lastCreateReq.GetSizeBytes() != 30*1024*1024 ||
+			vod.lastCreateReq.GetSha256() != "abc123" {
+			t.Fatalf("create request fields not forwarded: %+v", vod.lastCreateReq)
+		}
+	})
+
+	t.Run("POST /api/v1/vod/uploads/{video_id}/parts/sign", func(t *testing.T) {
+		vod := &routeMockVod{
+			signResp: &vodv1.SignUploadPartsResponse{
+				VideoId:  "vid_sign",
+				UploadId: "upload-sign",
+				Parts: []*vodv1.SignedUploadPart{
+					{PartNumber: 1, UploadUrl: "http://minio/part1", ExpiresAtUnix: 1_700_002_000},
+					{PartNumber: 2, UploadUrl: "http://minio/part2", ExpiresAtUnix: 1_700_002_000},
+				},
+			},
+		}
+		srv := newServer(vod)
+		defer srv.Close()
+
+		body, err := protojson.Marshal(&bffwebv1.SignVodUploadPartsRequest{
+			UploadId:    "upload-sign",
+			PartNumbers: []int32{1, 2},
+		})
+		if err != nil {
+			t.Fatalf("protojson marshal failed: %v", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/vod/uploads/vid_sign/parts/sign", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		var parsed bffwebv1.SignVodUploadPartsResponse
+		if err := protojson.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v", err)
+		}
+		if parsed.GetVideoId() != "vid_sign" || parsed.GetUploadId() != "upload-sign" || len(parsed.GetParts()) != 2 {
+			t.Fatalf("unexpected sign response: %+v", &parsed)
+		}
+		if parsed.GetParts()[1].GetPartNumber() != 2 || parsed.GetParts()[1].GetUploadUrl() != "http://minio/part2" {
+			t.Fatalf("unexpected signed parts: %+v", parsed.GetParts())
+		}
+		if vod.lastSignReq.GetOwnerUid() != tokenUID || vod.lastSignReq.GetVideoId() != "vid_sign" ||
+			vod.lastSignReq.GetUploadId() != "upload-sign" || len(vod.lastSignReq.GetPartNumbers()) != 2 ||
+			vod.lastSignReq.GetPartNumbers()[0] != 1 || vod.lastSignReq.GetPartNumbers()[1] != 2 {
+			t.Fatalf("sign request fields not forwarded: %+v", vod.lastSignReq)
+		}
+	})
+
+	t.Run("GET /api/v1/vod/uploads/{video_id}/parts", func(t *testing.T) {
+		vod := &routeMockVod{
+			listResp: &vodv1.ListUploadPartsResponse{
+				VideoId:       "vid_list_http",
+				UploadId:      "upload-list-http",
+				PartSizeBytes: 8 * 1024 * 1024,
+				TotalParts:    3,
+				Parts: []*vodv1.UploadedPart{
+					{PartNumber: 1, Etag: "etag-1", SizeBytes: 8 * 1024 * 1024},
+				},
+			},
+		}
+		srv := newServer(vod)
+		defer srv.Close()
+
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/vod/uploads/vid_list_http/parts?upload_id=upload-list-http", nil)
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		var parsed bffwebv1.ListVodUploadPartsResponse
+		if err := protojson.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v", err)
+		}
+		if parsed.GetVideoId() != "vid_list_http" || parsed.GetUploadId() != "upload-list-http" ||
+			parsed.GetPartSizeBytes() != 8*1024*1024 || parsed.GetTotalParts() != 3 || len(parsed.GetParts()) != 1 {
+			t.Fatalf("unexpected list response: %+v", &parsed)
+		}
+		if parsed.GetParts()[0].GetPartNumber() != 1 || parsed.GetParts()[0].GetEtag() != "etag-1" {
+			t.Fatalf("unexpected uploaded parts: %+v", parsed.GetParts())
+		}
+		if vod.lastListReq.GetOwnerUid() != tokenUID || vod.lastListReq.GetVideoId() != "vid_list_http" ||
+			vod.lastListReq.GetUploadId() != "upload-list-http" {
+			t.Fatalf("list request fields not forwarded: %+v", vod.lastListReq)
+		}
+	})
+
+	t.Run("POST /api/v1/vod/videos/{video_id}/complete with parts", func(t *testing.T) {
+		vod := &routeMockVod{
+			completeResp: &vodv1.CompleteUploadResponse{
+				WorkflowId: "wf-http-1",
+				Status:     vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING,
+			},
+		}
+		srv := newServer(vod)
+		defer srv.Close()
+
+		body, err := protojson.Marshal(&bffwebv1.CompleteVodUploadRequest{
+			RawObjectKey: "raw/u-http-vod/vid_complete.mp4",
+			UploadId:     "upload-complete",
+			Parts: []*vodv1.UploadedPart{
+				{PartNumber: 1, Etag: "etag-1"},
+				{PartNumber: 2, Etag: "etag-2"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("protojson marshal failed: %v", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/vod/videos/vid_complete/complete", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		var parsed bffwebv1.CompleteVodUploadResponse
+		if err := protojson.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v", err)
+		}
+		if parsed.GetWorkflowId() != "wf-http-1" || parsed.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING {
+			t.Fatalf("unexpected complete response: %+v", &parsed)
+		}
+		if vod.lastCompleteReq.GetVideoId() != "vid_complete" ||
+			vod.lastCompleteReq.GetRawObjectKey() != "raw/u-http-vod/vid_complete.mp4" ||
+			vod.lastCompleteReq.GetUploadId() != "upload-complete" || len(vod.lastCompleteReq.GetParts()) != 2 {
+			t.Fatalf("complete request fields not forwarded: %+v", vod.lastCompleteReq)
+		}
+		if vod.lastCompleteReq.GetParts()[0].GetPartNumber() != 1 || vod.lastCompleteReq.GetParts()[0].GetEtag() != "etag-1" ||
+			vod.lastCompleteReq.GetParts()[1].GetPartNumber() != 2 || vod.lastCompleteReq.GetParts()[1].GetEtag() != "etag-2" {
+			t.Fatalf("complete parts not forwarded: %+v", vod.lastCompleteReq.GetParts())
+		}
+	})
+
+	t.Run("POST /api/v1/vod/uploads/{video_id}/abort", func(t *testing.T) {
+		vod := &routeMockVod{
+			abortResp: &vodv1.AbortUploadResponse{Aborted: true},
+		}
+		srv := newServer(vod)
+		defer srv.Close()
+
+		body, err := protojson.Marshal(&bffwebv1.AbortVodUploadRequest{UploadId: "upload-abort"})
+		if err != nil {
+			t.Fatalf("protojson marshal failed: %v", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/vod/uploads/vid_abort/abort", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d", resp.StatusCode)
+		}
+		var parsed bffwebv1.AbortVodUploadResponse
+		if err := protojson.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v", err)
+		}
+		if !parsed.GetAborted() {
+			t.Fatalf("expected aborted=true, got %+v", &parsed)
+		}
+		if vod.lastAbortReq.GetOwnerUid() != tokenUID || vod.lastAbortReq.GetVideoId() != "vid_abort" ||
+			vod.lastAbortReq.GetUploadId() != "upload-abort" {
+			t.Fatalf("abort request fields not forwarded: %+v", vod.lastAbortReq)
+		}
+	})
 }
 
 type routeMockLive struct {
