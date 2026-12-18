@@ -26,6 +26,18 @@ func (s *VodService) CompleteUpload(ctx context.Context, req *vodv1.CompleteUplo
 	return s.uc.CompleteUpload(ctx, req)
 }
 
+func (s *VodService) SignUploadParts(ctx context.Context, req *vodv1.SignUploadPartsRequest) (*vodv1.SignUploadPartsResponse, error) {
+	return s.uc.SignUploadParts(ctx, req)
+}
+
+func (s *VodService) ListUploadParts(ctx context.Context, req *vodv1.ListUploadPartsRequest) (*vodv1.ListUploadPartsResponse, error) {
+	return s.uc.ListUploadParts(ctx, req)
+}
+
+func (s *VodService) AbortUpload(ctx context.Context, req *vodv1.AbortUploadRequest) (*vodv1.AbortUploadResponse, error) {
+	return s.uc.AbortUpload(ctx, req)
+}
+
 func (s *VodService) GetVideo(ctx context.Context, req *vodv1.GetVideoRequest) (*vodv1.GetVideoResponse, error) {
 	v, err := s.uc.GetVideo(ctx, req.GetVideoId())
 	if err != nil {

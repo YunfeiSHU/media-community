@@ -50,11 +50,68 @@ message CreateUploadSessionResponse {
   string tus_endpoint = 4;
   string raw_object_key = 5;
   int64 expires_at_unix = 6;
+  string upload_mode = 7;
+  string upload_id = 8;
+  int64 part_size_bytes = 9;
+  int32 total_parts = 10;
+  bool resumed = 11;
+  repeated UploadedPart uploaded_parts = 12;
 }
 
 message CompleteUploadRequest {
   string video_id = 1;
   string raw_object_key = 2;
+  string upload_id = 3;
+  repeated UploadedPart parts = 4;
+}
+
+message UploadedPart {
+  int32 part_number = 1;
+  string etag = 2;
+  int64 size_bytes = 3;
+}
+
+message SignedUploadPart {
+  int32 part_number = 1;
+  string upload_url = 2;
+  int64 expires_at_unix = 3;
+}
+
+message SignUploadPartsRequest {
+  string video_id = 1;
+  string owner_uid = 2;
+  string upload_id = 3;
+  repeated int32 part_numbers = 4;
+}
+
+message SignUploadPartsResponse {
+  string video_id = 1;
+  string upload_id = 2;
+  repeated SignedUploadPart parts = 3;
+}
+
+message ListUploadPartsRequest {
+  string video_id = 1;
+  string owner_uid = 2;
+  string upload_id = 3;
+}
+
+message ListUploadPartsResponse {
+  string video_id = 1;
+  string upload_id = 2;
+  int64 part_size_bytes = 3;
+  int32 total_parts = 4;
+  repeated UploadedPart parts = 5;
+}
+
+message AbortUploadRequest {
+  string video_id = 1;
+  string owner_uid = 2;
+  string upload_id = 3;
+}
+
+message AbortUploadResponse {
+  bool aborted = 1;
 }
 
 message CompleteUploadResponse {
@@ -167,6 +224,9 @@ message ClearWatchHistoryResponse {
 service VodService {
   rpc CreateUploadSession(CreateUploadSessionRequest) returns (CreateUploadSessionResponse);
   rpc CompleteUpload(CompleteUploadRequest) returns (CompleteUploadResponse);
+  rpc SignUploadParts(SignUploadPartsRequest) returns (SignUploadPartsResponse);
+  rpc ListUploadParts(ListUploadPartsRequest) returns (ListUploadPartsResponse);
+  rpc AbortUpload(AbortUploadRequest) returns (AbortUploadResponse);
   rpc GetVideo(GetVideoRequest) returns (GetVideoResponse);
   rpc ListVideos(ListVideosRequest) returns (ListVideosResponse);
   rpc UpdateTranscodeResult(UpdateTranscodeResultRequest) returns (UpdateTranscodeResultResponse);

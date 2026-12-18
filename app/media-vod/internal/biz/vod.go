@@ -57,21 +57,30 @@ type WorkflowClient interface {
 
 // VodUsecase implements VOD domain logic decoupled from storage and media engines.
 type VodUsecase struct {
-	repo     VodRepo
-	signer   StorageSigner
-	workflow WorkflowClient
-	auditor  moderation.ContentAuditor
-	nowFn    func() time.Time
+	repo                    VodRepo
+	signer                  StorageSigner
+	workflow                WorkflowClient
+	auditor                 moderation.ContentAuditor
+	nowFn                   func() time.Time
+	multipartStorage        MultipartStorageClient
+	multipartThresholdBytes int64
+	multipartPartSizeBytes  int64
 }
 
 // NewVodUsecase constructs a VodUsecase.
 func NewVodUsecase(repo VodRepo, signer StorageSigner, workflow WorkflowClient) *VodUsecase {
-	return &VodUsecase{
-		repo:     repo,
-		signer:   signer,
-		workflow: workflow,
-		nowFn:    time.Now,
+	uc := &VodUsecase{
+		repo:                    repo,
+		signer:                  signer,
+		workflow:                workflow,
+		nowFn:                   time.Now,
+		multipartThresholdBytes: DefaultMultipartThresholdBytes,
+		multipartPartSizeBytes:  DefaultMultipartPartSizeBytes,
 	}
+	if client, ok := signer.(MultipartStorageClient); ok && client != nil {
+		uc.multipartStorage = client
+	}
+	return uc
 }
 
 // WithContentAuditor configures the optional media content auditor used by
@@ -129,8 +138,100 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		}
 	}
 
+	nowFn := uc.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	plan := uc.detectUploadMode(req.GetSizeBytes())
+	multipartClient, hasMultipart := uc.multipartStorageClient()
+	if plan.Mode == UploadModeMultipart && hasMultipart {
+		if store, ok := uc.multipartSessionStore(); ok && strings.TrimSpace(req.GetSha256()) != "" {
+			resumed, err := store.FindResumableMultipartSession(
+				ctx,
+				req.GetOwnerUid(),
+				strings.TrimSpace(req.GetSha256()),
+				req.GetSizeBytes(),
+				now,
+			)
+			if err == nil && resumed != nil && resumed.UploadID != "" && resumed.RawObjectKey != "" {
+				parts, listErr := multipartClient.ListParts(ctx, resumed.RawObjectKey, resumed.UploadID)
+				if listErr == nil {
+					return &vodv1.CreateUploadSessionResponse{
+						VideoId:       resumed.VideoID,
+						UploadMode:    UploadModeMultipart,
+						UploadId:      resumed.UploadID,
+						PartSizeBytes: resumed.PartSizeBytes,
+						TotalParts:    resumed.TotalParts,
+						Resumed:       true,
+						UploadedParts: sortUploadedParts(parts),
+						RawObjectKey:  resumed.RawObjectKey,
+						ExpiresAtUnix: resumed.ExpiresAt.Unix(),
+					}, nil
+				}
+				// The persisted uploadId is gone in MinIO: gracefully create a new
+				// multipart session below instead of failing the request.
+			}
+		}
+
+		videoID := "vid_" + randomHex(8)
+		asset := &vodv1.VideoAsset{
+			VideoId:       videoID,
+			OwnerUid:      req.GetOwnerUid(),
+			Title:         req.GetTitle(),
+			Status:        vodv1.VideoStatus_VIDEO_STATUS_UPLOADING,
+			AuditStatus:   commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_PENDING,
+			DrmEnabled:    req.GetEnableDrm(),
+			CreatedAtUnix: now.Unix(),
+		}
+		if err := uc.repo.CreateVideo(ctx, asset); err != nil {
+			return nil, err
+		}
+		if shaStore, ok := uc.repo.(OptionalVideoSHAStore); ok && req.GetSha256() != "" {
+			if err := shaStore.SetVideoSHA256(ctx, videoID, req.GetSha256()); err != nil {
+				return nil, err
+			}
+		}
+
+		rawKey := defaultRawObjectKey(req.GetOwnerUid(), videoID, req.GetFilename())
+		uploadID, err := multipartClient.CreateMultipartUpload(ctx, rawKey, detectUploadContentType(req.GetFilename()))
+		if err != nil {
+			return nil, err
+		}
+		expiresAt := now.Add(multipartUploadSessionTTL)
+		record := MultipartSessionRecord{
+			VideoID:       videoID,
+			OwnerUID:      req.GetOwnerUid(),
+			RawObjectKey:  rawKey,
+			SizeBytes:     req.GetSizeBytes(),
+			UploadMode:    UploadModeMultipart,
+			UploadID:      uploadID,
+			PartSizeBytes: plan.PartSizeBytes,
+			TotalParts:    plan.TotalParts,
+			SHA256:        strings.TrimSpace(req.GetSha256()),
+			Completed:     false,
+			ExpiresAt:     expiresAt,
+			CreatedAt:     now,
+		}
+		if store, ok := uc.multipartSessionStore(); ok {
+			if err := store.SaveMultipartUploadSession(ctx, record); err != nil {
+				return nil, err
+			}
+		} else if err := uc.repo.SaveUploadSession(ctx, videoID, req.GetOwnerUid(), rawKey, req.GetSizeBytes(), expiresAt); err != nil {
+			return nil, err
+		}
+		return &vodv1.CreateUploadSessionResponse{
+			VideoId:       videoID,
+			UploadMode:    UploadModeMultipart,
+			UploadId:      uploadID,
+			PartSizeBytes: plan.PartSizeBytes,
+			TotalParts:    plan.TotalParts,
+			RawObjectKey:  rawKey,
+			ExpiresAtUnix: expiresAt.Unix(),
+		}, nil
+	}
+
 	videoID := "vid_" + randomHex(8)
-	now := uc.nowFn()
 	asset := &vodv1.VideoAsset{
 		VideoId:       videoID,
 		OwnerUid:      req.GetOwnerUid(),
@@ -160,6 +261,7 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	return &vodv1.CreateUploadSessionResponse{
 		VideoId:       videoID,
 		InstantHit:    false,
+		UploadMode:    UploadModeSingle,
 		UploadUrl:     presign.UploadURL,
 		TusEndpoint:   presign.TusEndpoint,
 		RawObjectKey:  presign.RawObjectKey,
@@ -169,17 +271,103 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 
 // CompleteUpload marks the upload finished and starts the Temporal transcode DAG.
 func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUploadRequest) (*vodv1.CompleteUploadResponse, error) {
-	if req.GetVideoId() == "" || req.GetRawObjectKey() == "" {
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
 	}
-	asset, err := uc.repo.GetVideo(ctx, req.GetVideoId())
+	asset, err := uc.repo.GetVideo(ctx, videoID)
 	if err != nil {
 		return nil, err
 	}
-	if err := uc.repo.MarkUploadCompleted(ctx, req.GetVideoId()); err != nil {
+
+	var session *MultipartSessionRecord
+	if store, ok := uc.multipartSessionStore(); ok {
+		if rec, getErr := store.GetUploadSession(ctx, videoID); getErr == nil {
+			session = rec
+		} else if !commonv1.IsErrorReasonVideoNotFound(getErr) {
+			return nil, getErr
+		}
+	}
+	isMultipart := strings.TrimSpace(req.GetUploadId()) != "" ||
+		(session != nil && session.UploadMode == UploadModeMultipart)
+
+	if !isMultipart {
+		rawKey := strings.TrimSpace(req.GetRawObjectKey())
+		if rawKey == "" {
+			return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
+		}
+		if err := uc.repo.MarkUploadCompleted(ctx, videoID); err != nil {
+			return nil, err
+		}
+		wfID, err := uc.workflow.StartVodTranscodeDAG(ctx, videoID, rawKey, asset.GetDrmEnabled())
+		if err != nil {
+			return nil, err
+		}
+		return &vodv1.CompleteUploadResponse{
+			WorkflowId: wfID,
+			Status:     vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING,
+		}, nil
+	}
+
+	client, ok := uc.multipartStorageClient()
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonUnspecified("multipart storage is not configured")
+	}
+	uploadID := strings.TrimSpace(req.GetUploadId())
+	rawKey := strings.TrimSpace(req.GetRawObjectKey())
+	var totalParts int32
+	if session != nil && session.UploadMode == UploadModeMultipart && session.UploadID != "" {
+		if uploadID == "" {
+			uploadID = session.UploadID
+		} else if uploadID != session.UploadID {
+			return nil, commonv1.ErrorErrorReasonInvalidArgument("upload_id does not match upload session")
+		}
+		if session.RawObjectKey != "" {
+			rawKey = session.RawObjectKey
+		}
+		totalParts = session.TotalParts
+	} else if session != nil && rawKey == "" {
+		rawKey = session.RawObjectKey
+	}
+	if uploadID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload_id is required")
+	}
+	if rawKey == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
+	}
+	if session != nil && session.Completed {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload session already completed")
+	}
+
+	requestParts := req.GetParts()
+	needListParts := len(requestParts) == 0
+	if !needListParts {
+		for _, part := range requestParts {
+			if part == nil || strings.TrimSpace(part.GetEtag()) == "" {
+				needListParts = true
+				break
+			}
+		}
+	}
+	var authoritative []*vodv1.UploadedPart
+	if needListParts {
+		authoritative, err = client.ListParts(ctx, rawKey, uploadID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	parts, err := mergeMultipartParts(requestParts, authoritative, totalParts)
+	if err != nil {
 		return nil, err
 	}
-	wfID, err := uc.workflow.StartVodTranscodeDAG(ctx, req.GetVideoId(), req.GetRawObjectKey(), asset.GetDrmEnabled())
+	if _, err := client.CompleteMultipartUpload(ctx, rawKey, uploadID, parts); err != nil {
+		return nil, err
+	}
+
+	if err := uc.repo.MarkUploadCompleted(ctx, videoID); err != nil {
+		return nil, err
+	}
+	wfID, err := uc.workflow.StartVodTranscodeDAG(ctx, videoID, rawKey, asset.GetDrmEnabled())
 	if err != nil {
 		return nil, err
 	}

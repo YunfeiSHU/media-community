@@ -11,12 +11,10 @@ import (
 	"log"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -69,57 +67,7 @@ func envOr(k, def string) string {
 
 // PresignS3URL generates an AWS Signature Version 4 presigned URL for MinIO/S3.
 func PresignS3URL(method, baseEndpoint, accessKey, secretKey, region, bucket, objectKey string, expires time.Duration, now time.Time) (string, error) {
-	parsed, err := url.Parse(strings.TrimRight(baseEndpoint, "/"))
-	if err != nil || parsed.Host == "" {
-		return "", fmt.Errorf("minio: invalid endpoint %q", baseEndpoint)
-	}
-	if accessKey == "" || secretKey == "" {
-		return "", fmt.Errorf("minio: access key and secret key are required")
-	}
-	if region == "" {
-		region = "us-east-1"
-	}
-	sec := int64(expires.Seconds())
-	if sec <= 0 {
-		sec = 900
-	}
-	utc := now.UTC()
-	amzDate := utc.Format("20060102T150405Z")
-	dateStamp := utc.Format("20060102")
-	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
-
-	canonicalURI := encodeS3Path(bucket, objectKey)
-	params := []struct{ k, v string }{
-		{"X-Amz-Algorithm", "AWS4-HMAC-SHA256"},
-		{"X-Amz-Credential", accessKey + "/" + scope},
-		{"X-Amz-Date", amzDate},
-		{"X-Amz-Expires", strconv.FormatInt(sec, 10)},
-		{"X-Amz-SignedHeaders", "host"},
-	}
-	sort.Slice(params, func(i, j int) bool { return params[i].k < params[j].k })
-	var qParts []string
-	for _, p := range params {
-		qParts = append(qParts, awsURIEncode(p.k, true)+"="+awsURIEncode(p.v, true))
-	}
-	canonicalQuery := strings.Join(qParts, "&")
-	canonicalHeaders := "host:" + parsed.Host + "\n"
-	canonicalRequest := strings.Join([]string{
-		strings.ToUpper(method),
-		canonicalURI,
-		canonicalQuery,
-		canonicalHeaders,
-		"host",
-		"UNSIGNED-PAYLOAD",
-	}, "\n")
-	stringToSign := strings.Join([]string{
-		"AWS4-HMAC-SHA256",
-		amzDate,
-		scope,
-		sha256HexString(canonicalRequest),
-	}, "\n")
-	signingKey := deriveSigV4Key(secretKey, dateStamp, region, "s3")
-	signature := hex.EncodeToString(hmacSHA256(signingKey, stringToSign))
-	return fmt.Sprintf("%s://%s%s?%s&X-Amz-Signature=%s", parsed.Scheme, parsed.Host, canonicalURI, canonicalQuery, signature), nil
+	return PresignS3URLWithQuery(method, baseEndpoint, accessKey, secretKey, region, bucket, objectKey, nil, expires, now)
 }
 
 // UploadFileToMinio streams a local file to MinIO using an AWS SigV4 presigned PUT URL.

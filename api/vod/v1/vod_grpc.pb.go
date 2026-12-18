@@ -21,6 +21,9 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	VodService_CreateUploadSession_FullMethodName    = "/vod.v1.VodService/CreateUploadSession"
 	VodService_CompleteUpload_FullMethodName         = "/vod.v1.VodService/CompleteUpload"
+	VodService_SignUploadParts_FullMethodName        = "/vod.v1.VodService/SignUploadParts"
+	VodService_ListUploadParts_FullMethodName        = "/vod.v1.VodService/ListUploadParts"
+	VodService_AbortUpload_FullMethodName            = "/vod.v1.VodService/AbortUpload"
 	VodService_GetVideo_FullMethodName               = "/vod.v1.VodService/GetVideo"
 	VodService_ListVideos_FullMethodName             = "/vod.v1.VodService/ListVideos"
 	VodService_UpdateTranscodeResult_FullMethodName  = "/vod.v1.VodService/UpdateTranscodeResult"
@@ -37,6 +40,9 @@ const (
 type VodServiceClient interface {
 	CreateUploadSession(ctx context.Context, in *CreateUploadSessionRequest, opts ...grpc.CallOption) (*CreateUploadSessionResponse, error)
 	CompleteUpload(ctx context.Context, in *CompleteUploadRequest, opts ...grpc.CallOption) (*CompleteUploadResponse, error)
+	SignUploadParts(ctx context.Context, in *SignUploadPartsRequest, opts ...grpc.CallOption) (*SignUploadPartsResponse, error)
+	ListUploadParts(ctx context.Context, in *ListUploadPartsRequest, opts ...grpc.CallOption) (*ListUploadPartsResponse, error)
+	AbortUpload(ctx context.Context, in *AbortUploadRequest, opts ...grpc.CallOption) (*AbortUploadResponse, error)
 	GetVideo(ctx context.Context, in *GetVideoRequest, opts ...grpc.CallOption) (*GetVideoResponse, error)
 	ListVideos(ctx context.Context, in *ListVideosRequest, opts ...grpc.CallOption) (*ListVideosResponse, error)
 	UpdateTranscodeResult(ctx context.Context, in *UpdateTranscodeResultRequest, opts ...grpc.CallOption) (*UpdateTranscodeResultResponse, error)
@@ -69,6 +75,36 @@ func (c *vodServiceClient) CompleteUpload(ctx context.Context, in *CompleteUploa
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CompleteUploadResponse)
 	err := c.cc.Invoke(ctx, VodService_CompleteUpload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) SignUploadParts(ctx context.Context, in *SignUploadPartsRequest, opts ...grpc.CallOption) (*SignUploadPartsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SignUploadPartsResponse)
+	err := c.cc.Invoke(ctx, VodService_SignUploadParts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) ListUploadParts(ctx context.Context, in *ListUploadPartsRequest, opts ...grpc.CallOption) (*ListUploadPartsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUploadPartsResponse)
+	err := c.cc.Invoke(ctx, VodService_ListUploadParts_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) AbortUpload(ctx context.Context, in *AbortUploadRequest, opts ...grpc.CallOption) (*AbortUploadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AbortUploadResponse)
+	err := c.cc.Invoke(ctx, VodService_AbortUpload_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +197,9 @@ func (c *vodServiceClient) ClearWatchHistory(ctx context.Context, in *ClearWatch
 type VodServiceServer interface {
 	CreateUploadSession(context.Context, *CreateUploadSessionRequest) (*CreateUploadSessionResponse, error)
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
+	SignUploadParts(context.Context, *SignUploadPartsRequest) (*SignUploadPartsResponse, error)
+	ListUploadParts(context.Context, *ListUploadPartsRequest) (*ListUploadPartsResponse, error)
+	AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error)
 	GetVideo(context.Context, *GetVideoRequest) (*GetVideoResponse, error)
 	ListVideos(context.Context, *ListVideosRequest) (*ListVideosResponse, error)
 	UpdateTranscodeResult(context.Context, *UpdateTranscodeResultRequest) (*UpdateTranscodeResultResponse, error)
@@ -184,6 +223,15 @@ func (UnimplementedVodServiceServer) CreateUploadSession(context.Context, *Creat
 }
 func (UnimplementedVodServiceServer) CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CompleteUpload not implemented")
+}
+func (UnimplementedVodServiceServer) SignUploadParts(context.Context, *SignUploadPartsRequest) (*SignUploadPartsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SignUploadParts not implemented")
+}
+func (UnimplementedVodServiceServer) ListUploadParts(context.Context, *ListUploadPartsRequest) (*ListUploadPartsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListUploadParts not implemented")
+}
+func (UnimplementedVodServiceServer) AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AbortUpload not implemented")
 }
 func (UnimplementedVodServiceServer) GetVideo(context.Context, *GetVideoRequest) (*GetVideoResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetVideo not implemented")
@@ -262,6 +310,60 @@ func _VodService_CompleteUpload_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VodServiceServer).CompleteUpload(ctx, req.(*CompleteUploadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_SignUploadParts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignUploadPartsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).SignUploadParts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_SignUploadParts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).SignUploadParts(ctx, req.(*SignUploadPartsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_ListUploadParts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUploadPartsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).ListUploadParts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_ListUploadParts_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).ListUploadParts(ctx, req.(*ListUploadPartsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_AbortUpload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AbortUploadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).AbortUpload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_AbortUpload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).AbortUpload(ctx, req.(*AbortUploadRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -424,6 +526,18 @@ var VodService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CompleteUpload",
 			Handler:    _VodService_CompleteUpload_Handler,
+		},
+		{
+			MethodName: "SignUploadParts",
+			Handler:    _VodService_SignUploadParts_Handler,
+		},
+		{
+			MethodName: "ListUploadParts",
+			Handler:    _VodService_ListUploadParts_Handler,
+		},
+		{
+			MethodName: "AbortUpload",
+			Handler:    _VodService_AbortUpload_Handler,
 		},
 		{
 			MethodName: "GetVideo",

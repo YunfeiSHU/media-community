@@ -26,6 +26,7 @@ var _ biz.VodRepo = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
 var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*PostgresVodRepo)(nil)
+var _ biz.MultipartSessionStore = (*PostgresVodRepo)(nil)
 
 // NewPostgresVodRepo wraps an existing pgxpool.Pool.
 func NewPostgresVodRepo(pool *pgxpool.Pool) *PostgresVodRepo {
@@ -263,6 +264,169 @@ func (r *PostgresVodRepo) SaveUploadSession(ctx context.Context, videoID, ownerU
 		return fmt.Errorf("vod: save upload session: %w", err)
 	}
 	return nil
+}
+
+const vodUploadSessionColumns = `session_id, video_id, owner_uid, raw_object_key, size_bytes,
+	completed, expires_at, created_at, upload_mode, multipart_upload_id,
+	part_size_bytes, total_parts, sha256`
+
+// SaveMultipartUploadSession persists a multipart upload session including its
+// MinIO UploadId, part layout and SHA256 for cross-refresh resume.
+func (r *PostgresVodRepo) SaveMultipartUploadSession(ctx context.Context, rec biz.MultipartSessionRecord) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	rec.VideoID = strings.TrimSpace(rec.VideoID)
+	if rec.VideoID == "" {
+		return errors.New("vod: video_id is required for multipart session")
+	}
+	if rec.SizeBytes < 0 {
+		rec.SizeBytes = 0
+	}
+	now := time.Now()
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	if rec.ExpiresAt.IsZero() {
+		rec.ExpiresAt = now.Add(24 * time.Hour)
+	}
+	if strings.TrimSpace(rec.UploadMode) == "" {
+		rec.UploadMode = biz.UploadModeMultipart
+	}
+	sessionID := strings.TrimSpace(rec.SessionID)
+	if sessionID == "" {
+		sessionID = "sess_" + randomIDHex(8)
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO vod.upload_sessions (
+			session_id, video_id, owner_uid, raw_object_key, size_bytes, completed,
+			expires_at, created_at, upload_mode, multipart_upload_id,
+			part_size_bytes, total_parts, sha256
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		sessionID,
+		rec.VideoID,
+		rec.OwnerUID,
+		rec.RawObjectKey,
+		rec.SizeBytes,
+		rec.Completed,
+		rec.ExpiresAt,
+		rec.CreatedAt,
+		rec.UploadMode,
+		rec.UploadID,
+		rec.PartSizeBytes,
+		rec.TotalParts,
+		rec.SHA256,
+	)
+	if err != nil {
+		return fmt.Errorf("vod: save multipart upload session: %w", err)
+	}
+	return nil
+}
+
+// GetUploadSession returns the latest upload session record for a video.
+func (r *PostgresVodRepo) GetUploadSession(ctx context.Context, videoID string) (*biz.MultipartSessionRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+vodUploadSessionColumns+` FROM vod.upload_sessions
+		 WHERE video_id = $1 ORDER BY created_at DESC LIMIT 1`,
+		strings.TrimSpace(videoID),
+	)
+	rec, err := scanUploadSession(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("upload session %s not found", videoID)
+		}
+		return nil, fmt.Errorf("vod: get upload session: %w", err)
+	}
+	return rec, nil
+}
+
+// FindResumableMultipartSession finds an incomplete, unexpired multipart session
+// back by (owner_uid, sha256, size_bytes); it uses the partial resume index.
+func (r *PostgresVodRepo) FindResumableMultipartSession(ctx context.Context, ownerUID, sha256 string, sizeBytes int64, now time.Time) (*biz.MultipartSessionRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+vodUploadSessionColumns+` FROM vod.upload_sessions
+		 WHERE owner_uid = $1 AND sha256 = $2 AND size_bytes = $3
+		   AND completed = FALSE AND multipart_upload_id <> ''
+		   AND upload_mode = $4 AND expires_at > $5
+		 ORDER BY created_at DESC LIMIT 1`,
+		strings.TrimSpace(ownerUID),
+		strings.TrimSpace(sha256),
+		sizeBytes,
+		biz.UploadModeMultipart,
+		now,
+	)
+	rec, err := scanUploadSession(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("no resumable multipart upload session")
+		}
+		return nil, fmt.Errorf("vod: find resumable multipart session: %w", err)
+	}
+	return rec, nil
+}
+
+// AbortUploadSession deletes the upload session and marks an uploading video FAILED.
+func (r *PostgresVodRepo) AbortUploadSession(ctx context.Context, videoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("vod: begin abort upload session tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		UPDATE vod.videos
+		SET status = $2, updated_at = NOW()
+		WHERE video_id = $1 AND status = $3`,
+		videoID,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_FAILED),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_UPLOADING),
+	); err != nil {
+		return fmt.Errorf("vod: mark video failed on abort: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM vod.upload_sessions WHERE video_id = $1`, videoID); err != nil {
+		return fmt.Errorf("vod: delete aborted upload session: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("vod: commit abort upload session: %w", err)
+	}
+	return nil
+}
+
+func scanUploadSession(row rowScanner) (*biz.MultipartSessionRecord, error) {
+	var rec biz.MultipartSessionRecord
+	if err := row.Scan(
+		&rec.SessionID,
+		&rec.VideoID,
+		&rec.OwnerUID,
+		&rec.RawObjectKey,
+		&rec.SizeBytes,
+		&rec.Completed,
+		&rec.ExpiresAt,
+		&rec.CreatedAt,
+		&rec.UploadMode,
+		&rec.UploadID,
+		&rec.PartSizeBytes,
+		&rec.TotalParts,
+		&rec.SHA256,
+	); err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 func (r *PostgresVodRepo) MarkUploadCompleted(ctx context.Context, videoID string) error {

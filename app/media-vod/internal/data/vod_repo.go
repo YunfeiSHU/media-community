@@ -28,10 +28,18 @@ type MemoryVodRepo struct {
 }
 
 type memoryUploadSession struct {
-	ownerUID  string
-	rawKey    string
-	completed bool
-	expiresAt time.Time
+	sessionID     string
+	ownerUID      string
+	rawKey        string
+	sizeBytes     int64
+	completed     bool
+	expiresAt     time.Time
+	createdAt     time.Time
+	uploadMode    string
+	uploadID      string
+	partSizeBytes int64
+	totalParts    int32
+	sha256        string
 }
 
 type memoryTierState struct {
@@ -59,6 +67,7 @@ func NewMemoryVodRepo() *MemoryVodRepo {
 
 var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*MemoryVodRepo)(nil)
+var _ biz.MultipartSessionStore = (*MemoryVodRepo)(nil)
 
 func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string) (*vodv1.VideoAsset, error) {
 	r.mu.RLock()
@@ -116,17 +125,137 @@ func (r *MemoryVodRepo) ListVideos(_ context.Context, ownerUID string, onlyReady
 	return filtered[start:end], total, nil
 }
 
-func (r *MemoryVodRepo) SaveUploadSession(_ context.Context, videoID, ownerUID, rawKey string, _ int64, expiresAt time.Time) error {
+func (r *MemoryVodRepo) SaveUploadSession(_ context.Context, videoID, ownerUID, rawKey string, sizeBytes int64, expiresAt time.Time) error {
 	if expiresAt.IsZero() {
 		expiresAt = time.Now().Add(15 * time.Minute)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sessions[videoID] = &memoryUploadSession{
-		ownerUID:  ownerUID,
-		rawKey:    rawKey,
-		completed: false,
-		expiresAt: expiresAt,
+		sessionID:  "sess_" + randomIDHex(8),
+		ownerUID:   ownerUID,
+		rawKey:     rawKey,
+		sizeBytes:  sizeBytes,
+		completed:  false,
+		expiresAt:  expiresAt,
+		createdAt:  time.Now(),
+		uploadMode: biz.UploadModeSingle,
+	}
+	return nil
+}
+
+// SaveMultipartUploadSession persists a multipart upload session for resume.
+func (r *MemoryVodRepo) SaveMultipartUploadSession(_ context.Context, rec biz.MultipartSessionRecord) error {
+	if strings.TrimSpace(rec.VideoID) == "" {
+		return fmt.Errorf("vod: video_id is required for multipart session")
+	}
+	now := time.Now()
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	if rec.ExpiresAt.IsZero() {
+		rec.ExpiresAt = now.Add(24 * time.Hour)
+	}
+	if rec.UploadMode == "" {
+		rec.UploadMode = biz.UploadModeMultipart
+	}
+	if rec.SessionID == "" {
+		rec.SessionID = "sess_" + randomIDHex(8)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sessions[rec.VideoID] = &memoryUploadSession{
+		sessionID:     rec.SessionID,
+		ownerUID:      rec.OwnerUID,
+		rawKey:        rec.RawObjectKey,
+		sizeBytes:     rec.SizeBytes,
+		completed:     rec.Completed,
+		expiresAt:     rec.ExpiresAt,
+		createdAt:     rec.CreatedAt,
+		uploadMode:    rec.UploadMode,
+		uploadID:      rec.UploadID,
+		partSizeBytes: rec.PartSizeBytes,
+		totalParts:    rec.TotalParts,
+		sha256:        rec.SHA256,
+	}
+	return nil
+}
+
+func memorySessionRecord(session *memoryUploadSession) *biz.MultipartSessionRecord {
+	if session == nil {
+		return nil
+	}
+	return &biz.MultipartSessionRecord{
+		SessionID:     session.sessionID,
+		VideoID:       "",
+		OwnerUID:      session.ownerUID,
+		RawObjectKey:  session.rawKey,
+		SizeBytes:     session.sizeBytes,
+		UploadMode:    session.uploadMode,
+		UploadID:      session.uploadID,
+		PartSizeBytes: session.partSizeBytes,
+		TotalParts:    session.totalParts,
+		SHA256:        session.sha256,
+		Completed:     session.completed,
+		ExpiresAt:     session.expiresAt,
+		CreatedAt:     session.createdAt,
+	}
+}
+
+// GetUploadSession returns the persisted upload session for a video.
+func (r *MemoryVodRepo) GetUploadSession(_ context.Context, videoID string) (*biz.MultipartSessionRecord, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	session, ok := r.sessions[videoID]
+	if !ok || session == nil {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("upload session %s not found", videoID)
+	}
+	rec := memorySessionRecord(session)
+	rec.VideoID = videoID
+	return rec, nil
+}
+
+// FindResumableMultipartSession finds an incomplete, unexpired multipart session
+// matching the owner, SHA256 and file size for cross-refresh resume.
+func (r *MemoryVodRepo) FindResumableMultipartSession(_ context.Context, ownerUID, sha256 string, sizeBytes int64, now time.Time) (*biz.MultipartSessionRecord, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var bestVideoID string
+	var best *memoryUploadSession
+	for videoID, session := range r.sessions {
+		if session == nil || session.completed || session.uploadMode != biz.UploadModeMultipart || session.uploadID == "" {
+			continue
+		}
+		if session.ownerUID != ownerUID || session.sha256 != sha256 || session.sizeBytes != sizeBytes {
+			continue
+		}
+		if !session.expiresAt.After(now) {
+			continue
+		}
+		if best == nil || session.expiresAt.After(best.expiresAt) {
+			best = session
+			bestVideoID = videoID
+		}
+	}
+	if best == nil {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no resumable multipart upload session")
+	}
+	rec := memorySessionRecord(best)
+	rec.VideoID = bestVideoID
+	return rec, nil
+}
+
+// AbortUploadSession removes the upload session and marks an uploading video FAILED.
+func (r *MemoryVodRepo) AbortUploadSession(_ context.Context, videoID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.sessions, videoID)
+	if video, ok := r.videos[videoID]; ok && video != nil &&
+		video.GetStatus() == vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		video.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
 	}
 	return nil
 }
@@ -399,24 +528,26 @@ func (r *MemoryVodRepo) SetVideoSHA256(_ context.Context, videoID, sha string) e
 
 // MinioStorageSigner issues S3/MinIO AWS SigV4 presigned PUT URLs and tusd endpoints.
 type MinioStorageSigner struct {
-	Endpoint    string
-	Bucket      string
-	TusEndpoint string
-	AccessKey   string
-	Secret      string
-	Region      string
+	Endpoint       string
+	PublicEndpoint string
+	Bucket         string
+	TusEndpoint    string
+	AccessKey      string
+	Secret         string
+	Region         string
 }
 
 // NewMinioStorageSigner constructs a MinioStorageSigner from environment or local defaults.
 func NewMinioStorageSigner() *MinioStorageSigner {
 	cfg := LoadMinioConfigFromEnv()
 	return &MinioStorageSigner{
-		Endpoint:    cfg.PublicEndpoint,
-		Bucket:      cfg.RawBucket,
-		TusEndpoint: envOr("TUS_ENDPOINT", "http://localhost:1080/files/"),
-		AccessKey:   cfg.AccessKey,
-		Secret:      cfg.SecretKey,
-		Region:      cfg.Region,
+		Endpoint:       cfg.Endpoint,
+		PublicEndpoint: cfg.PublicEndpoint,
+		Bucket:         cfg.RawBucket,
+		TusEndpoint:    envOr("TUS_ENDPOINT", "http://localhost:1080/files/"),
+		AccessKey:      cfg.AccessKey,
+		Secret:         cfg.SecretKey,
+		Region:         cfg.Region,
 	}
 }
 
@@ -425,7 +556,7 @@ func (s *MinioStorageSigner) PresignUpload(_ context.Context, ownerUID, videoID,
 	rawKey := fmt.Sprintf("raw/%s/%s%s", ownerUID, videoID, ext)
 	ttl := 15 * time.Minute
 	exp := time.Now().Add(ttl).Unix()
-	uploadURL, err := PresignS3URL(http.MethodPut, s.Endpoint, s.AccessKey, s.Secret, s.Region, s.Bucket, rawKey, ttl, time.Now())
+	uploadURL, err := PresignS3URL(http.MethodPut, s.publicEndpoint(), s.AccessKey, s.Secret, s.Region, s.Bucket, rawKey, ttl, time.Now())
 	if err != nil {
 		return biz.UploadPresign{}, err
 	}
