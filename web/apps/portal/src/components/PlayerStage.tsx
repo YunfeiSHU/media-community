@@ -87,6 +87,8 @@ export interface PlayerStageProps {
   watermarkConfig?: WatermarkConfig | null;
   onWatermarkTamper?: (reason: string) => void;
   drmLabel?: string;
+  /** Live playback quality status tag shown in the top-right badge area. */
+  qualityStatusLabel?: string;
   pk?: PkOverlayData | null;
   giftBanners?: readonly GiftEffectEntry[];
   giftFullscreen?: GiftEffectEntry | null;
@@ -168,6 +170,7 @@ export function PlayerStage(props: PlayerStageProps) {
     watermarkConfig,
     onWatermarkTamper,
     drmLabel,
+    qualityStatusLabel,
     pk,
     giftBanners = [],
     giftFullscreen = null,
@@ -1140,6 +1143,11 @@ export function PlayerStage(props: PlayerStageProps) {
               <span className="player-badge player-badge-drm">
                 <Lock size={13} aria-hidden="true" />
                 <span>{drmLabel}</span>
+              </span>
+            ) : null}
+            {qualityStatusLabel ? (
+              <span className="player-badge player-badge-quality" role="status" aria-live="polite">
+                <span>{qualityStatusLabel}</span>
               </span>
             ) : null}
           </div>

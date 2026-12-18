@@ -159,6 +159,141 @@ export function resolveLiveStreamSources(
   };
 }
 
+const LIVE_DERIVED_QUALITIES = new Set(['720p', '480p', '360p']);
+
+function isOriginOrAutoLiveQuality(raw: string): boolean {
+  const value = raw.trim().toLowerCase();
+  return (
+    value === '' ||
+    value === 'origin' ||
+    value === 'auto' ||
+    value === 'abr' ||
+    value === 'auto-abr' ||
+    value === 'auto_abr' ||
+    value === '自动 abr' ||
+    value === '自动abr'
+  );
+}
+
+function parseLiveBaseStreamFromUrl(
+  baseFlvUrl: string,
+): { app: string; streamName: string } | null {
+  if (baseFlvUrl === '') {
+    return null;
+  }
+  const parsed = parseUrl(baseFlvUrl);
+  if (!parsed) {
+    return null;
+  }
+  const segments = parsed.pathname.split('/').filter((segment) => segment !== '');
+  const file = segments[segments.length - 1] ?? '';
+  const streamName = file.replace(/\.(flv|m3u8)$/i, '');
+  if (streamName === '' || streamName === file) {
+    return null;
+  }
+  const parent = segments[segments.length - 2] ?? '';
+  const app = parent === '' || parent === SRS_LIVE_PROXY_PREFIX.replace(/^\//, '') ? 'live' : parent;
+  return { app, streamName };
+}
+
+/**
+ * Resolves the browser-facing FLV URL for a live quality selection.
+ * - `origin` / `auto` (or an unknown rung) plays the origin FLV.
+ * - `720p` / `480p` / `360p` targets the MOT derivative
+ *   `/srs-live/<app>/<stream>_<quality>.flv`.
+ */
+export function resolveLiveQualityFlvUrl(
+  baseFlvUrl: string,
+  app: string,
+  streamName: string,
+  qualityId: string,
+): string {
+  const base = typeof baseFlvUrl === 'string' ? baseFlvUrl.trim() : '';
+  const rawQuality = typeof qualityId === 'string' ? qualityId.trim() : '';
+  if (isOriginOrAutoLiveQuality(rawQuality)) {
+    return base;
+  }
+  const normalizedQuality = rawQuality.toLowerCase().replace(/^_+/, '');
+  if (!LIVE_DERIVED_QUALITIES.has(normalizedQuality)) {
+    return base;
+  }
+
+  let safeApp = typeof app === 'string' ? app.trim() : '';
+  let safeStream = typeof streamName === 'string' ? streamName.trim() : '';
+  if (safeApp === '' || safeStream === '') {
+    const fromBase = parseLiveBaseStreamFromUrl(base);
+    if (fromBase) {
+      if (safeApp === '') {
+        safeApp = fromBase.app;
+      }
+      if (safeStream === '') {
+        safeStream = fromBase.streamName;
+      }
+    }
+  }
+  safeApp = safeApp.replace(/^\/+|\/+$/g, '') || 'live';
+  if (safeStream === '') {
+    return base;
+  }
+  const derivedStream = `${safeStream}_${normalizedQuality}`;
+  return `${SRS_LIVE_PROXY_PREFIX}/${encodeURIComponent(safeApp)}/${encodeURIComponent(derivedStream)}.flv`;
+}
+
+/**
+ * Normalizes the BFF live ABR master playlist URL to a same-origin path:
+ * keeps `/api/v1/live/rooms/.../master.m3u8` (or another legal relative
+ * `.m3u8` path) and strips an absolute BFF origin when present.
+ */
+export function normalizeLiveMasterHlsUrl(
+  rawUrl: string | null | undefined,
+  roomId?: string,
+): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (trimmed === '') {
+    return '';
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^https?:/i.test(trimmed)) {
+    return '';
+  }
+  let pathWithQuery = '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    const parsed = parseUrl(trimmed);
+    if (!parsed) {
+      return '';
+    }
+    pathWithQuery = `${parsed.pathname || ''}${parsed.search || ''}`;
+  } else if (trimmed.startsWith('//')) {
+    return '';
+  } else {
+    pathWithQuery = trimmed;
+  }
+  const hashIndex = pathWithQuery.indexOf('#');
+  if (hashIndex >= 0) {
+    pathWithQuery = pathWithQuery.slice(0, hashIndex);
+  }
+  if (pathWithQuery === '') {
+    return '';
+  }
+  if (!pathWithQuery.startsWith('/')) {
+    if (/^api\//i.test(pathWithQuery)) {
+      pathWithQuery = `/${pathWithQuery}`;
+    } else if (/^master\.m3u8(\?|$)/i.test(pathWithQuery) && roomId && roomId.trim() !== '') {
+      const query = pathWithQuery.slice('master.m3u8'.length);
+      pathWithQuery = `/api/v1/live/rooms/${encodeURIComponent(roomId.trim())}/master.m3u8${query}`;
+    } else {
+      return '';
+    }
+  }
+  const pathname = pathWithQuery.split('?')[0] ?? '';
+  if (/(^|\/)\.\.(\/|$)/.test(pathname)) {
+    return '';
+  }
+  if (!/\.m3u8$/i.test(pathname)) {
+    return '';
+  }
+  return pathWithQuery;
+}
+
 /**
  * Maps a signed CDN VOD URL (or `/vod-media/...` path) to the public MinIO
  * bucket proxy path `/minio-vod/vod-media/...`.

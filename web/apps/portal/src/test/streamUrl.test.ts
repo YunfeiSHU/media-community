@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   mapLiveSignedUrlToSrsProxy,
   mapVodSignedUrlToMinioProxy,
+  normalizeLiveMasterHlsUrl,
   resolveCentrifugoWsUrl,
+  resolveLiveQualityFlvUrl,
   resolveLiveStreamSources,
   resolveMinioAssetUrl,
   resolveVodHlsUrl,
@@ -190,4 +192,71 @@ test('resolveCentrifugoWsUrl maps absolute and relative WS endpoints to proxy pa
     }),
     'wss://portal.example.com/centrifugo-ws/connection/websocket',
   );
+});
+
+test('resolveLiveQualityFlvUrl switches origin/auto to origin FLV and rungs to derivative FLV', () => {
+  const base = '/srs-live/live/room_abc.flv';
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live', 'room_abc', 'origin'),
+    base,
+  );
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live', 'room_abc', 'auto'),
+    base,
+  );
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live', 'room_abc', '720p'),
+    '/srs-live/live/room_abc_720p.flv',
+  );
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live', 'room_abc', '480P'),
+    '/srs-live/live/room_abc_480p.flv',
+  );
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live-app', 'room_abc', '_360p'),
+    '/srs-live/live-app/room_abc_360p.flv',
+  );
+  assert.equal(
+    resolveLiveQualityFlvUrl(base, 'live', 'room_abc', '1080p'),
+    base,
+  );
+  // Missing app/stream can be recovered from the base SRS proxy URL.
+  assert.equal(
+    resolveLiveQualityFlvUrl('/srs-live/live/room_abc.flv?auth_key=x', '', '', '720p'),
+    '/srs-live/live/room_abc_720p.flv',
+  );
+  assert.equal(resolveLiveQualityFlvUrl('', 'live', 'room_abc', 'origin'), '');
+});
+
+test('normalizeLiveMasterHlsUrl keeps same-origin API/relative paths and rejects junk', () => {
+  assert.equal(
+    normalizeLiveMasterHlsUrl(' /api/v1/live/rooms/room_1/master.m3u8 '),
+    '/api/v1/live/rooms/room_1/master.m3u8',
+  );
+  assert.equal(
+    normalizeLiveMasterHlsUrl(
+      'http://127.0.0.1:18080/api/v1/live/rooms/room_1/master.m3u8?v=2',
+    ),
+    '/api/v1/live/rooms/room_1/master.m3u8?v=2',
+  );
+  assert.equal(
+    normalizeLiveMasterHlsUrl('api/v1/live/rooms/room_1/master.m3u8'),
+    '/api/v1/live/rooms/room_1/master.m3u8',
+  );
+  assert.equal(
+    normalizeLiveMasterHlsUrl('master.m3u8', 'room_1'),
+    '/api/v1/live/rooms/room_1/master.m3u8',
+  );
+  assert.equal(
+    normalizeLiveMasterHlsUrl('/srs-live/live/room_1.m3u8#frag'),
+    '/srs-live/live/room_1.m3u8',
+  );
+  assert.equal(normalizeLiveMasterHlsUrl(''), '');
+  assert.equal(normalizeLiveMasterHlsUrl(null), '');
+  assert.equal(normalizeLiveMasterHlsUrl(undefined), '');
+  assert.equal(normalizeLiveMasterHlsUrl('javascript:alert(1)'), '');
+  assert.equal(normalizeLiveMasterHlsUrl('//evil.test/api/v1/live/rooms/room_1/master.m3u8'), '');
+  assert.equal(normalizeLiveMasterHlsUrl('/api/v1/../secret/master.m3u8'), '');
+  assert.equal(normalizeLiveMasterHlsUrl('/api/v1/live/rooms/room_1/other.txt'), '');
+  assert.equal(normalizeLiveMasterHlsUrl('master.m3u8'), '');
 });

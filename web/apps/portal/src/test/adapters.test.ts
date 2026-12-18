@@ -442,3 +442,98 @@ test('watch history adapters accept camelCase and snake_case payloads with safe 
   assert.deepEqual(normalizeClearWatchHistoryResponse({ deleted_count: '3' }), { deletedCount: 3 });
   assert.deepEqual(normalizeClearWatchHistoryResponse({}), { deletedCount: 0 });
 });
+
+test('normalizeEnterLiveRoomResponse parses live ABR camelCase and snake_case fields', () => {
+  const camel = normalizeEnterLiveRoomResponse({
+    room: { roomId: 'room_abr', title: 'ABR Live', status: 'ROOM_STATUS_LIVE' },
+    abrMasterHlsUrl: '/api/v1/live/rooms/room_abr/master.m3u8',
+    abrMode: 'pull_on_demand',
+    abrProfiles: [
+      {
+        quality: 'origin',
+        width: '1920',
+        height: '1080',
+        bitrateKbps: '4500',
+        codec: 'VIDEO_CODEC_H264',
+        playlistPath: '/srs-live/live/room_abr.m3u8',
+      },
+      {
+        quality: '720p',
+        width: 1280,
+        height: 720,
+        bitrateKbps: 2500,
+        codec: 'h264',
+        playlistPath: '/srs-live/live/room_abr_720p.m3u8',
+      },
+      {
+        quality: '360p',
+        width: 640,
+        height: 360,
+        bitrateKbps: 600,
+        codec: 'VIDEO_CODEC_H264',
+      },
+      null as never,
+    ],
+  });
+  assert.equal(camel.abrMasterHlsUrl, '/api/v1/live/rooms/room_abr/master.m3u8');
+  assert.equal(camel.abrMode, 'pull_on_demand');
+  assert.equal(camel.abrProfiles?.length, 3);
+  assert.deepEqual(camel.abrProfiles?.[0], {
+    quality: 'origin',
+    width: 1920,
+    height: 1080,
+    bitrateKbps: 4500,
+    codec: 'h264',
+    playlistPath: '/srs-live/live/room_abr.m3u8',
+  });
+  assert.deepEqual(camel.abrProfiles?.[1], {
+    quality: '720p',
+    width: 1280,
+    height: 720,
+    bitrateKbps: 2500,
+    codec: 'h264',
+    playlistPath: '/srs-live/live/room_abr_720p.m3u8',
+  });
+  assert.equal(camel.abrProfiles?.[2]?.playlistPath, '');
+
+  const snake = normalizeEnterLiveRoomResponse({
+    room: { roomId: 'room_abr' },
+    abr_master_hls_url:
+      'http://127.0.0.1:18080/api/v1/live/rooms/room_abr/master.m3u8',
+    abr_mode: 'push_eager',
+    abr_profiles: [
+      {
+        quality: '480p',
+        width: '854',
+        height: '480',
+        bitrate_kbps: '1000',
+        codec: 'VIDEO_CODEC_H264',
+        playlist_path: '/srs-live/live/room_abr_480p.m3u8',
+      },
+    ],
+  });
+  assert.equal(snake.abrMasterHlsUrl, '/api/v1/live/rooms/room_abr/master.m3u8');
+  assert.equal(snake.abrMode, 'push_eager');
+  assert.deepEqual(snake.abrProfiles, [
+    {
+      quality: '480p',
+      width: 854,
+      height: 480,
+      bitrateKbps: 1000,
+      codec: 'h264',
+      playlistPath: '/srs-live/live/room_abr_480p.m3u8',
+    },
+  ]);
+
+  const legacy = normalizeEnterLiveRoomResponse({ room: { roomId: 'room_old' } });
+  assert.equal(legacy.abrMasterHlsUrl, '');
+  assert.deepEqual(legacy.abrProfiles, []);
+  assert.equal(legacy.abrMode, '');
+});
+
+test('fallback live session keeps ABR fields safely empty', () => {
+  const live = buildFallbackLiveSession('room_demo_abr');
+  assert.equal(live.abrMasterHlsUrl, '');
+  assert.deepEqual(live.abrProfiles, []);
+  assert.equal(live.abrMode, '');
+});

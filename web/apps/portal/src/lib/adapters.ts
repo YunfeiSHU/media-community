@@ -31,6 +31,7 @@ import type {
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawLiveRoom,
+  RawMediaProfile,
   RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
@@ -49,6 +50,7 @@ import type {
 } from './types.ts';
 import { clamp, parseInt64 } from './format.ts';
 import { maskUidLabel } from './format.ts';
+import { normalizeLiveMasterHlsUrl } from './streamUrl.ts';
 
 export function mapLiveRoomStatus(raw: string | number | undefined): LiveRoomStatus {
   if (typeof raw === 'number') {
@@ -244,6 +246,15 @@ export function normalizeEnterLiveRoomResponse(
   requestedRoomId = '',
 ): LiveRoomSession {
   const room = normalizeLiveRoom(raw.room);
+  const abrMasterHlsUrl = normalizeLiveMasterHlsUrl(
+    pickRawText(raw.abrMasterHlsUrl, raw.abr_master_hls_url),
+    room.roomId || requestedRoomId,
+  );
+  const rawAbrProfiles = Array.isArray(raw.abrProfiles)
+    ? raw.abrProfiles
+    : Array.isArray(raw.abr_profiles)
+      ? raw.abr_profiles
+      : [];
   return {
     room,
     flvLines: normalizeSignedLines(raw.flvLines),
@@ -252,26 +263,44 @@ export function normalizeEnterLiveRoomResponse(
     degradedModules: Array.isArray(raw.degradedModules)
       ? raw.degradedModules.filter((item): item is string => typeof item === 'string')
       : [],
+    abrMasterHlsUrl,
+    abrProfiles: normalizeMediaProfiles(rawAbrProfiles),
+    abrMode: pickRawText(raw.abrMode, raw.abr_mode).trim(),
     source: 'backend',
     requestedRoomId: requestedRoomId || room.roomId,
   };
 }
 
-export function normalizeVideoAsset(raw: RawVideoAsset | undefined): VideoAsset {
+export function normalizeMediaProfiles(
+  rawProfiles: readonly (RawMediaProfile | null | undefined)[] | null | undefined,
+): MediaProfile[] {
   const profiles: MediaProfile[] = [];
-  for (const profile of raw?.profiles ?? []) {
+  for (const profile of rawProfiles ?? []) {
     if (!profile || typeof profile !== 'object') {
       continue;
     }
+    const raw = profile as RawMediaProfile & {
+      bitrateKbps?: number | string;
+      bitrate_kbps?: number | string;
+      playlistPath?: string;
+      playlist_path?: string;
+    };
     profiles.push({
-      quality: typeof profile.quality === 'string' ? profile.quality : '',
-      width: parseInt64(profile.width, 0),
-      height: parseInt64(profile.height, 0),
-      bitrateKbps: parseInt64(profile.bitrateKbps, 0),
-      codec: mapCodec(profile.codec),
-      playlistPath: typeof profile.playlistPath === 'string' ? profile.playlistPath : '',
+      quality: typeof raw.quality === 'string' ? raw.quality.trim() : '',
+      width: parseInt64(raw.width, 0),
+      height: parseInt64(raw.height, 0),
+      bitrateKbps: parseInt64(pickRawValue(raw.bitrateKbps, raw.bitrate_kbps), 0),
+      codec: mapCodec(raw.codec),
+      playlistPath: pickRawText(raw.playlistPath, raw.playlist_path).trim(),
     });
   }
+  return profiles;
+}
+
+export const normalizeEnterLiveRoom = normalizeEnterLiveRoomResponse;
+
+export function normalizeVideoAsset(raw: RawVideoAsset | undefined): VideoAsset {
+  const profiles = normalizeMediaProfiles(raw?.profiles);
   return {
     videoId: typeof raw?.videoId === 'string' ? raw.videoId : '',
     ownerUid: typeof raw?.ownerUid === 'string' ? raw.ownerUid : 'guest',
@@ -536,6 +565,9 @@ export function buildFallbackLiveSession(
       expiresAtUnix: expires,
     },
     degradedModules: [],
+    abrMasterHlsUrl: '',
+    abrProfiles: [],
+    abrMode: '',
     source: 'demo',
     requestedRoomId: roomId,
   };

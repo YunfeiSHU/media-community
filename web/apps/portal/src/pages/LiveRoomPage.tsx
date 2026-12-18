@@ -50,12 +50,19 @@ import {
 import { getSafeStorage, resolveLiveRoomSession } from '../lib/sessions.ts';
 import {
   fetchSrsActiveStreams,
+  findSrsAbrStreamsForRoom,
   findSrsStreamForRoom,
   pickActiveRoomStream,
 } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
-import { resolveLiveStreamSources } from '../lib/streamUrl.ts';
-import { buildLiveQualityOptions } from '../lib/qualityControl.ts';
+import { normalizeLiveMasterHlsUrl, resolveLiveStreamSources } from '../lib/streamUrl.ts';
+import {
+  buildLiveQualityOptions,
+  formatActiveQualityStatus,
+  isAutoQualityId,
+  resolveLivePlaybackTarget,
+} from '../lib/qualityControl.ts';
+import type { ActiveHlsLevel, HlsLevelInfo } from '../lib/qualityControl.ts';
 import {
   DedupTracker,
   connectRoomCentrifugo,
@@ -122,6 +129,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [loadError, setLoadError] = useState<string | null>(null);
   const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
   const [matchedSrsStream, setMatchedSrsStream] = useState<SrsActiveStream | null>(null);
+  const [liveHlsLevels, setLiveHlsLevels] = useState<HlsLevelInfo[]>([]);
+  const [activeLiveHlsLevel, setActiveLiveHlsLevel] = useState<ActiveHlsLevel | null>(null);
   const [liveProtocol, setLiveProtocol] = useState<'flv' | 'hls'>('flv');
   const [streamError, setStreamError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -166,6 +175,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const abrDefaultAppliedRef = useRef('');
+  const qualityTouchedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -238,10 +249,51 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
   const streamName =
     matchedSrsStream?.name || session?.room.srsStream || session?.room.roomId || '';
-  const liveQualityOptions = useMemo<readonly QualityOption[]>(
-    () => buildLiveQualityOptions(matchedSrsStream),
-    [matchedSrsStream],
+  const abrMasterHlsUrl = useMemo(
+    () => normalizeLiveMasterHlsUrl(session?.abrMasterHlsUrl, effectiveRoomId),
+    [session?.abrMasterHlsUrl, effectiveRoomId],
   );
+  const abrRoomIdentity = useMemo(
+    () => ({
+      roomId: matchedSrsStream?.name || session?.room.roomId || routeRoomId || '',
+      srsApp: matchedSrsStream?.app || session?.room.srsApp || 'live',
+      srsStream: matchedSrsStream?.name || session?.room.srsStream || routeRoomId || '',
+    }),
+    [
+      matchedSrsStream?.app,
+      matchedSrsStream?.name,
+      session?.room.roomId,
+      session?.room.srsApp,
+      session?.room.srsStream,
+      routeRoomId,
+    ],
+  );
+  const liveAbrStreams = useMemo(
+    () => findSrsAbrStreamsForRoom(srsStreams, abrRoomIdentity),
+    [srsStreams, abrRoomIdentity],
+  );
+  const activeDerivedQualities = useMemo(
+    () => liveAbrStreams.derived.map((item) => item.quality),
+    [liveAbrStreams],
+  );
+  const liveQualityOptions = useMemo<readonly QualityOption[]>(
+    () =>
+      buildLiveQualityOptions(matchedSrsStream ?? liveAbrStreams.origin, {
+        profiles: session?.abrProfiles ?? [],
+        hlsLevels: liveHlsLevels,
+        derivedStreams: liveAbrStreams.derived,
+        hasAbrMaster: abrMasterHlsUrl !== '',
+      }),
+    [
+      abrMasterHlsUrl,
+      liveAbrStreams.derived,
+      liveAbrStreams.origin,
+      liveHlsLevels,
+      matchedSrsStream,
+      session?.abrProfiles,
+    ],
+  );
+  const hasMultiLiveQuality = liveQualityOptions.some((option) => option.id === 'auto');
   const liveSources = useMemo(
     () =>
       resolveLiveStreamSources(
@@ -352,21 +404,110 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       ? activeLine.url ?? ''
       : liveSources.flvUrl;
   const hlsUrl = liveSources.hlsUrl;
+  const livePlaybackTarget = useMemo(
+    () =>
+      resolveLivePlaybackTarget({
+        qualityId,
+        liveProtocol,
+        abrMasterHlsUrl,
+        baseFlvUrl: activeFlvUrl || liveSources.flvUrl,
+        baseHlsUrl: hlsUrl,
+        app: streamApp,
+        streamName,
+        activeDerivedQualities,
+        hasMultiQuality: hasMultiLiveQuality,
+      }),
+    [
+      activeDerivedQualities,
+      activeFlvUrl,
+      abrMasterHlsUrl,
+      hasMultiLiveQuality,
+      hlsUrl,
+      liveProtocol,
+      liveSources.flvUrl,
+      qualityId,
+      streamApp,
+      streamName,
+    ],
+  );
   const liveVideoSrc = useMemo(() => {
     if (!session || !isRoomLive) {
       return '';
     }
-    if (liveProtocol === 'hls') {
-      return hlsUrl;
-    }
-    return activeFlvUrl || hlsUrl;
-  }, [session, isRoomLive, liveProtocol, activeFlvUrl, hlsUrl]);
+    return livePlaybackTarget.url;
+  }, [session, isRoomLive, livePlaybackTarget.url]);
   const liveStreamType: 'flv' | 'hls' | 'mp4' | undefined =
     liveVideoSrc === ''
       ? undefined
-      : liveProtocol === 'hls' || /\.m3u8(\?|$)/i.test(liveVideoSrc)
-        ? 'hls'
-        : 'flv';
+      : livePlaybackTarget.streamType;
+
+  useEffect(() => {
+    if (!session || !isRoomLive || liveVideoSrc === '') {
+      return;
+    }
+    if (livePlaybackTarget.effectiveProtocol !== liveProtocol) {
+      setLiveProtocol(livePlaybackTarget.effectiveProtocol);
+    }
+  }, [
+    session,
+    isRoomLive,
+    liveVideoSrc,
+    livePlaybackTarget.effectiveProtocol,
+    liveProtocol,
+  ]);
+
+  useEffect(() => {
+    if (liveStreamType !== 'hls') {
+      setActiveLiveHlsLevel(null);
+    }
+  }, [liveStreamType]);
+
+  useEffect(() => {
+    if (!session || !isRoomLive) {
+      return;
+    }
+    if (abrDefaultAppliedRef.current === effectiveRoomId) {
+      return;
+    }
+    if (abrMasterHlsUrl === '' || !hasMultiLiveQuality) {
+      return;
+    }
+    abrDefaultAppliedRef.current = effectiveRoomId;
+    if (qualityId === 'origin' && !qualityTouchedRef.current) {
+      setQualityId('auto');
+    }
+  }, [
+    session,
+    isRoomLive,
+    effectiveRoomId,
+    abrMasterHlsUrl,
+    hasMultiLiveQuality,
+    qualityId,
+  ]);
+
+  const liveQualityStatus = useMemo(() => {
+    if (!session || !isRoomLive || liveVideoSrc === '') {
+      return '';
+    }
+    if (qualityId === 'origin' && !activeLiveHlsLevel) {
+      return '';
+    }
+    return formatActiveQualityStatus({
+      activeQualityId: qualityId,
+      activeLevel:
+        livePlaybackTarget.effectiveProtocol === 'hls' ? activeLiveHlsLevel : null,
+      options: liveQualityOptions,
+      profiles: session.abrProfiles ?? [],
+    });
+  }, [
+    session,
+    isRoomLive,
+    liveVideoSrc,
+    qualityId,
+    activeLiveHlsLevel,
+    livePlaybackTarget.effectiveProtocol,
+    liveQualityOptions,
+  ]);
 
   useEffect(() => {
     setStreamError(null);
@@ -393,9 +534,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setSession(null);
     setSrsStreams([]);
     setMatchedSrsStream(null);
+    setLiveHlsLevels([]);
+    setActiveLiveHlsLevel(null);
     setStreamError(null);
     setLiveProtocol('flv');
     setQualityId('origin');
+    abrDefaultAppliedRef.current = '';
+    qualityTouchedRef.current = false;
     setDanmakuItems(seedDanmaku());
     setMessages(createSeedChat());
     setContributions(createSeedContributions());
@@ -486,6 +631,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           hlsLines: [],
           ws: null,
           degradedModules: [],
+          abrMasterHlsUrl: '',
+          abrProfiles: [],
+          abrMode: '',
           source: 'backend',
           requestedRoomId: targetRoomId,
         });
@@ -766,6 +914,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setRetrying(true);
     setStreamError(null);
     setLiveProtocol('flv');
+    setLiveHlsLevels([]);
+    setActiveLiveHlsLevel(null);
+    abrDefaultAppliedRef.current = '';
+    qualityTouchedRef.current = false;
     try {
       let srsList: SrsActiveStream[] = [];
       try {
@@ -832,7 +984,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
   const handleStreamError = useCallback(
     (message: string): void => {
-      if (liveProtocol === 'flv' && liveSources.hlsUrl !== '') {
+      const fallbackHlsUrl = abrMasterHlsUrl || liveSources.hlsUrl;
+      if (liveProtocol === 'flv' && fallbackHlsUrl !== '') {
         setLiveProtocol('hls');
         push({
           tone: 'warning',
@@ -848,7 +1001,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         message,
       });
     },
-    [liveProtocol, liveSources.hlsUrl, push],
+    [liveProtocol, abrMasterHlsUrl, liveSources.hlsUrl, push],
   );
 
   const handleSelectQuality = (id: string): void => {
@@ -864,13 +1017,84 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       });
       return;
     }
+    const currentProtocol = livePlaybackTarget.effectiveProtocol;
+    const requestedManual = id !== 'origin' && !isAutoQualityId(id);
+    const normalizedId = id.trim().toLowerCase();
+    const derivedReady = activeDerivedQualities.some(
+      (quality) => quality.trim().toLowerCase() === normalizedId,
+    );
+    const nextTarget = resolveLivePlaybackTarget({
+      qualityId: id,
+      liveProtocol: currentProtocol,
+      abrMasterHlsUrl,
+      baseFlvUrl: activeFlvUrl || liveSources.flvUrl,
+      baseHlsUrl: hlsUrl,
+      app: streamApp,
+      streamName,
+      activeDerivedQualities,
+      hasMultiQuality: hasMultiLiveQuality,
+    });
+    if (
+      requestedManual &&
+      currentProtocol === 'flv' &&
+      !derivedReady &&
+      abrMasterHlsUrl === ''
+    ) {
+      push({
+        tone: 'warning',
+        title: '清晰度准备中',
+        message: `${target.label} 子流尚未就绪，已保持当前播放流`,
+      });
+      return;
+    }
+    qualityTouchedRef.current = true;
     setQualityId(id);
+    if (nextTarget.effectiveProtocol !== liveProtocol) {
+      setLiveProtocol(nextTarget.effectiveProtocol);
+    }
+    if (
+      requestedManual &&
+      currentProtocol === 'flv' &&
+      !derivedReady &&
+      abrMasterHlsUrl !== ''
+    ) {
+      push({
+        tone: 'warning',
+        title: '子流暂未就绪，已切换 HLS Master',
+        message: `${target.label} 衍生子流尚未活跃，已通过自动 ABR 主清单播放`,
+      });
+      return;
+    }
+    if (isAutoQualityId(id) && abrMasterHlsUrl !== '') {
+      push({
+        tone: 'success',
+        title: '已切换自动 ABR (HLS)',
+        message: 'hls.js 将根据实时带宽自动升降清晰度',
+      });
+      return;
+    }
+    if (requestedManual && nextTarget.effectiveProtocol === 'flv' && derivedReady) {
+      push({
+        tone: 'success',
+        title: '已切换低延迟 FLV 子流',
+        message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
+      });
+      return;
+    }
     push({
       tone: 'success',
       title: '清晰度已切换',
       message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
     });
   };
+
+  const handleHlsLevelsChange = useCallback((levels: HlsLevelInfo[]): void => {
+    setLiveHlsLevels(levels);
+  }, []);
+
+  const handleActiveLevelChange = useCallback((level: ActiveHlsLevel): void => {
+    setActiveLiveHlsLevel(level);
+  }, []);
 
   const handleSelectLine = async (id: string): Promise<void> => {
     if (lineLoading || id === activeLineId) {
@@ -1257,6 +1481,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               offlineActionLabel={retrying ? '检测中…' : '重新检测流'}
               onOfflineAction={() => void handleRetryStream()}
               onStreamError={handleStreamError}
+              onHlsLevelsChange={handleHlsLevelsChange}
+              onActiveLevelChange={handleActiveLevelChange}
+              qualityStatusLabel={liveQualityStatus}
               onVideoTimeUpdate={(seconds) => {
                 if (Number.isFinite(seconds)) {
                   setCurrentTime(seconds);

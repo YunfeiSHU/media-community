@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   SRS_STREAMS_ENDPOINT,
   fetchSrsActiveStreams,
+  findSrsAbrStreamsForRoom,
   findSrsStreamForRoom,
   formatSrsStreamMeta,
+  parseDerivedSrsStreamName,
   parseSrsStreamsResponse,
   pickActiveRoomStream,
   srsStreamToLiveRoom,
@@ -137,5 +139,142 @@ test('fetchSrsActiveStreams surfaces HTTP errors', async () => {
   await assert.rejects(
     () => fetchSrsActiveStreams({ fetchImpl: networkFetch }),
     /connect ECONNREFUSED/,
+  );
+});
+
+test('parseDerivedSrsStreamName recognizes only 720p/480p/360p MOT suffixes', () => {
+  assert.deepEqual(parseDerivedSrsStreamName('room_75fee3fa2e32_720p'), {
+    baseStream: 'room_75fee3fa2e32',
+    quality: '720p',
+  });
+  assert.deepEqual(parseDerivedSrsStreamName('room_abc_480P'), {
+    baseStream: 'room_abc',
+    quality: '480p',
+  });
+  assert.deepEqual(parseDerivedSrsStreamName('room_abc_360p'), {
+    baseStream: 'room_abc',
+    quality: '360p',
+  });
+  assert.equal(parseDerivedSrsStreamName('room_abc'), null);
+  assert.equal(parseDerivedSrsStreamName('room_abc_1080p'), null);
+  assert.equal(parseDerivedSrsStreamName('room_abc_720p_extra'), null);
+  assert.equal(parseDerivedSrsStreamName('_720p'), null);
+  assert.equal(parseDerivedSrsStreamName(''), null);
+});
+
+test('findSrsAbrStreamsForRoom returns origin and active derivatives sorted high-to-low', () => {
+  const streams = parseSrsStreamsResponse({
+    code: 0,
+    streams: [
+      {
+        name: 'room_abc',
+        app: 'live',
+        kbps: { recv_30s: 4000 },
+        publish: { active: true },
+        video: { codec: 'H264', width: 1920, height: 1080 },
+      },
+      {
+        name: 'room_abc_360p',
+        app: 'live',
+        kbps: { recv_30s: 600 },
+        publish: { active: true },
+        video: { codec: 'H264', width: 640, height: 360 },
+      },
+      {
+        name: 'room_abc_720p',
+        app: 'live',
+        kbps: { recv_30s: 2500 },
+        publish: { active: true },
+        video: { codec: 'H264', width: 1280, height: 720 },
+      },
+      {
+        name: 'room_abc_480p',
+        app: 'live',
+        kbps: { recv_30s: 1000 },
+        publish: { active: true },
+        video: { codec: 'H264', width: 854, height: 480 },
+      },
+      {
+        name: 'room_abc_1080p',
+        app: 'live',
+        publish: { active: true },
+      },
+      {
+        name: 'room_other_720p',
+        app: 'live',
+        publish: { active: true },
+      },
+      {
+        name: 'room_abc_720p',
+        app: 'other',
+        publish: { active: true },
+      },
+    ],
+  });
+  assert.equal(
+    streams.find((stream) => stream.name === 'room_abc_720p')?.roomId,
+    '',
+  );
+  const abr = findSrsAbrStreamsForRoom(streams, {
+    roomId: 'room_abc',
+    srsApp: 'live',
+    srsStream: 'room_abc',
+  });
+  assert.equal(abr.origin?.name, 'room_abc');
+  assert.deepEqual(
+    abr.derived.map((item) => item.quality),
+    ['720p', '480p', '360p'],
+  );
+  assert.deepEqual(
+    abr.derived.map((item) => item.stream.name),
+    ['room_abc_720p', 'room_abc_480p', 'room_abc_360p'],
+  );
+
+  const withoutOrigin = findSrsAbrStreamsForRoom(
+    streams.filter((stream) => stream.name !== 'room_abc'),
+    { roomId: 'room_abc', srsApp: 'live', srsStream: 'room_abc' },
+  );
+  assert.equal(withoutOrigin.origin, null);
+  assert.deepEqual(
+    withoutOrigin.derived.map((item) => item.quality),
+    ['720p', '480p', '360p'],
+  );
+  assert.deepEqual(findSrsAbrStreamsForRoom(streams, null), {
+    origin: null,
+    derived: [],
+  });
+});
+
+test('pickActiveRoomStream and findSrsStreamForRoom ignore MOT derivatives', () => {
+  const streams = parseSrsStreamsResponse({
+    streams: [
+      { name: 'room_abc_720p', app: 'live', publish: { active: true } },
+      { name: 'room_abc_480p', app: 'live', publish: { active: true } },
+    ],
+  });
+  assert.equal(pickActiveRoomStream(streams), null);
+  assert.equal(
+    findSrsStreamForRoom(streams, {
+      roomId: 'room_abc',
+      srsApp: 'live',
+      srsStream: 'room_abc',
+    }),
+    null,
+  );
+
+  const withOrigin = parseSrsStreamsResponse({
+    streams: [
+      { name: 'room_abc_720p', app: 'live', publish: { active: true } },
+      { name: 'room_abc', app: 'live', publish: { active: true } },
+    ],
+  });
+  assert.equal(pickActiveRoomStream(withOrigin)?.name, 'room_abc');
+  assert.equal(
+    findSrsStreamForRoom(withOrigin, {
+      roomId: 'room_abc',
+      srsApp: 'live',
+      srsStream: 'room_abc',
+    })?.name,
+    'room_abc',
   );
 });

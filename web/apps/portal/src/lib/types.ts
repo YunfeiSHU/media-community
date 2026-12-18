@@ -54,6 +54,12 @@ export interface RawEnterLiveRoomResponse {
   hlsLines?: RawSignedStreamLine[];
   ws?: RawWsToken | null;
   degradedModules?: string[];
+  abrMasterHlsUrl?: string;
+  abr_master_hls_url?: string;
+  abrProfiles?: RawMediaProfile[];
+  abr_profiles?: RawMediaProfile[];
+  abrMode?: string;
+  abr_mode?: string;
 }
 
 export interface RawMediaProfile {
@@ -61,8 +67,10 @@ export interface RawMediaProfile {
   width?: number | string;
   height?: number | string;
   bitrateKbps?: number | string;
+  bitrate_kbps?: number | string;
   codec?: string | number;
   playlistPath?: string;
+  playlist_path?: string;
 }
 
 export interface RawVideoAsset {
@@ -237,6 +245,12 @@ export interface LiveRoomSession {
   hlsLines: SignedStreamLine[];
   ws: WsTokenInfo | null;
   degradedModules: string[];
+  /** Dynamic BFF multi-variant HLS master playlist for live ABR. */
+  abrMasterHlsUrl?: string;
+  /** Transcode rungs advertised by the BFF live ABR contract. */
+  abrProfiles?: MediaProfile[];
+  /** Live ABR trigger mode (`pull_on_demand` | `push_eager` | `off`). */
+  abrMode?: string;
   /** Where the session data originated. */
   source: 'backend' | 'created' | 'demo';
   requestedRoomId: string;

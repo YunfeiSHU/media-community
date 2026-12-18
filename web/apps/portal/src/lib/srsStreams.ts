@@ -24,6 +24,43 @@ export interface SrsActiveStream {
   recvBytes: number;
 }
 
+export const SRS_DERIVED_QUALITIES = ['720p', '480p', '360p'] as const;
+
+export interface ParsedDerivedSrsStreamName {
+  baseStream: string;
+  quality: string;
+}
+
+/**
+ * Parses SRS MOT transcode derivative names such as `room_xxx_720p`.
+ * Returns `null` for ordinary origin stream names or unsupported suffixes.
+ */
+export function parseDerivedSrsStreamName(
+  streamName: string,
+): ParsedDerivedSrsStreamName | null {
+  const value = typeof streamName === 'string' ? streamName.trim() : '';
+  if (value === '') {
+    return null;
+  }
+  const match = /^(.+)_(720p|480p|360p)$/i.exec(value);
+  if (!match) {
+    return null;
+  }
+  const baseStream = (match[1] ?? '').trim();
+  const quality = (match[2] ?? '').toLowerCase();
+  if (baseStream === '' || quality === '') {
+    return null;
+  }
+  return { baseStream, quality };
+}
+
+function derivedQualityRank(quality: string): number {
+  const index = SRS_DERIVED_QUALITIES.indexOf(
+    quality.toLowerCase() as (typeof SRS_DERIVED_QUALITIES)[number],
+  );
+  return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as Record<string, unknown>;
@@ -82,7 +119,7 @@ export function parseSrsStreamsResponse(payload: unknown): SrsActiveStream[] {
       name,
       app,
       url,
-      roomId: name.startsWith('room_') ? name : '',
+      roomId: name.startsWith('room_') && parseDerivedSrsStreamName(name) === null ? name : '',
       active: publish ? publish.active !== false : true,
       bitrateKbps,
       width: asFiniteNumber(video?.width),
@@ -104,7 +141,11 @@ export function pickActiveRoomStream(
   streams: readonly SrsActiveStream[] | null | undefined,
   preferredApp = 'live',
 ): SrsActiveStream | null {
-  const active = (streams ?? []).filter((stream) => stream.active !== false);
+  // Never treat a MOT derivative (`room_xxx_720p`) as an independent room.
+  const active = (streams ?? []).filter(
+    (stream) =>
+      stream.active !== false && parseDerivedSrsStreamName(stream.name) === null,
+  );
   const roomStreams = active.filter((stream) => stream.name.startsWith('room_'));
   if (roomStreams.length === 0) {
     return null;
@@ -143,7 +184,10 @@ export function findSrsStreamForRoom(
     return null;
   }
   const app = typeof room.srsApp === 'string' ? room.srsApp.trim().toLowerCase() : '';
-  const active = (streams ?? []).filter((stream) => stream.active !== false);
+  const active = (streams ?? []).filter(
+    (stream) =>
+      stream.active !== false && parseDerivedSrsStreamName(stream.name) === null,
+  );
   for (const candidate of candidates) {
     const exact = active.find(
       (stream) =>
@@ -159,6 +203,57 @@ export function findSrsStreamForRoom(
     }
   }
   return null;
+}
+
+/**
+ * Finds the room origin stream plus its active MOT derivative streams
+ * (`<baseStream>_720p|_480p|_360p`), ordered from highest to lowest quality.
+ */
+export function findSrsAbrStreamsForRoom(
+  streams: readonly SrsActiveStream[] | null | undefined,
+  room: LiveRoomStreamIdentity | null | undefined,
+): {
+  origin: SrsActiveStream | null;
+  derived: Array<{ quality: string; stream: SrsActiveStream }>;
+} {
+  if (!room) {
+    return { origin: null, derived: [] };
+  }
+  const origin = findSrsStreamForRoom(streams, room);
+  const baseCandidates = new Set<string>();
+  for (const value of [room.srsStream, room.roomId, origin?.name]) {
+    const candidate = typeof value === 'string' ? value.trim() : '';
+    if (candidate !== '') {
+      baseCandidates.add(candidate);
+    }
+  }
+  if (baseCandidates.size === 0) {
+    return { origin, derived: [] };
+  }
+  const app = typeof room.srsApp === 'string' ? room.srsApp.trim().toLowerCase() : '';
+  const byQuality = new Map<string, { quality: string; stream: SrsActiveStream }>();
+  for (const stream of streams ?? []) {
+    if (stream.active === false) {
+      continue;
+    }
+    const parsed = parseDerivedSrsStreamName(stream.name);
+    if (!parsed || !baseCandidates.has(parsed.baseStream)) {
+      continue;
+    }
+    if (app !== '' && stream.app.toLowerCase() !== app) {
+      continue;
+    }
+    const existing = byQuality.get(parsed.quality);
+    if (!existing || stream.bitrateKbps > existing.stream.bitrateKbps) {
+      byQuality.set(parsed.quality, { quality: parsed.quality, stream });
+    }
+  }
+  const derived = [...byQuality.values()].sort(
+    (left, right) =>
+      derivedQualityRank(left.quality) - derivedQualityRank(right.quality) ||
+      right.stream.bitrateKbps - left.stream.bitrateKbps,
+  );
+  return { origin, derived };
 }
 
 /** Converts an active SRS stream into the normalized LiveRoom shape. */

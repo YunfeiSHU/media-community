@@ -14,6 +14,7 @@ import {
   pickDefaultQualityId,
   qualityLabelForHeight,
   resolveHlsLevelIndex,
+  resolveLivePlaybackTarget,
   resolveProfileForQuality,
   resolveVariantPlaylistUrl,
 } from '../lib/qualityControl.ts';
@@ -445,4 +446,238 @@ test('multi-codec profiles keep 1080p and 1080p_hevc selectable without conflict
   assert.equal(resolveProfileForQuality(profiles, '1080p_hevc')?.codec, 'h265');
   assert.equal(resolveProfileForQuality(profiles, '1080P_HEVC')?.quality, '1080p_hevc');
   assert.equal(resolveProfileForQuality(profiles, '1080p_av1')?.codec, 'av1');
+});
+
+test('buildLiveQualityOptions keeps legacy single-arg behavior and adds auto/rungs for multi-quality ABR', () => {
+  const meta = {
+    width: 1920,
+    height: 1080,
+    bitrateKbps: 4500,
+    videoCodec: 'H264',
+  };
+  const legacy = buildLiveQualityOptions(meta);
+  assert.deepEqual(legacy, [
+    {
+      id: 'origin',
+      label: '原画 1080P',
+      detail: '1920×1080 · 4500 kbps · H264 · SRS 源流',
+    },
+  ]);
+  // Empty/insufficient ABR input stays honest with only origin.
+  assert.deepEqual(buildLiveQualityOptions(meta, {}), legacy);
+  assert.deepEqual(
+    buildLiveQualityOptions(meta, {
+      profiles: [
+        { quality: 'origin', width: 1920, height: 1080, bitrateKbps: 4500, codec: 'h264' },
+      ],
+    }),
+    legacy,
+  );
+  assert.deepEqual(
+    buildLiveQualityOptions(meta, {
+      hlsLevels: [HLS_LEVELS[0]!],
+      derivedStreams: [],
+      profiles: [],
+    }),
+    legacy,
+  );
+
+  const fromProfiles = buildLiveQualityOptions(meta, {
+    profiles: [
+      { quality: 'origin', width: 1920, height: 1080, bitrateKbps: 4500, codec: 'h264' },
+      { quality: '360p', width: 640, height: 360, bitrateKbps: 600, codec: 'h264' },
+      { quality: '720p', width: 1280, height: 720, bitrateKbps: 2500, codec: 'h264' },
+      { quality: '480p', width: 854, height: 480, bitrateKbps: 1000, codec: 'h264' },
+    ],
+    hasAbrMaster: true,
+  });
+  assert.deepEqual(
+    fromProfiles.map((option) => option.id),
+    ['auto', 'origin', '720p', '480p', '360p'],
+  );
+  assert.equal(fromProfiles[0]?.label, '自动 ABR');
+  assert.match(fromProfiles[0]?.detail ?? '', /HLS 自动 ABR/);
+  assert.equal(fromProfiles[1]?.label, '原画 1080P');
+  assert.equal(fromProfiles[2]?.label, '720P');
+  assert.equal(fromProfiles[2]?.detail, '1280×720 · 2.5 Mbps · H.264');
+  assert.equal(fromProfiles[3]?.detail, '854×480 · 1 Mbps · H.264');
+  assert.equal(fromProfiles[4]?.detail, '640×360 · 0.6 Mbps · H.264');
+
+  const fromDerived = buildLiveQualityOptions(meta, {
+    derivedStreams: [
+      {
+        quality: '480p',
+        stream: { width: 854, height: 480, bitrateKbps: 1000, videoCodec: 'H264' },
+      },
+      {
+        quality: '720p',
+        stream: { width: 1280, height: 720, bitrateKbps: 2500, videoCodec: 'H264' },
+      },
+    ],
+  });
+  assert.deepEqual(
+    fromDerived.map((option) => option.id),
+    ['auto', 'origin', '720p', '480p'],
+  );
+  assert.equal(fromDerived[2]?.detail, '1280×720 · 2.5 Mbps · H.264');
+
+  const fromHls = buildLiveQualityOptions(meta, {
+    hlsLevels: [
+      { levelIndex: 0, height: 1080, width: 1920, bitrate: 4_500_000, videoCodec: 'avc1' },
+      { levelIndex: 1, height: 720, width: 1280, bitrate: 2_500_000, videoCodec: 'avc1' },
+      { levelIndex: 2, height: 480, width: 854, bitrate: 1_000_000, videoCodec: 'avc1' },
+    ],
+    hasAbrMaster: true,
+  });
+  assert.deepEqual(
+    fromHls.map((option) => option.id),
+    ['auto', 'origin', '720p', '480p'],
+  );
+  assert.match(fromHls[0]?.detail ?? '', /HLS 自动 ABR/);
+});
+
+test('resolveLivePlaybackTarget covers auto, manual rungs and origin protocol matrix', () => {
+  const master = '/api/v1/live/rooms/room_abc/master.m3u8';
+  const baseFlv = '/srs-live/live/room_abc.flv';
+  const baseHls = '/srs-live/live/room_abc.m3u8';
+  const baseInput = {
+    abrMasterHlsUrl: master,
+    baseFlvUrl: baseFlv,
+    baseHlsUrl: baseHls,
+    app: 'live',
+    streamName: 'room_abc',
+    activeDerivedQualities: ['480p'],
+  };
+
+  // auto: HLS master when ABR master is usable.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: 'auto',
+      liveProtocol: 'flv',
+      hasMultiQuality: true,
+    }),
+    { url: master, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: 'auto',
+      liveProtocol: 'hls',
+      hasMultiQuality: true,
+    }),
+    { url: master, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  // auto without usable master degrades to origin on the current protocol.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      abrMasterHlsUrl: '',
+      qualityId: 'auto',
+      liveProtocol: 'flv',
+    }),
+    { url: baseFlv, streamType: 'flv', effectiveProtocol: 'flv' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      abrMasterHlsUrl: '',
+      qualityId: 'auto',
+      liveProtocol: 'hls',
+    }),
+    { url: baseHls, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: 'auto',
+      liveProtocol: 'flv',
+      hasMultiQuality: false,
+    }),
+    { url: baseFlv, streamType: 'flv', effectiveProtocol: 'flv' },
+  );
+
+  // manual rung on HLS keeps the master playlist for seamless hls.js switching.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: '720p',
+      liveProtocol: 'hls',
+      hasMultiQuality: true,
+    }),
+    { url: master, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      abrMasterHlsUrl: '',
+      qualityId: '720p',
+      liveProtocol: 'hls',
+    }),
+    { url: baseHls, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+
+  // manual rung on FLV: active derivative -> FLV sub-stream.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: '480p',
+      liveProtocol: 'flv',
+      hasMultiQuality: true,
+    }),
+    {
+      url: '/srs-live/live/room_abc_480p.flv',
+      streamType: 'flv',
+      effectiveProtocol: 'flv',
+    },
+  );
+  // manual rung on FLV not yet active -> switch to HLS master when available.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: '720p',
+      liveProtocol: 'flv',
+      hasMultiQuality: true,
+    }),
+    { url: master, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  // manual rung on FLV not active and no master -> fall back to origin FLV.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      abrMasterHlsUrl: '',
+      qualityId: '720p',
+      liveProtocol: 'flv',
+    }),
+    { url: baseFlv, streamType: 'flv', effectiveProtocol: 'flv' },
+  );
+
+  // origin follows current protocol.
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: 'origin',
+      liveProtocol: 'flv',
+      hasMultiQuality: true,
+    }),
+    { url: baseFlv, streamType: 'flv', effectiveProtocol: 'flv' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      qualityId: 'origin',
+      liveProtocol: 'hls',
+      hasMultiQuality: true,
+    }),
+    { url: master, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+  assert.deepEqual(
+    resolveLivePlaybackTarget({
+      ...baseInput,
+      abrMasterHlsUrl: '',
+      qualityId: 'origin',
+      liveProtocol: 'hls',
+    }),
+    { url: baseHls, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
 });
