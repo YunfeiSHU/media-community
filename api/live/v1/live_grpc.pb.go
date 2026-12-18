@@ -25,6 +25,7 @@ const (
 	LiveService_JoinLinkMic_FullMethodName      = "/live.v1.LiveService/JoinLinkMic"
 	LiveService_LeaveLinkMic_FullMethodName     = "/live.v1.LiveService/LeaveLinkMic"
 	LiveService_ForceCutoff_FullMethodName      = "/live.v1.LiveService/ForceCutoff"
+	LiveService_EnsureLiveABR_FullMethodName    = "/live.v1.LiveService/EnsureLiveABR"
 	LiveService_OnSrsPublish_FullMethodName     = "/live.v1.LiveService/OnSrsPublish"
 	LiveService_OnSrsUnpublish_FullMethodName   = "/live.v1.LiveService/OnSrsUnpublish"
 	LiveService_OnSrsDvr_FullMethodName         = "/live.v1.LiveService/OnSrsDvr"
@@ -41,6 +42,7 @@ type LiveServiceClient interface {
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRequest, opts ...grpc.CallOption) (*LeaveLinkMicResponse, error)
 	ForceCutoff(ctx context.Context, in *ForceCutoffRequest, opts ...grpc.CallOption) (*ForceCutoffResponse, error)
+	EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error)
 	OnSrsPublish(ctx context.Context, in *OnSrsPublishRequest, opts ...grpc.CallOption) (*OnSrsPublishResponse, error)
 	OnSrsUnpublish(ctx context.Context, in *OnSrsUnpublishRequest, opts ...grpc.CallOption) (*OnSrsUnpublishResponse, error)
 	OnSrsDvr(ctx context.Context, in *OnSrsDvrRequest, opts ...grpc.CallOption) (*OnSrsDvrResponse, error)
@@ -115,6 +117,16 @@ func (c *liveServiceClient) ForceCutoff(ctx context.Context, in *ForceCutoffRequ
 	return out, nil
 }
 
+func (c *liveServiceClient) EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EnsureLiveABRResponse)
+	err := c.cc.Invoke(ctx, LiveService_EnsureLiveABR_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *liveServiceClient) OnSrsPublish(ctx context.Context, in *OnSrsPublishRequest, opts ...grpc.CallOption) (*OnSrsPublishResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(OnSrsPublishResponse)
@@ -165,6 +177,7 @@ type LiveServiceServer interface {
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error)
 	ForceCutoff(context.Context, *ForceCutoffRequest) (*ForceCutoffResponse, error)
+	EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error)
 	OnSrsPublish(context.Context, *OnSrsPublishRequest) (*OnSrsPublishResponse, error)
 	OnSrsUnpublish(context.Context, *OnSrsUnpublishRequest) (*OnSrsUnpublishResponse, error)
 	OnSrsDvr(context.Context, *OnSrsDvrRequest) (*OnSrsDvrResponse, error)
@@ -196,6 +209,9 @@ func (UnimplementedLiveServiceServer) LeaveLinkMic(context.Context, *LeaveLinkMi
 }
 func (UnimplementedLiveServiceServer) ForceCutoff(context.Context, *ForceCutoffRequest) (*ForceCutoffResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ForceCutoff not implemented")
+}
+func (UnimplementedLiveServiceServer) EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnsureLiveABR not implemented")
 }
 func (UnimplementedLiveServiceServer) OnSrsPublish(context.Context, *OnSrsPublishRequest) (*OnSrsPublishResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method OnSrsPublish not implemented")
@@ -338,6 +354,24 @@ func _LiveService_ForceCutoff_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LiveService_EnsureLiveABR_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnsureLiveABRRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).EnsureLiveABR(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_EnsureLiveABR_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).EnsureLiveABR(ctx, req.(*EnsureLiveABRRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _LiveService_OnSrsPublish_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(OnSrsPublishRequest)
 	if err := dec(in); err != nil {
@@ -440,6 +474,10 @@ var LiveService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ForceCutoff",
 			Handler:    _LiveService_ForceCutoff_Handler,
+		},
+		{
+			MethodName: "EnsureLiveABR",
+			Handler:    _LiveService_EnsureLiveABR_Handler,
 		},
 		{
 			MethodName: "OnSrsPublish",

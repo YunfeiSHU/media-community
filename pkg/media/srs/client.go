@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -76,16 +78,162 @@ func (c *Client) KickStreamByQuery(ctx context.Context, vhost, app, stream strin
 	return nil
 }
 
-// ExtractStreamKey parses `?key=...` from SRS hook `param` string.
-func ExtractStreamKey(param string) string {
-	if len(param) > 0 && param[0] == '?' {
+// StreamInfo describes an active SRS stream returned by GET /api/v1/streams/.
+type StreamInfo struct {
+	App         string
+	Name        string
+	ClientID    string
+	Active      bool
+	Width       int32
+	Height      int32
+	BitrateKbps int32
+	VideoCodec  string
+	AudioCodec  string
+}
+
+type srsStreamsEnvelope struct {
+	Code    int               `json:"code"`
+	Streams []srsStreamRecord `json:"streams"`
+}
+
+type srsStreamRecord struct {
+	App         string `json:"app"`
+	Name        string `json:"name"`
+	ClientID    string `json:"client_id"`
+	Active      *bool  `json:"active"`
+	Width       int32  `json:"width"`
+	Height      int32  `json:"height"`
+	BitrateKbps int32  `json:"bitrate_kbps"`
+	VideoCodec  string `json:"video_codec"`
+	AudioCodec  string `json:"audio_codec"`
+	Publish     *struct {
+		Active *bool  `json:"active"`
+		CID    string `json:"cid"`
+	} `json:"publish"`
+	Kbps *struct {
+		Recv30s float64 `json:"recv_30s"`
+	} `json:"kbps"`
+	Video *struct {
+		Width  int32  `json:"width"`
+		Height int32  `json:"height"`
+		Codec  string `json:"codec"`
+	} `json:"video"`
+	Audio *struct {
+		Codec string `json:"codec"`
+	} `json:"audio"`
+}
+
+// ListActiveStreams queries SRS HTTP API GET /api/v1/streams/ and normalizes
+// both flat and SRS 5 nested stream fields.
+func (c *Client) ListActiveStreams(ctx context.Context) ([]StreamInfo, error) {
+	if c == nil {
+		return nil, fmt.Errorf("srs client is nil")
+	}
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/streams/", strings.TrimRight(c.BaseURL, "/")), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("srs list streams request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("srs list streams returned status %d", resp.StatusCode)
+	}
+	var envelope srsStreamsEnvelope
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return nil, fmt.Errorf("srs list streams decode failed: %w", err)
+	}
+	if envelope.Code != 0 {
+		return nil, fmt.Errorf("srs list streams returned code %d", envelope.Code)
+	}
+	out := make([]StreamInfo, 0, len(envelope.Streams))
+	for _, raw := range envelope.Streams {
+		out = append(out, normalizeStreamRecord(raw))
+	}
+	return out, nil
+}
+
+func normalizeStreamRecord(raw srsStreamRecord) StreamInfo {
+	info := StreamInfo{
+		App:         raw.App,
+		Name:        raw.Name,
+		ClientID:    raw.ClientID,
+		Width:       raw.Width,
+		Height:      raw.Height,
+		BitrateKbps: raw.BitrateKbps,
+		VideoCodec:  raw.VideoCodec,
+		AudioCodec:  raw.AudioCodec,
+	}
+	if raw.Active != nil {
+		info.Active = *raw.Active
+	}
+	if raw.Publish != nil {
+		if raw.Active == nil && raw.Publish.Active != nil {
+			info.Active = *raw.Publish.Active
+		}
+		if info.ClientID == "" {
+			info.ClientID = raw.Publish.CID
+		}
+	}
+	if info.BitrateKbps == 0 && raw.Kbps != nil {
+		info.BitrateKbps = int32(math.Round(raw.Kbps.Recv30s))
+	}
+	if raw.Video != nil {
+		if info.Width == 0 {
+			info.Width = raw.Video.Width
+		}
+		if info.Height == 0 {
+			info.Height = raw.Video.Height
+		}
+		if info.VideoCodec == "" {
+			info.VideoCodec = raw.Video.Codec
+		}
+	}
+	if info.AudioCodec == "" && raw.Audio != nil {
+		info.AudioCodec = raw.Audio.Codec
+	}
+	return info
+}
+
+// ExtractQueryParam parses a single query parameter from SRS hook `param` string.
+func ExtractQueryParam(param, key string) string {
+	if param == "" || key == "" {
+		return ""
+	}
+	if param[0] == '?' {
 		param = param[1:]
 	}
 	vals, err := url.ParseQuery(param)
 	if err != nil {
 		return ""
 	}
-	return vals.Get("key")
+	return vals.Get(key)
+}
+
+// ExtractStreamKey parses `?key=...` from SRS hook `param` string.
+func ExtractStreamKey(param string) string {
+	return ExtractQueryParam(param, "key")
+}
+
+// ParseDerivedStreamName identifies ABR derived streams named
+// `<baseStream>_(720p|480p|360p)`. An empty base stream is not valid.
+func ParseDerivedStreamName(stream string) (baseStream, quality string, ok bool) {
+	for _, suffix := range []string{"_720p", "_480p", "_360p"} {
+		if strings.HasSuffix(stream, suffix) {
+			base := strings.TrimSuffix(stream, suffix)
+			if base == "" {
+				return "", "", false
+			}
+			return base, suffix[1:], true
+		}
+	}
+	return "", "", false
 }
 
 // VerifyWebhookHMAC validates an optional X-Webhook-Signature header.

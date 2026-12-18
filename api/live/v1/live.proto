@@ -3,6 +3,7 @@ syntax = "proto3";
 package live.v1;
 
 import "google/api/annotations.proto";
+import "common/v1/common.proto";
 
 option go_package = "github.com/media-project/media-project/api/live/v1;livev1";
 
@@ -154,6 +155,19 @@ message OnLiveKitWebhookResponse {
   bool accepted = 1;
 }
 
+message EnsureLiveABRRequest {
+  string room_id = 1;
+  bool force_eager = 2;
+}
+
+message EnsureLiveABRResponse {
+  string mode = 1;
+  bool transcoding_active = 2;
+  string srs_app = 3;
+  string master_stream = 4;
+  repeated common.v1.MediaProfile profiles = 5;
+}
+
 service LiveService {
   rpc CreateRoom(CreateRoomRequest) returns (CreateRoomResponse);
   rpc GetRoom(GetRoomRequest) returns (GetRoomResponse);
@@ -161,6 +175,7 @@ service LiveService {
   rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse);
   rpc LeaveLinkMic(LeaveLinkMicRequest) returns (LeaveLinkMicResponse);
   rpc ForceCutoff(ForceCutoffRequest) returns (ForceCutoffResponse);
+  rpc EnsureLiveABR(EnsureLiveABRRequest) returns (EnsureLiveABRResponse);
 
   rpc OnSrsPublish(OnSrsPublishRequest) returns (OnSrsPublishResponse) {
     option (google.api.http) = {

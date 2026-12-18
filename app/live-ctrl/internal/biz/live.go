@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -47,6 +48,7 @@ type LiveUsecase struct {
 	streamCtrl StreamController
 	rtc        livekit.RTCController
 	notifier   SystemNotifier
+	abr        LiveABRController
 	pushDomain string
 }
 
@@ -69,6 +71,12 @@ func NewLiveUsecaseWithNotifier(repo LiveRepo, vodTrigger VodTrigger, streamCtrl
 // WithSystemNotifier configures the optional room_sys ban notifier.
 func (uc *LiveUsecase) WithSystemNotifier(notifier SystemNotifier) *LiveUsecase {
 	uc.notifier = notifier
+	return uc
+}
+
+// WithABRController attaches the optional on-demand live ABR controller.
+func (uc *LiveUsecase) WithABRController(ctrl LiveABRController) *LiveUsecase {
+	uc.abr = ctrl
 	return uc
 }
 
@@ -120,6 +128,27 @@ func (uc *LiveUsecase) GetRoom(ctx context.Context, roomID string) (*livev1.Live
 // OnSrsPublish authenticates publisher stream_key and marks the room LIVE.
 // SRS treats code == 0 as allow and non-zero as reject.
 func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublishRequest) (*livev1.OnSrsPublishResponse, error) {
+	if baseStream, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
+		if uc.abr == nil {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "abr controller unavailable"}, nil
+		}
+		token := srs.ExtractQueryParam(req.GetParam(), "abr_token")
+		if token == "" || token != uc.abr.InternalToken() {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid abr token"}, nil
+		}
+		room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), baseStream)
+		if err != nil {
+			return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
+		}
+		if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "room banned"}, nil
+		}
+		if req.GetClientId() != "" {
+			uc.abr.TrackDerivedClient(room.GetRoomId(), req.GetClientId())
+		}
+		return &livev1.OnSrsPublishResponse{Code: 0, Message: "ok"}, nil
+	}
+
 	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
 	if err != nil {
 		return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
@@ -139,14 +168,27 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 	if req.GetClientId() != "" {
 		_ = uc.repo.SetActiveClientID(ctx, room.GetRoomId(), req.GetClientId())
 	}
+	if uc.abr != nil {
+		ctrl := uc.abr
+		go func() {
+			_ = ctrl.OnOriginPublished(context.Background(), room)
+		}()
+	}
 	return &livev1.OnSrsPublishResponse{Code: 0, Message: "ok"}, nil
 }
 
 // OnSrsUnpublish transitions a live room back to IDLE.
 func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpublishRequest) (*livev1.OnSrsUnpublishResponse, error) {
+	if _, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
+		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
+	}
 	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
 	if err != nil {
 		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
+	}
+	if uc.abr != nil {
+		_ = uc.abr.StopRoomABR(ctx, room.GetRoomId())
+		_ = uc.abr.PopDerivedClients(room.GetRoomId())
 	}
 	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_BANNED {
 		room.Status = livev1.RoomStatus_ROOM_STATUS_IDLE
@@ -157,6 +199,9 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 
 // OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod.
 func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
+	if _, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
+		return &livev1.OnSrsDvrResponse{Code: 0, Message: "ignored"}, nil
+	}
 	room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), req.GetStream())
 	if err != nil {
 		return &livev1.OnSrsDvrResponse{Code: 404, Message: "room not found"}, nil
@@ -175,6 +220,26 @@ func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest
 	}
 	_ = uc.repo.RecordDVR(ctx, room.GetRoomId(), req.GetFile(), vodID)
 	return &livev1.OnSrsDvrResponse{Code: 0, Message: "ok"}, nil
+}
+
+// EnsureLiveABR triggers or renews room ABR transcoding and returns current/target profiles.
+func (uc *LiveUsecase) EnsureLiveABR(ctx context.Context, req *livev1.EnsureLiveABRRequest) (*livev1.EnsureLiveABRResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetRoomId()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	roomID := strings.TrimSpace(req.GetRoomId())
+	room, err := uc.repo.GetRoom(ctx, roomID)
+	if err != nil {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return nil, commonv1.ErrorErrorReasonContentModerationBlocked("room is banned")
+	}
+	if uc.abr == nil {
+		app, stream := liveABRAppAndStream(room)
+		return newOriginOnlyEnsureResponse(LiveABRModeOff, app, stream), nil
+	}
+	return uc.abr.EnsureRoomABR(ctx, room, req.GetForceEager())
 }
 
 func randHex(nBytes int) string {

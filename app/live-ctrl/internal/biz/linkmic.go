@@ -263,13 +263,40 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 		return nil, err
 	}
 
+	var derivedClients []string
+	if uc.abr != nil {
+		derivedClients = uc.abr.PopDerivedClients(roomID)
+	}
+
 	type cutoffOp func(context.Context) error
-	ops := make([]cutoffOp, 0, 2+len(room.GetActiveMicUids()))
-	if clientID = strings.TrimSpace(clientID); clientID != "" && uc.streamCtrl != nil {
-		client := clientID
+	ops := make([]cutoffOp, 0, 3+len(room.GetActiveMicUids())+len(derivedClients))
+	if uc.abr != nil {
+		abr := uc.abr
 		ops = append(ops, func(c context.Context) error {
-			return uc.streamCtrl.KickSRSClient(c, client)
+			return abr.StopRoomABR(c, roomID)
 		})
+	}
+	if uc.streamCtrl != nil {
+		seen := make(map[string]bool, 1+len(derivedClients))
+		clientID = strings.TrimSpace(clientID)
+		if clientID != "" {
+			seen[clientID] = true
+			client := clientID
+			ops = append(ops, func(c context.Context) error {
+				return uc.streamCtrl.KickSRSClient(c, client)
+			})
+		}
+		for _, derivedID := range derivedClients {
+			derivedID = strings.TrimSpace(derivedID)
+			if derivedID == "" || seen[derivedID] {
+				continue
+			}
+			seen[derivedID] = true
+			client := derivedID
+			ops = append(ops, func(c context.Context) error {
+				return uc.streamCtrl.KickSRSClient(c, client)
+			})
+		}
 	}
 
 	linkMicActive := originalStatus == livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||

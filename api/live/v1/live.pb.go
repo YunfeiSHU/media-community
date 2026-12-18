@@ -7,6 +7,7 @@
 package livev1
 
 import (
+	v1 "github.com/media-project/media-project/api/common/v1"
 	_ "google.golang.org/genproto/googleapis/api/annotations"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -1449,11 +1450,139 @@ func (x *OnLiveKitWebhookResponse) GetAccepted() bool {
 	return false
 }
 
+type EnsureLiveABRRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	ForceEager    bool                   `protobuf:"varint,2,opt,name=force_eager,json=forceEager,proto3" json:"force_eager,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnsureLiveABRRequest) Reset() {
+	*x = EnsureLiveABRRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnsureLiveABRRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnsureLiveABRRequest) ProtoMessage() {}
+
+func (x *EnsureLiveABRRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnsureLiveABRRequest.ProtoReflect.Descriptor instead.
+func (*EnsureLiveABRRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *EnsureLiveABRRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *EnsureLiveABRRequest) GetForceEager() bool {
+	if x != nil {
+		return x.ForceEager
+	}
+	return false
+}
+
+type EnsureLiveABRResponse struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Mode              string                 `protobuf:"bytes,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	TranscodingActive bool                   `protobuf:"varint,2,opt,name=transcoding_active,json=transcodingActive,proto3" json:"transcoding_active,omitempty"`
+	SrsApp            string                 `protobuf:"bytes,3,opt,name=srs_app,json=srsApp,proto3" json:"srs_app,omitempty"`
+	MasterStream      string                 `protobuf:"bytes,4,opt,name=master_stream,json=masterStream,proto3" json:"master_stream,omitempty"`
+	Profiles          []*v1.MediaProfile     `protobuf:"bytes,5,rep,name=profiles,proto3" json:"profiles,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *EnsureLiveABRResponse) Reset() {
+	*x = EnsureLiveABRResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnsureLiveABRResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnsureLiveABRResponse) ProtoMessage() {}
+
+func (x *EnsureLiveABRResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnsureLiveABRResponse.ProtoReflect.Descriptor instead.
+func (*EnsureLiveABRResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *EnsureLiveABRResponse) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *EnsureLiveABRResponse) GetTranscodingActive() bool {
+	if x != nil {
+		return x.TranscodingActive
+	}
+	return false
+}
+
+func (x *EnsureLiveABRResponse) GetSrsApp() string {
+	if x != nil {
+		return x.SrsApp
+	}
+	return ""
+}
+
+func (x *EnsureLiveABRResponse) GetMasterStream() string {
+	if x != nil {
+		return x.MasterStream
+	}
+	return ""
+}
+
+func (x *EnsureLiveABRResponse) GetProfiles() []*v1.MediaProfile {
+	if x != nil {
+		return x.Profiles
+	}
+	return nil
+}
+
 var File_live_v1_live_proto protoreflect.FileDescriptor
 
 const file_live_v1_live_proto_rawDesc = "" +
 	"\n" +
-	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\"\xbb\x03\n" +
+	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x16common/v1/common.proto\"\xbb\x03\n" +
 	"\bLiveRoom\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1d\n" +
 	"\n" +
@@ -1560,14 +1689,24 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\x14participant_identity\x18\x03 \x01(\tR\x13participantIdentity\x12\x1b\n" +
 	"\tegress_id\x18\x04 \x01(\tR\begressId\"6\n" +
 	"\x18OnLiveKitWebhookResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\bR\baccepted*\x87\x01\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\"P\n" +
+	"\x14EnsureLiveABRRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1f\n" +
+	"\vforce_eager\x18\x02 \x01(\bR\n" +
+	"forceEager\"\xcd\x01\n" +
+	"\x15EnsureLiveABRResponse\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\tR\x04mode\x12-\n" +
+	"\x12transcoding_active\x18\x02 \x01(\bR\x11transcodingActive\x12\x17\n" +
+	"\asrs_app\x18\x03 \x01(\tR\x06srsApp\x12#\n" +
+	"\rmaster_stream\x18\x04 \x01(\tR\fmasterStream\x123\n" +
+	"\bprofiles\x18\x05 \x03(\v2\x17.common.v1.MediaProfileR\bprofiles*\x87\x01\n" +
 	"\n" +
 	"RoomStatus\x12\x1b\n" +
 	"\x17ROOM_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10ROOM_STATUS_IDLE\x10\x01\x12\x14\n" +
 	"\x10ROOM_STATUS_LIVE\x10\x02\x12\x18\n" +
 	"\x14ROOM_STATUS_LINK_MIC\x10\x03\x12\x16\n" +
-	"\x12ROOM_STATUS_BANNED\x10\x042\xfc\x06\n" +
+	"\x12ROOM_STATUS_BANNED\x10\x042\xcc\a\n" +
 	"\vLiveService\x12E\n" +
 	"\n" +
 	"CreateRoom\x12\x1a.live.v1.CreateRoomRequest\x1a\x1b.live.v1.CreateRoomResponse\x12<\n" +
@@ -1575,7 +1714,8 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\fStartLinkMic\x12\x1c.live.v1.StartLinkMicRequest\x1a\x1d.live.v1.StartLinkMicResponse\x12H\n" +
 	"\vJoinLinkMic\x12\x1b.live.v1.JoinLinkMicRequest\x1a\x1c.live.v1.JoinLinkMicResponse\x12K\n" +
 	"\fLeaveLinkMic\x12\x1c.live.v1.LeaveLinkMicRequest\x1a\x1d.live.v1.LeaveLinkMicResponse\x12H\n" +
-	"\vForceCutoff\x12\x1b.live.v1.ForceCutoffRequest\x1a\x1c.live.v1.ForceCutoffResponse\x12m\n" +
+	"\vForceCutoff\x12\x1b.live.v1.ForceCutoffRequest\x1a\x1c.live.v1.ForceCutoffResponse\x12N\n" +
+	"\rEnsureLiveABR\x12\x1d.live.v1.EnsureLiveABRRequest\x1a\x1e.live.v1.EnsureLiveABRResponse\x12m\n" +
 	"\fOnSrsPublish\x12\x1c.live.v1.OnSrsPublishRequest\x1a\x1d.live.v1.OnSrsPublishResponse\" \x82\xd3\xe4\x93\x02\x1a:\x01*\"\x15/v1/hooks/srs/publish\x12u\n" +
 	"\x0eOnSrsUnpublish\x12\x1e.live.v1.OnSrsUnpublishRequest\x1a\x1f.live.v1.OnSrsUnpublishResponse\"\"\x82\xd3\xe4\x93\x02\x1c:\x01*\"\x17/v1/hooks/srs/unpublish\x12]\n" +
 	"\bOnSrsDvr\x12\x18.live.v1.OnSrsDvrRequest\x1a\x19.live.v1.OnSrsDvrResponse\"\x1c\x82\xd3\xe4\x93\x02\x16:\x01*\"\x11/v1/hooks/srs/dvr\x12u\n" +
@@ -1595,7 +1735,7 @@ func file_live_v1_live_proto_rawDescGZIP() []byte {
 }
 
 var file_live_v1_live_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_live_v1_live_proto_goTypes = []any{
 	(RoomStatus)(0),                  // 0: live.v1.RoomStatus
 	(*LiveRoom)(nil),                 // 1: live.v1.LiveRoom
@@ -1619,37 +1759,43 @@ var file_live_v1_live_proto_goTypes = []any{
 	(*OnSrsDvrResponse)(nil),         // 19: live.v1.OnSrsDvrResponse
 	(*OnLiveKitWebhookRequest)(nil),  // 20: live.v1.OnLiveKitWebhookRequest
 	(*OnLiveKitWebhookResponse)(nil), // 21: live.v1.OnLiveKitWebhookResponse
+	(*EnsureLiveABRRequest)(nil),     // 22: live.v1.EnsureLiveABRRequest
+	(*EnsureLiveABRResponse)(nil),    // 23: live.v1.EnsureLiveABRResponse
+	(*v1.MediaProfile)(nil),          // 24: common.v1.MediaProfile
 }
 var file_live_v1_live_proto_depIdxs = []int32{
 	0,  // 0: live.v1.LiveRoom.status:type_name -> live.v1.RoomStatus
 	1,  // 1: live.v1.CreateRoomResponse.room:type_name -> live.v1.LiveRoom
 	1,  // 2: live.v1.GetRoomResponse.room:type_name -> live.v1.LiveRoom
 	0,  // 3: live.v1.LeaveLinkMicResponse.status:type_name -> live.v1.RoomStatus
-	2,  // 4: live.v1.LiveService.CreateRoom:input_type -> live.v1.CreateRoomRequest
-	4,  // 5: live.v1.LiveService.GetRoom:input_type -> live.v1.GetRoomRequest
-	6,  // 6: live.v1.LiveService.StartLinkMic:input_type -> live.v1.StartLinkMicRequest
-	8,  // 7: live.v1.LiveService.JoinLinkMic:input_type -> live.v1.JoinLinkMicRequest
-	10, // 8: live.v1.LiveService.LeaveLinkMic:input_type -> live.v1.LeaveLinkMicRequest
-	12, // 9: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
-	14, // 10: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
-	16, // 11: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
-	18, // 12: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
-	20, // 13: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
-	3,  // 14: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
-	5,  // 15: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
-	7,  // 16: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
-	9,  // 17: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
-	11, // 18: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
-	13, // 19: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
-	15, // 20: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
-	17, // 21: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
-	19, // 22: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
-	21, // 23: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
-	14, // [14:24] is the sub-list for method output_type
-	4,  // [4:14] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	24, // 4: live.v1.EnsureLiveABRResponse.profiles:type_name -> common.v1.MediaProfile
+	2,  // 5: live.v1.LiveService.CreateRoom:input_type -> live.v1.CreateRoomRequest
+	4,  // 6: live.v1.LiveService.GetRoom:input_type -> live.v1.GetRoomRequest
+	6,  // 7: live.v1.LiveService.StartLinkMic:input_type -> live.v1.StartLinkMicRequest
+	8,  // 8: live.v1.LiveService.JoinLinkMic:input_type -> live.v1.JoinLinkMicRequest
+	10, // 9: live.v1.LiveService.LeaveLinkMic:input_type -> live.v1.LeaveLinkMicRequest
+	12, // 10: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
+	22, // 11: live.v1.LiveService.EnsureLiveABR:input_type -> live.v1.EnsureLiveABRRequest
+	14, // 12: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
+	16, // 13: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
+	18, // 14: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
+	20, // 15: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
+	3,  // 16: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
+	5,  // 17: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
+	7,  // 18: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
+	9,  // 19: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
+	11, // 20: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
+	13, // 21: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
+	23, // 22: live.v1.LiveService.EnsureLiveABR:output_type -> live.v1.EnsureLiveABRResponse
+	15, // 23: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
+	17, // 24: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
+	19, // 25: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
+	21, // 26: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
+	16, // [16:27] is the sub-list for method output_type
+	5,  // [5:16] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_live_v1_live_proto_init() }
@@ -1663,7 +1809,7 @@ func file_live_v1_live_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_live_v1_live_proto_rawDesc), len(file_live_v1_live_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   21,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

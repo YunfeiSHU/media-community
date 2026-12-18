@@ -42,6 +42,11 @@ func (s *LiveService) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest)
 	return s.uc.OnSrsDvr(ctx, req)
 }
 
+// EnsureLiveABR triggers or renews on-demand ABR transcoding for a live room.
+func (s *LiveService) EnsureLiveABR(ctx context.Context, req *livev1.EnsureLiveABRRequest) (*livev1.EnsureLiveABRResponse, error) {
+	return s.uc.EnsureLiveABR(ctx, req)
+}
+
 func (s *LiveService) StartLinkMic(ctx context.Context, req *livev1.StartLinkMicRequest) (*livev1.StartLinkMicResponse, error) {
 	return s.uc.StartLinkMic(ctx, req)
 }
