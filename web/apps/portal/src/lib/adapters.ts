@@ -19,6 +19,7 @@ import type {
   LiveRoomSession,
   LiveRoomStatus,
   MediaProfile,
+  RawAbortVodUploadResponse,
   RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
   RawCreateLiveRoomResponse,
@@ -28,6 +29,7 @@ import type {
   RawEnterLiveRoomResponse,
   RawGetVodPlaybackResponse,
   RawJoinLinkMicResponse,
+  RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawLiveRoom,
@@ -35,14 +37,20 @@ import type {
   RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
+  RawSignVodUploadPartsResponse,
   RawSignedStreamLine,
+  RawSignedUploadPart,
+  RawUploadedPart,
   RawVideoAsset,
   RawWatchHistoryItem,
   RecordWatchHistoryResult,
+  SignedUploadPart,
   SignedStreamLine,
+  UploadedPart,
   UploadSession,
   VideoAsset,
   VideoStatus,
+  VodUploadMode,
   VodPlaybackSession,
   WatchHistoryItem,
   WatermarkConfig,
@@ -50,6 +58,7 @@ import type {
 } from './types.ts';
 import { clamp, parseInt64 } from './format.ts';
 import { maskUidLabel } from './format.ts';
+import { normalizePartEtag } from './minioUpload.ts';
 import { normalizeLiveMasterHlsUrl } from './streamUrl.ts';
 
 export function mapLiveRoomStatus(raw: string | number | undefined): LiveRoomStatus {
@@ -468,14 +477,89 @@ export const normalizeListWatchHistory = normalizeListWatchHistoryResponse;
 export const normalizeDeleteWatchHistory = normalizeDeleteWatchHistoryResponse;
 export const normalizeClearWatchHistory = normalizeClearWatchHistoryResponse;
 
+export function normalizeUploadedParts(
+  rawParts: readonly (RawUploadedPart | null | undefined)[] | null | undefined,
+): UploadedPart[] {
+  const parts: UploadedPart[] = [];
+  for (const item of rawParts ?? []) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const partNumber = parseInt64(pickRawValue(item.partNumber, item.part_number), 0);
+    if (partNumber < 1) {
+      continue;
+    }
+    parts.push({
+      partNumber,
+      etag: normalizePartEtag(typeof item.etag === 'string' ? item.etag : ''),
+      sizeBytes: Math.max(0, parseInt64(pickRawValue(item.sizeBytes, item.size_bytes), 0)),
+    });
+  }
+  return parts.sort((left, right) => left.partNumber - right.partNumber);
+}
+
+export function normalizeSignVodUploadParts(
+  raw: RawSignVodUploadPartsResponse,
+): SignedUploadPart[] {
+  const parts: SignedUploadPart[] = [];
+  for (const item of raw?.parts ?? []) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const signed = item as RawSignedUploadPart;
+    const partNumber = parseInt64(pickRawValue(signed.partNumber, signed.part_number), 0);
+    const uploadUrl = pickRawText(signed.uploadUrl, signed.upload_url).trim();
+    if (partNumber < 1 || uploadUrl === '') {
+      continue;
+    }
+    parts.push({
+      partNumber,
+      uploadUrl,
+      expiresAtUnix: parseInt64(
+        pickRawValue(signed.expiresAtUnix, signed.expires_at_unix),
+        0,
+      ),
+    });
+  }
+  return parts.sort((left, right) => left.partNumber - right.partNumber);
+}
+
+export function normalizeListVodUploadParts(
+  raw: RawListVodUploadPartsResponse,
+): UploadedPart[] {
+  return normalizeUploadedParts(raw?.parts);
+}
+
+export function normalizeAbortVodUpload(raw: RawAbortVodUploadResponse): {
+  aborted: boolean;
+} {
+  return { aborted: raw?.aborted === true };
+}
+
 export function normalizeUploadSession(raw: RawCreateVodUploadResponse): UploadSession {
+  const modeRaw = pickRawText(raw.uploadMode, raw.upload_mode).trim().toLowerCase();
+  const uploadMode: VodUploadMode = modeRaw === 'multipart' ? 'multipart' : 'single';
+  const rawUploadedParts = Array.isArray(raw.uploadedParts)
+    ? raw.uploadedParts
+    : Array.isArray(raw.uploaded_parts)
+      ? raw.uploaded_parts
+      : [];
   return {
-    videoId: typeof raw.videoId === 'string' ? raw.videoId : '',
-    instantHit: raw.instantHit === true,
-    uploadUrl: typeof raw.uploadUrl === 'string' ? raw.uploadUrl : '',
-    tusEndpoint: typeof raw.tusEndpoint === 'string' ? raw.tusEndpoint : '',
-    rawObjectKey: typeof raw.rawObjectKey === 'string' ? raw.rawObjectKey : '',
-    expiresAtUnix: parseInt64(raw.expiresAtUnix, 0),
+    videoId: pickRawText(raw.videoId, raw.video_id),
+    instantHit: raw.instantHit === true || raw.instant_hit === true,
+    uploadUrl: pickRawText(raw.uploadUrl, raw.upload_url),
+    tusEndpoint: pickRawText(raw.tusEndpoint, raw.tus_endpoint),
+    rawObjectKey: pickRawText(raw.rawObjectKey, raw.raw_object_key),
+    expiresAtUnix: parseInt64(pickRawValue(raw.expiresAtUnix, raw.expires_at_unix), 0),
+    uploadMode,
+    uploadId: pickRawText(raw.uploadId, raw.upload_id).trim(),
+    partSizeBytes: Math.max(
+      0,
+      parseInt64(pickRawValue(raw.partSizeBytes, raw.part_size_bytes), 0),
+    ),
+    totalParts: Math.max(0, parseInt64(pickRawValue(raw.totalParts, raw.total_parts), 0)),
+    resumed: raw.resumed === true,
+    uploadedParts: normalizeUploadedParts(rawUploadedParts),
   };
 }
 

@@ -166,13 +166,71 @@ export interface RawClearVodWatchHistoryResponse {
   deleted_count?: Int64Like;
 }
 
+export interface RawUploadedPart {
+  partNumber?: number | string;
+  part_number?: number | string;
+  etag?: string;
+  sizeBytes?: Int64Like;
+  size_bytes?: Int64Like;
+}
+
+export interface RawSignedUploadPart {
+  partNumber?: number | string;
+  part_number?: number | string;
+  uploadUrl?: string;
+  upload_url?: string;
+  expiresAtUnix?: Int64Like;
+  expires_at_unix?: Int64Like;
+}
+
 export interface RawCreateVodUploadResponse {
   videoId?: string;
+  video_id?: string;
   instantHit?: boolean;
+  instant_hit?: boolean;
   uploadUrl?: string;
+  upload_url?: string;
   tusEndpoint?: string;
+  tus_endpoint?: string;
   rawObjectKey?: string;
+  raw_object_key?: string;
   expiresAtUnix?: Int64Like;
+  expires_at_unix?: Int64Like;
+  uploadMode?: string;
+  upload_mode?: string;
+  uploadId?: string;
+  upload_id?: string;
+  partSizeBytes?: Int64Like;
+  part_size_bytes?: Int64Like;
+  totalParts?: Int64Like;
+  total_parts?: Int64Like;
+  resumed?: boolean;
+  uploadedParts?: RawUploadedPart[];
+  uploaded_parts?: RawUploadedPart[];
+}
+
+export interface RawSignVodUploadPartsResponse {
+  videoId?: string;
+  video_id?: string;
+  uploadId?: string;
+  upload_id?: string;
+  parts?: RawSignedUploadPart[];
+}
+
+export interface RawListVodUploadPartsResponse {
+  videoId?: string;
+  video_id?: string;
+  uploadId?: string;
+  upload_id?: string;
+  partSizeBytes?: Int64Like;
+  part_size_bytes?: Int64Like;
+  totalParts?: Int64Like;
+  total_parts?: Int64Like;
+  parts?: RawUploadedPart[];
+}
+
+export interface RawAbortVodUploadResponse {
+  aborted?: boolean;
 }
 
 export interface RawCompleteVodUploadResponse {
@@ -348,6 +406,20 @@ export interface ClearWatchHistoryResult {
   deletedCount: number;
 }
 
+export type VodUploadMode = 'single' | 'multipart';
+
+export interface UploadedPart {
+  partNumber: number;
+  etag: string;
+  sizeBytes: number;
+}
+
+export interface SignedUploadPart {
+  partNumber: number;
+  uploadUrl: string;
+  expiresAtUnix: number;
+}
+
 export interface UploadSession {
   videoId: string;
   instantHit: boolean;
@@ -355,6 +427,12 @@ export interface UploadSession {
   tusEndpoint: string;
   rawObjectKey: string;
   expiresAtUnix: number;
+  uploadMode?: VodUploadMode;
+  uploadId?: string;
+  partSizeBytes?: number;
+  totalParts?: number;
+  resumed?: boolean;
+  uploadedParts?: UploadedPart[];
 }
 
 export interface CompleteUploadResult {

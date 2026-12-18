@@ -5,6 +5,7 @@
 
 import type {
   ApiErrorBody,
+  RawAbortVodUploadResponse,
   RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
   RawCreateLiveRoomResponse,
@@ -13,12 +14,15 @@ import type {
   RawEnterLiveRoomResponse,
   RawGetVodPlaybackResponse,
   RawJoinLinkMicResponse,
+  RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawQoeReportResponse,
   RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
+  RawSignVodUploadPartsResponse,
+  UploadedPart,
 } from './types.ts';
 
 export class ApiError extends Error {
@@ -105,6 +109,11 @@ export interface CreateVodUploadBody {
   sizeBytes: number;
   sha256: string;
   enableDrm: boolean;
+}
+
+export interface CompleteVodUploadOptions {
+  uploadId?: string;
+  parts?: UploadedPart[];
 }
 
 export interface CreateLiveRoomBody {
@@ -301,12 +310,61 @@ export class PortalApiClient {
   async completeVodUpload(
     videoId: string,
     rawObjectKey: string,
+    options?: CompleteVodUploadOptions,
   ): Promise<RawCompleteVodUploadResponse> {
+    const body: Record<string, unknown> = { rawObjectKey };
+    if (options?.uploadId !== undefined && options.uploadId !== '') {
+      body.upload_id = options.uploadId;
+    }
+    if (Array.isArray(options?.parts) && options.parts.length > 0) {
+      body.parts = options.parts.map((part) => ({
+        part_number: part.partNumber,
+        etag: part.etag,
+        size_bytes: part.sizeBytes,
+      }));
+    }
     return this.request<RawCompleteVodUploadResponse>(
       `/api/v1/vod/videos/${encodeURIComponent(videoId)}/complete`,
       {
         method: 'POST',
-        body: JSON.stringify({ rawObjectKey }),
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  async signVodUploadParts(
+    videoId: string,
+    uploadId: string,
+    partNumbers: number[],
+  ): Promise<RawSignVodUploadPartsResponse> {
+    return this.request<RawSignVodUploadPartsResponse>(
+      `/api/v1/vod/uploads/${encodeURIComponent(videoId)}/parts/sign`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ upload_id: uploadId, part_numbers: partNumbers }),
+      },
+    );
+  }
+
+  async listVodUploadParts(
+    videoId: string,
+    uploadId: string,
+  ): Promise<RawListVodUploadPartsResponse> {
+    const query = buildQuery({ upload_id: uploadId });
+    return this.request<RawListVodUploadPartsResponse>(
+      `/api/v1/vod/uploads/${encodeURIComponent(videoId)}/parts${query}`,
+    );
+  }
+
+  async abortVodUpload(
+    videoId: string,
+    uploadId: string,
+  ): Promise<RawAbortVodUploadResponse> {
+    return this.request<RawAbortVodUploadResponse>(
+      `/api/v1/vod/uploads/${encodeURIComponent(videoId)}/abort`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ upload_id: uploadId }),
       },
     );
   }

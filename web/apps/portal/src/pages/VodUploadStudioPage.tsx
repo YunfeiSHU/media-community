@@ -14,6 +14,7 @@ import {
   Shield,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildVodPath } from '../lib/routes.ts';
@@ -23,7 +24,7 @@ import {
   uploadedRecordToVideoAsset,
   upsertUploadedVideo,
 } from '../utils/uploadStore.ts';
-import type { VideoAsset, VideoStatus } from '../lib/types.ts';
+import type { UploadedPart, VideoAsset, VideoStatus, VodUploadMode } from '../lib/types.ts';
 import type { VodCardModel } from '../lib/catalog.ts';
 import { mergeVodCards } from '../lib/catalog.ts';
 import { UPLOAD_DRAFT_KEY, getSafeStorage } from '../lib/sessions.ts';
@@ -31,6 +32,7 @@ import { api } from '../lib/api.ts';
 import {
   normalizeCompleteUpload,
   normalizeListVodVideos,
+  normalizeSignVodUploadParts,
   normalizeUploadSession,
 } from '../lib/adapters.ts';
 import { formatBytes, formatDuration, shortHash } from '../lib/format.ts';
@@ -38,6 +40,7 @@ import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, sha256Hex } from '../utils/misc.ts';
 import { computeFileFingerprint, shouldUseSampledFingerprint } from '../utils/fileFingerprint.ts';
 import { putFileToPresignedUrl } from '../lib/minioUpload.ts';
+import { clearMultipartCheckpoint, uploadFileMultipart } from '../lib/multipartUpload.ts';
 import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
@@ -108,6 +111,14 @@ export function VodUploadStudioPage({
   const { toasts, push, dismiss } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const uploadContextRef = useRef<{
+    videoId: string;
+    uploadId: string;
+    sha256: string;
+    sizeBytes: number;
+  } | null>(null);
+  const uploadStartedAtRef = useRef(0);
 
   const [title, setTitle] = useState(SAMPLE_SOURCE.title);
   const [enableDrm, setEnableDrm] = useState(true);
@@ -130,6 +141,15 @@ export function VodUploadStudioPage({
   const [workflowId, setWorkflowId] = useState('');
   const [activeVideoId, setActiveVideoId] = useState('');
   const [instantHit, setInstantHit] = useState(false);
+  const [uploadMode, setUploadMode] = useState<VodUploadMode | null>(null);
+  const [resumedUpload, setResumedUpload] = useState(false);
+  const [resumedSkippedParts, setResumedSkippedParts] = useState(0);
+  const [multipartTotalParts, setMultipartTotalParts] = useState(0);
+  const [multipartCompletedParts, setMultipartCompletedParts] = useState(0);
+  const [uploadedBytes, setUploadedBytes] = useState(0);
+  const [totalUploadBytes, setTotalUploadBytes] = useState(0);
+  const [uploadSpeedBps, setUploadSpeedBps] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
 
   const [uploadedRecords, setUploadedRecords] = useState<UploadedVideoRecord[]>(() => readUploadedVideos());
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
@@ -254,6 +274,14 @@ export function VodUploadStudioPage({
       setSha256('');
       setInstantHit(false);
       setUploadError(null);
+      setUploadMode(null);
+      setResumedUpload(false);
+      setResumedSkippedParts(0);
+      setMultipartTotalParts(0);
+      setMultipartCompletedParts(0);
+      setUploadedBytes(0);
+      setTotalUploadBytes(file.size);
+      setUploadSpeedBps(0);
       setHashing(true);
       try {
         const digest = await computeFileFingerprint(file);
@@ -294,6 +322,14 @@ export function VodUploadStudioPage({
     setTitle(SAMPLE_SOURCE.title);
     setInstantHit(false);
     setUploadError(null);
+    setUploadMode(null);
+    setResumedUpload(false);
+    setResumedSkippedParts(0);
+    setMultipartTotalParts(0);
+    setMultipartCompletedParts(0);
+    setUploadedBytes(0);
+    setTotalUploadBytes(SAMPLE_SOURCE.sizeBytes);
+    setUploadSpeedBps(0);
     try {
       const digest = await sha256Hex(SAMPLE_SOURCE.seedText);
       if (!mountedRef.current) {
@@ -443,6 +479,15 @@ export function VodUploadStudioPage({
     setWorkflowId('');
     setActiveVideoId('');
     setInstantHit(false);
+    setUploadMode(null);
+    setResumedUpload(false);
+    setResumedSkippedParts(0);
+    setMultipartTotalParts(0);
+    setMultipartCompletedParts(0);
+    setUploadedBytes(0);
+    setTotalUploadBytes(size);
+    setUploadSpeedBps(0);
+    setCancelling(false);
     setTaskTitle(trimmedTitle);
     setUploadPhase('requesting');
 
@@ -500,6 +545,22 @@ export function VodUploadStudioPage({
     };
     setUploadedRecords(upsertUploadedVideo(record));
 
+    const multipartUploadId = uploadSession.uploadId ?? '';
+    const multipartPartSizeBytes = uploadSession.partSizeBytes ?? 0;
+    const multipartTotalParts = uploadSession.totalParts ?? 0;
+    const isMultipart =
+      uploadSession.uploadMode === 'multipart' &&
+      multipartUploadId !== '' &&
+      multipartPartSizeBytes > 0 &&
+      multipartTotalParts > 0;
+    const resumed = isMultipart && uploadSession.resumed === true;
+    const skippedParts = resumed
+      ? Math.min(
+          multipartTotalParts,
+          new Set((uploadSession.uploadedParts ?? []).map((part) => part.partNumber)).size,
+        )
+      : 0;
+
     if (uploadSession.instantHit && uploadSession.uploadUrl === '') {
       // Backend already has a READY asset with this fingerprint; skip PUT and
       // verify via the real list endpoint.
@@ -513,7 +574,7 @@ export function VodUploadStudioPage({
       });
       return;
     }
-    if (uploadSession.uploadUrl === '') {
+    if (!isMultipart && uploadSession.uploadUrl === '') {
       const message = 'BFF 未返回 MinIO 预签名 uploadUrl，无法直传';
       setUploadError(message);
       setUploadPhase('error');
@@ -521,28 +582,112 @@ export function VodUploadStudioPage({
       return;
     }
 
+    setUploadMode(isMultipart ? 'multipart' : 'single');
+    setResumedUpload(resumed);
+    setResumedSkippedParts(skippedParts);
+    setMultipartTotalParts(multipartTotalParts);
+    setMultipartCompletedParts(skippedParts);
+    setTotalUploadBytes(size);
+    if (resumed) {
+      push({
+        tone: 'info',
+        title: `断点续传已恢复（已跳过 ${skippedParts} / ${multipartTotalParts} 分片）`,
+        message: `继续上传剩余 ${Math.max(0, multipartTotalParts - skippedParts)} 个分片`,
+      });
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    uploadContextRef.current = isMultipart
+      ? {
+          videoId: uploadSession.videoId,
+          uploadId: multipartUploadId,
+          sha256: digest,
+          sizeBytes: size,
+        }
+      : null;
+    uploadStartedAtRef.current = Date.now();
     setUploadPhase('uploading');
     setUploadProgress(0);
+    let uploadedParts: UploadedPart[] | undefined;
     try {
-      await putFileToPresignedUrl(uploadSession.uploadUrl, selectedFile, {
-        onProgress: (percent) => {
-          if (mountedRef.current) {
+      if (isMultipart) {
+        uploadedParts = await uploadFileMultipart({
+          file: selectedFile,
+          videoId: uploadSession.videoId,
+          uploadId: multipartUploadId,
+          partSizeBytes: multipartPartSizeBytes,
+          totalParts: multipartTotalParts,
+          initialUploadedParts: uploadSession.uploadedParts ?? [],
+          sha256: digest,
+          signal: controller.signal,
+          signParts: async (partNumbers) => {
+            const rawParts = await api.signVodUploadParts(
+              uploadSession.videoId,
+              multipartUploadId,
+              partNumbers,
+            );
+            return normalizeSignVodUploadParts(rawParts);
+          },
+          onProgress: (snapshot) => {
+            if (!mountedRef.current) {
+              return;
+            }
+            setUploadProgress(snapshot.percent);
+            setUploadedBytes(snapshot.uploadedBytes);
+            setTotalUploadBytes(snapshot.totalBytes);
+            setMultipartCompletedParts(snapshot.completedParts);
+            setUploadSpeedBps(snapshot.speedBytesPerSec);
+          },
+        });
+      } else {
+        await putFileToPresignedUrl(uploadSession.uploadUrl, selectedFile, {
+          signal: controller.signal,
+          onProgress: (percent) => {
+            if (!mountedRef.current) {
+              return;
+            }
             setUploadProgress(percent);
-          }
-        },
-      });
+            const loaded = Math.round((size * percent) / 100);
+            setUploadedBytes(loaded);
+            const elapsedMs = Math.max(1, Date.now() - uploadStartedAtRef.current);
+            setUploadSpeedBps(Math.round((loaded * 1000) / elapsedMs));
+          },
+        });
+      }
       if (mountedRef.current) {
         setUploadProgress(100);
+        if (isMultipart) {
+          setUploadedBytes(size);
+          setMultipartCompletedParts(multipartTotalParts);
+        }
       }
     } catch (error) {
+      if (controller.signal.aborted) {
+        if (mountedRef.current) {
+          setUploadPhase('idle');
+          setUploadProgress(0);
+          setUploadedBytes(0);
+          setUploadSpeedBps(0);
+        }
+        return;
+      }
       if (!mountedRef.current) {
         return;
       }
       const message = `MinIO 预签名直传失败：${errorText(error)}`;
       setUploadError(message);
       setUploadPhase('error');
+      setUploadSpeedBps(0);
       push({ tone: 'error', title: 'MinIO 直传失败', message });
       return;
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (uploadContextRef.current?.uploadId === multipartUploadId) {
+        uploadContextRef.current = null;
+      }
     }
 
     if (!mountedRef.current) {
@@ -552,7 +697,13 @@ export function VodUploadStudioPage({
     let wfId = '';
     let completedStatus: VideoStatus = 'transcoding';
     try {
-      const rawDone = await api.completeVodUpload(uploadSession.videoId, uploadSession.rawObjectKey);
+      const rawDone = await api.completeVodUpload(
+        uploadSession.videoId,
+        uploadSession.rawObjectKey,
+        isMultipart
+          ? { uploadId: multipartUploadId, parts: uploadedParts ?? [] }
+          : undefined,
+      );
       const completed = normalizeCompleteUpload(rawDone);
       wfId = completed.workflowId;
       completedStatus = completed.status;
@@ -589,6 +740,41 @@ export function VodUploadStudioPage({
         : `videoId ${uploadSession.videoId} · 正在轮询后端媒资状态`,
     });
   };
+
+  const cancelUpload = useCallback(async (): Promise<void> => {
+    const controller = abortControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    const context = uploadContextRef.current;
+    setCancelling(true);
+    controller.abort();
+    abortControllerRef.current = null;
+    uploadContextRef.current = null;
+    if (context && context.uploadId !== '') {
+      try {
+        await api.abortVodUpload(context.videoId, context.uploadId);
+      } catch (error) {
+        push({
+          tone: 'warning',
+          title: '清理 MinIO 分片碎片失败',
+          message: errorText(error, '请稍后由存储生命周期规则自动清理'),
+        });
+      }
+      clearMultipartCheckpoint(getSafeStorage(), context.sha256, context.sizeBytes);
+    }
+    if (mountedRef.current) {
+      setCancelling(false);
+    }
+    push({
+      tone: 'info',
+      title: '已取消上传',
+      message:
+        context && context.uploadId !== ''
+          ? '已中止在途分片并清理 MinIO 临时碎片与本地断点'
+          : '已中止在途 MinIO 直传请求',
+    });
+  }, [push]);
 
   const handleFileInput = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
@@ -673,7 +859,9 @@ export function VodUploadStudioPage({
       return '等待中';
     }
     if (index === 0 && uploadPhase === 'uploading') {
-      return `MinIO 直传中 ${Math.round(uploadProgress)}%`;
+      return uploadMode === 'multipart'
+        ? `分片直传中 ${Math.round(uploadProgress)}%`
+        : `MinIO 直传中 ${Math.round(uploadProgress)}%`;
     }
     if (index === 0 && uploadPhase === 'requesting') {
       return '申请上传凭证…';
@@ -693,11 +881,22 @@ export function VodUploadStudioPage({
     ? uploadPhase === 'pipeline'
       ? `流水线执行中 ${pipelinePercent}%`
       : uploadPhase === 'uploading'
-        ? `MinIO 直传中 ${uploadProgress}%`
+        ? uploadMode === 'multipart'
+          ? `分片直传中 ${Math.round(uploadProgress)}%`
+          : `MinIO 直传中 ${Math.round(uploadProgress)}%`
         : uploadPhase === 'requesting'
           ? '申请上传凭证…'
           : '提交转码…'
     : '提交并开始转码';
+
+  const uploadModeLabel =
+    uploadMode === 'multipart'
+      ? resumedUpload
+        ? '断点续传'
+        : 'S3 分片并发直传'
+      : uploadMode === 'single'
+        ? '单次极速直传'
+        : '';
 
   const filters: Array<{ id: LibraryFilter; label: string }> = [
     { id: 'all', label: '全部' },
@@ -920,7 +1119,18 @@ export function VodUploadStudioPage({
             {uploadPhase === 'uploading' ? (
               <div className="direct-upload-progress-wrap" role="status">
                 <div className="direct-upload-progress-head">
-                  <span>MinIO 预签名直传进度</span>
+                  <span className="upload-progress-title">
+                    {uploadModeLabel ? (
+                      <span className={`upload-mode-badge is-${uploadMode ?? 'single'}`.trim()}>
+                        {uploadModeLabel}
+                      </span>
+                    ) : null}
+                    <span>
+                      {uploadMode === 'multipart'
+                        ? 'MinIO 分片并发直传进度'
+                        : 'MinIO 预签名直传进度'}
+                    </span>
+                  </span>
                   <span className="tabular-nums">{Math.round(uploadProgress)}%</span>
                 </div>
                 <div
@@ -935,6 +1145,31 @@ export function VodUploadStudioPage({
                     className="direct-upload-progress-fill"
                     style={{ width: `${uploadProgress}%` }}
                   />
+                </div>
+                <div className="direct-upload-progress-meta">
+                  {uploadMode === 'multipart' ? (
+                    <span className="tabular-nums">
+                      {multipartCompletedParts} / {multipartTotalParts} 分片
+                    </span>
+                  ) : null}
+                  <span className="tabular-nums">
+                    {formatBytes(uploadedBytes)} / {formatBytes(totalUploadBytes || sizeBytes)}
+                  </span>
+                  <span className="tabular-nums">{formatBytes(uploadSpeedBps)}/s</span>
+                  {uploadMode === 'multipart' && resumedUpload ? (
+                    <span className="upload-resume-hint">
+                      断点续传已恢复（已跳过 {resumedSkippedParts} / {multipartTotalParts} 分片）
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm upload-cancel-btn"
+                    disabled={cancelling}
+                    onClick={() => void cancelUpload()}
+                  >
+                    <X size={13} aria-hidden="true" />
+                    <span>{cancelling ? '正在取消…' : '取消上传'}</span>
+                  </button>
                 </div>
               </div>
             ) : null}

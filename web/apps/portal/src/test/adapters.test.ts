@@ -16,10 +16,14 @@ import {
   normalizeGiftResult,
   normalizeJoinLinkMic,
   normalizeListWatchHistoryResponse,
+  normalizeListVodUploadParts,
   normalizeListVodVideos,
   normalizeLiveRoom,
+  normalizeAbortVodUpload,
   normalizeRecordWatchHistoryResponse,
+  normalizeSignVodUploadParts,
   normalizeSignedLines,
+  normalizeUploadedParts,
   normalizeUploadSession,
   normalizeVideoAsset,
   normalizeVodPlayback,
@@ -278,6 +282,12 @@ test('upload, complete, link-mic, danmaku and gift response adapters', () => {
     tusEndpoint: 'https://tus',
     rawObjectKey: 'raw/a.mp4',
     expiresAtUnix: 1_900_000_000,
+    uploadMode: 'single',
+    uploadId: '',
+    partSizeBytes: 0,
+    totalParts: 0,
+    resumed: false,
+    uploadedParts: [],
   });
 
   const complete = normalizeCompleteUpload({ workflowId: 'wf_1', status: 'VIDEO_STATUS_TRANSCODING' });
@@ -536,4 +546,116 @@ test('fallback live session keeps ABR fields safely empty', () => {
   assert.equal(live.abrMasterHlsUrl, '');
   assert.deepEqual(live.abrProfiles, []);
   assert.equal(live.abrMode, '');
+});
+
+test('normalizeUploadSession supports multipart fields in camelCase and snake_case', () => {
+  const camel = normalizeUploadSession({
+    videoId: 'vod_mp',
+    instantHit: false,
+    uploadUrl: '',
+    rawObjectKey: 'raw/owner/vod_mp.mp4',
+    expiresAtUnix: '1900000000',
+    uploadMode: 'multipart',
+    uploadId: 'up_1',
+    partSizeBytes: '8388608',
+    totalParts: 12,
+    resumed: true,
+    uploadedParts: [
+      { partNumber: 2, etag: '"etag-2"', sizeBytes: '8388608' },
+      { partNumber: 1, etag: 'etag-1', sizeBytes: 8388608 },
+      { partNumber: 0, etag: 'bad', sizeBytes: 1 },
+    ],
+  });
+  assert.equal(camel.uploadMode, 'multipart');
+  assert.equal(camel.uploadId, 'up_1');
+  assert.equal(camel.partSizeBytes, 8_388_608);
+  assert.equal(camel.totalParts, 12);
+  assert.equal(camel.resumed, true);
+  assert.deepEqual(camel.uploadedParts, [
+    { partNumber: 1, etag: 'etag-1', sizeBytes: 8_388_608 },
+    { partNumber: 2, etag: 'etag-2', sizeBytes: 8_388_608 },
+  ]);
+
+  const snake = normalizeUploadSession({
+    video_id: 'vod_mp_snake',
+    instant_hit: false,
+    upload_url: '',
+    raw_object_key: 'raw/owner/vod_mp_snake.mp4',
+    expires_at_unix: '1900000001',
+    upload_mode: 'multipart',
+    upload_id: 'up_2',
+    part_size_bytes: 5_242_880,
+    total_parts: 3,
+    resumed: true,
+    uploaded_parts: [{ part_number: '1', etag: '"etag-s1"', size_bytes: '5242880' }],
+  });
+  assert.equal(snake.videoId, 'vod_mp_snake');
+  assert.equal(snake.rawObjectKey, 'raw/owner/vod_mp_snake.mp4');
+  assert.equal(snake.expiresAtUnix, 1_900_000_001);
+  assert.equal(snake.uploadMode, 'multipart');
+  assert.equal(snake.uploadId, 'up_2');
+  assert.equal(snake.partSizeBytes, 5_242_880);
+  assert.equal(snake.totalParts, 3);
+  assert.equal(snake.resumed, true);
+  assert.deepEqual(snake.uploadedParts, [
+    { partNumber: 1, etag: 'etag-s1', sizeBytes: 5_242_880 },
+  ]);
+
+  const legacy = normalizeUploadSession({ videoId: 'vod_legacy' });
+  assert.equal(legacy.uploadMode, 'single');
+  assert.equal(legacy.uploadId, '');
+  assert.equal(legacy.partSizeBytes, 0);
+  assert.equal(legacy.totalParts, 0);
+  assert.equal(legacy.resumed, false);
+  assert.deepEqual(legacy.uploadedParts, []);
+});
+
+test('normalizeUploadedParts and part sign/list adapters normalize both wire styles', () => {
+  assert.deepEqual(
+    normalizeUploadedParts([
+      { partNumber: '3', etag: ' W/"e3" ', sizeBytes: '100' },
+      { part_number: 1, etag: '"e1"', size_bytes: 200 },
+      null as never,
+      { partNumber: 0, etag: 'bad' },
+    ]),
+    [
+      { partNumber: 1, etag: 'e1', sizeBytes: 200 },
+      { partNumber: 3, etag: 'e3', sizeBytes: 100 },
+    ],
+  );
+  assert.deepEqual(normalizeUploadedParts(undefined), []);
+
+  assert.deepEqual(
+    normalizeSignVodUploadParts({
+      videoId: 'vod_1',
+      uploadId: 'up_1',
+      parts: [
+        {
+          part_number: 2,
+          upload_url: ' https://minio/part2 ',
+          expires_at_unix: '1900000002',
+        },
+        { partNumber: 1, uploadUrl: 'https://minio/part1', expiresAtUnix: 1_900_000_001 },
+        { partNumber: 3, uploadUrl: '' },
+      ],
+    }),
+    [
+      { partNumber: 1, uploadUrl: 'https://minio/part1', expiresAtUnix: 1_900_000_001 },
+      { partNumber: 2, uploadUrl: 'https://minio/part2', expiresAtUnix: 1_900_000_002 },
+    ],
+  );
+
+  assert.deepEqual(
+    normalizeListVodUploadParts({
+      video_id: 'vod_1',
+      upload_id: 'up_1',
+      part_size_bytes: '8388608',
+      total_parts: 2,
+      parts: [{ part_number: 1, etag: '"e1"', size_bytes: '8388608' }],
+    }),
+    [{ partNumber: 1, etag: 'e1', sizeBytes: 8_388_608 }],
+  );
+  assert.deepEqual(normalizeListVodUploadParts({}), []);
+  assert.deepEqual(normalizeAbortVodUpload({ aborted: true }), { aborted: true });
+  assert.deepEqual(normalizeAbortVodUpload({}), { aborted: false });
 });

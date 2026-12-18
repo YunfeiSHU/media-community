@@ -256,3 +256,55 @@ test('PortalApiClient maps network failures and timeouts to ApiError', async () 
     },
   );
 });
+
+test('PortalApiClient calls multipart sign, list, abort and extended complete endpoints', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({ ok: true });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  await client.signVodUploadParts('vod/1', 'up_1', [1, 2, 3]);
+  assert.equal(calls[0]?.url, 'http://bff.test/api/v1/vod/uploads/vod%2F1/parts/sign');
+  assert.equal(calls[0]?.init?.method, 'POST');
+  assert.equal(new Headers(calls[0]?.init?.headers).get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+    upload_id: 'up_1',
+    part_numbers: [1, 2, 3],
+  });
+
+  await client.listVodUploadParts('vod/1', 'up_1');
+  assert.equal(
+    calls[1]?.url,
+    'http://bff.test/api/v1/vod/uploads/vod%2F1/parts?upload_id=up_1',
+  );
+  assert.equal(calls[1]?.init?.method, undefined);
+  assert.equal(new Headers(calls[1]?.init?.headers).get('content-type'), null);
+
+  await client.abortVodUpload('vod/1', 'up_1');
+  assert.equal(calls[2]?.url, 'http://bff.test/api/v1/vod/uploads/vod%2F1/abort');
+  assert.equal(calls[2]?.init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[2]?.init?.body)), { upload_id: 'up_1' });
+
+  await client.completeVodUpload('vod_1', 'raw/a.mp4', {
+    uploadId: 'up_1',
+    parts: [
+      { partNumber: 2, etag: 'e2', sizeBytes: 10 },
+      { partNumber: 1, etag: 'e1', sizeBytes: 20 },
+    ],
+  });
+  assert.equal(calls[3]?.url, 'http://bff.test/api/v1/vod/videos/vod_1/complete');
+  assert.equal(calls[3]?.init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[3]?.init?.body)), {
+    rawObjectKey: 'raw/a.mp4',
+    upload_id: 'up_1',
+    parts: [
+      { part_number: 2, etag: 'e2', size_bytes: 10 },
+      { part_number: 1, etag: 'e1', size_bytes: 20 },
+    ],
+  });
+
+  await client.completeVodUpload('vod_1', 'raw/a.mp4');
+  assert.deepEqual(JSON.parse(String(calls[4]?.init?.body)), { rawObjectKey: 'raw/a.mp4' });
+});
