@@ -126,6 +126,9 @@ message EnterLiveRoomResponse {
   repeated gslb.v1.SignedStreamLine hls_lines = 3;
   interact.v1.IssueWsTokenResponse ws = 4;
   repeated string degraded_modules = 5;
+  string abr_master_hls_url = 6;
+  repeated common.v1.MediaProfile abr_profiles = 7;
+  string abr_mode = 8;
 }
 
 message JoinLinkMicRequest {

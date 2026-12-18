@@ -70,5 +70,5 @@
 | 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **REQ-6.1** | 直播实时 ABR 转码引擎与按需生命周期管理 | ✅ 已验收 | [REQ-6.1](phase-6/REQ-6.1-live-abr-transcoder.md) | `pkg/media/srs`、`api/live/v1`、`app/live-ctrl`、`local-infra/configs/srs.conf` | `feat(req-6.1)` |
-| **REQ-6.2** | BFF 动态 Multi-Variant `master.m3u8` 聚合与本地无 CDN 契约 | 🚧 开发中 | [REQ-6.2](phase-6/REQ-6.2-live-abr-bff-master-manifest.md) | `api/bff/web/v1`、`app/bff-web` | `<待提交>` |
-| **REQ-6.3** | Web 直播端实时 ABR 播放切换与画质控制 | ⏳ 待开发 | [REQ-6.3](phase-6/REQ-6.3-web-live-abr-player.md) | `web/apps/portal` | `<待提交>` |
+| **REQ-6.2** | BFF 动态 Multi-Variant `master.m3u8` 聚合与本地无 CDN 契约 | ✅ 已验收 | [REQ-6.2](phase-6/REQ-6.2-live-abr-bff-master-manifest.md) | `api/bff/web/v1`、`app/bff-web` | `feat(req-6.2)` |
+| **REQ-6.3** | Web 直播端实时 ABR 播放切换与画质控制 | 🚧 开发中 | [REQ-6.3](phase-6/REQ-6.3-web-live-abr-player.md) | `web/apps/portal` | `<待提交>` |

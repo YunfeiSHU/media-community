@@ -182,6 +182,15 @@ func TestBffUsecase_EnterLiveRoomDegradesGracefully(t *testing.T) {
 	if !slices.Contains(resp.GetDegradedModules(), "interact") {
 		t.Fatalf("expected interact in degraded_modules, got %v", resp.GetDegradedModules())
 	}
+	if resp.GetAbrMasterHlsUrl() != "/api/v1/live/rooms/room_1/master.m3u8" {
+		t.Fatalf("unexpected abr_master_hls_url: %q", resp.GetAbrMasterHlsUrl())
+	}
+	if !slices.Contains(resp.GetDegradedModules(), "live-abr") {
+		t.Fatalf("expected live-abr in degraded_modules, got %v", resp.GetDegradedModules())
+	}
+	if len(resp.GetAbrProfiles()) != 1 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
+		t.Fatalf("expected origin fallback profile, got %+v", resp.GetAbrProfiles())
+	}
 }
 
 func TestBffUsecase_GetVodPlaybackAndHEVCGray(t *testing.T) {

@@ -58,6 +58,11 @@ func (s *BffService) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLiveR
 	return s.uc.EnterLiveRoom(ctx, req)
 }
 
+// BuildLiveMasterPlaylist renders the dynamic multi-variant HLS master playlist for a live room.
+func (s *BffService) BuildLiveMasterPlaylist(ctx context.Context, roomID string) (string, error) {
+	return s.uc.BuildLiveMasterPlaylist(ctx, roomID)
+}
+
 func (s *BffService) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMicRequest) (*bffwebv1.JoinLinkMicResponse, error) {
 	return s.uc.JoinLinkMic(ctx, req)
 }

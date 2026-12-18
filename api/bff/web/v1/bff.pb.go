@@ -1135,6 +1135,9 @@ type EnterLiveRoomResponse struct {
 	HlsLines        []*v11.SignedStreamLine   `protobuf:"bytes,3,rep,name=hls_lines,json=hlsLines,proto3" json:"hls_lines,omitempty"`
 	Ws              *v15.IssueWsTokenResponse `protobuf:"bytes,4,opt,name=ws,proto3" json:"ws,omitempty"`
 	DegradedModules []string                  `protobuf:"bytes,5,rep,name=degraded_modules,json=degradedModules,proto3" json:"degraded_modules,omitempty"`
+	AbrMasterHlsUrl string                    `protobuf:"bytes,6,opt,name=abr_master_hls_url,json=abrMasterHlsUrl,proto3" json:"abr_master_hls_url,omitempty"`
+	AbrProfiles     []*v13.MediaProfile       `protobuf:"bytes,7,rep,name=abr_profiles,json=abrProfiles,proto3" json:"abr_profiles,omitempty"`
+	AbrMode         string                    `protobuf:"bytes,8,opt,name=abr_mode,json=abrMode,proto3" json:"abr_mode,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1202,6 +1205,27 @@ func (x *EnterLiveRoomResponse) GetDegradedModules() []string {
 		return x.DegradedModules
 	}
 	return nil
+}
+
+func (x *EnterLiveRoomResponse) GetAbrMasterHlsUrl() string {
+	if x != nil {
+		return x.AbrMasterHlsUrl
+	}
+	return ""
+}
+
+func (x *EnterLiveRoomResponse) GetAbrProfiles() []*v13.MediaProfile {
+	if x != nil {
+		return x.AbrProfiles
+	}
+	return nil
+}
+
+func (x *EnterLiveRoomResponse) GetAbrMode() string {
+	if x != nil {
+		return x.AbrMode
+	}
+	return ""
 }
 
 type JoinLinkMicRequest struct {
@@ -1664,13 +1688,16 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x10\n" +
 	"\x03isp\x18\x03 \x01(\tR\x03isp\x12%\n" +
-	"\x0ehevc_supported\x18\x04 \x01(\bR\rhevcSupported\"\x8c\x02\n" +
+	"\x0ehevc_supported\x18\x04 \x01(\bR\rhevcSupported\"\x90\x03\n" +
 	"\x15EnterLiveRoomResponse\x12%\n" +
 	"\x04room\x18\x01 \x01(\v2\x11.live.v1.LiveRoomR\x04room\x126\n" +
 	"\tflv_lines\x18\x02 \x03(\v2\x19.gslb.v1.SignedStreamLineR\bflvLines\x126\n" +
 	"\thls_lines\x18\x03 \x03(\v2\x19.gslb.v1.SignedStreamLineR\bhlsLines\x121\n" +
 	"\x02ws\x18\x04 \x01(\v2!.interact.v1.IssueWsTokenResponseR\x02ws\x12)\n" +
-	"\x10degraded_modules\x18\x05 \x03(\tR\x0fdegradedModules\"-\n" +
+	"\x10degraded_modules\x18\x05 \x03(\tR\x0fdegradedModules\x12+\n" +
+	"\x12abr_master_hls_url\x18\x06 \x01(\tR\x0fabrMasterHlsUrl\x12:\n" +
+	"\fabr_profiles\x18\a \x03(\v2\x17.common.v1.MediaProfileR\vabrProfiles\x12\x19\n" +
+	"\babr_mode\x18\b \x01(\tR\aabrMode\"-\n" +
 	"\x12JoinLinkMicRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\"^\n" +
 	"\x13JoinLinkMicResponse\x12*\n" +
@@ -1765,6 +1792,7 @@ var file_bff_web_v1_bff_proto_goTypes = []any{
 	(*v1.WatchHistoryItem)(nil),           // 32: vod.v1.WatchHistoryItem
 	(*v14.LiveRoom)(nil),                  // 33: live.v1.LiveRoom
 	(*v15.IssueWsTokenResponse)(nil),      // 34: interact.v1.IssueWsTokenResponse
+	(*v13.MediaProfile)(nil),              // 35: common.v1.MediaProfile
 }
 var file_bff_web_v1_bff_proto_depIdxs = []int32{
 	26, // 0: bff.web.v1.CompleteVodUploadResponse.status:type_name -> vod.v1.VideoStatus
@@ -1784,37 +1812,38 @@ var file_bff_web_v1_bff_proto_depIdxs = []int32{
 	28, // 14: bff.web.v1.EnterLiveRoomResponse.flv_lines:type_name -> gslb.v1.SignedStreamLine
 	28, // 15: bff.web.v1.EnterLiveRoomResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
 	34, // 16: bff.web.v1.EnterLiveRoomResponse.ws:type_name -> interact.v1.IssueWsTokenResponse
-	0,  // 17: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
-	2,  // 18: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
-	4,  // 19: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
-	6,  // 20: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
-	8,  // 21: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
-	10, // 22: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
-	12, // 23: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
-	14, // 24: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
-	16, // 25: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
-	18, // 26: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
-	20, // 27: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
-	22, // 28: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
-	24, // 29: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
-	1,  // 30: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
-	3,  // 31: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
-	5,  // 32: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
-	7,  // 33: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
-	9,  // 34: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
-	11, // 35: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
-	13, // 36: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
-	15, // 37: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
-	17, // 38: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
-	19, // 39: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
-	21, // 40: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
-	23, // 41: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
-	25, // 42: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
-	30, // [30:43] is the sub-list for method output_type
-	17, // [17:30] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	35, // 17: bff.web.v1.EnterLiveRoomResponse.abr_profiles:type_name -> common.v1.MediaProfile
+	0,  // 18: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
+	2,  // 19: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
+	4,  // 20: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
+	6,  // 21: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
+	8,  // 22: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
+	10, // 23: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
+	12, // 24: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
+	14, // 25: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
+	16, // 26: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
+	18, // 27: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
+	20, // 28: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
+	22, // 29: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
+	24, // 30: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
+	1,  // 31: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
+	3,  // 32: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
+	5,  // 33: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
+	7,  // 34: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
+	9,  // 35: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
+	11, // 36: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
+	13, // 37: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
+	15, // 38: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
+	17, // 39: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
+	19, // 40: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
+	21, // 41: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
+	23, // 42: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
+	25, // 43: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
+	31, // [31:44] is the sub-list for method output_type
+	18, // [18:31] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_bff_web_v1_bff_proto_init() }

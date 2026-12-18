@@ -30,10 +30,12 @@ type DownstreamClients struct {
 
 // BffUsecase handles concurrent aggregation and graceful degradation for Web/H5.
 type BffUsecase struct {
-	clients    DownstreamClients
-	aggTimeout time.Duration
-	policy     HEVCPolicy // hot-reloaded via HotConfigStore("bff.hevc.policy")
-	mu         sync.RWMutex
+	clients             DownstreamClients
+	aggTimeout          time.Duration
+	policy              HEVCPolicy // hot-reloaded via HotConfigStore("bff.hevc.policy")
+	liveProber          LiveStreamProber
+	liveHLSPublicPrefix string
+	mu                  sync.RWMutex
 
 	hevcTotalRequests   atomic.Int64
 	hevcEnabledRequests atomic.Int64
@@ -42,9 +44,10 @@ type BffUsecase struct {
 // NewBffUsecase constructs a BffUsecase with <=1.5s bounded aggregation timeout.
 func NewBffUsecase(clients DownstreamClients) *BffUsecase {
 	return &BffUsecase{
-		clients:    clients,
-		aggTimeout: 1500 * time.Millisecond,
-		policy:     DefaultHEVCPolicy(),
+		clients:             clients,
+		aggTimeout:          1500 * time.Millisecond,
+		policy:              DefaultHEVCPolicy(),
+		liveHLSPublicPrefix: liveHLSPublicPrefixFromEnv(),
 	}
 }
 
@@ -360,13 +363,17 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 
 	flvPath := fmt.Sprintf("/%s/%s.flv", room.GetSrsApp(), room.GetSrsStream())
 	hlsPath := fmt.Sprintf("/%s/%s.m3u8", room.GetSrsApp(), room.GetSrsStream())
+	masterHLSURL := fmt.Sprintf("/api/v1/live/rooms/%s/master.m3u8", room.GetRoomId())
 
 	var (
-		mu       sync.Mutex
-		flvLines []*gslbv1.SignedStreamLine
-		hlsLines []*gslbv1.SignedStreamLine
-		wsToken  *interactv1.IssueWsTokenResponse
-		degraded []string
+		mu              sync.Mutex
+		flvLines        []*gslbv1.SignedStreamLine
+		hlsLines        []*gslbv1.SignedStreamLine
+		wsToken         *interactv1.IssueWsTokenResponse
+		degraded        []string
+		abrMode         = "off"
+		abrProfiles     = []*commonv1.MediaProfile{defaultLiveOriginProfile(room)}
+		abrMasterHLSURL = masterHLSURL
 	)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -435,6 +442,32 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		})
 	}
 
+	roomStatus := room.GetStatus()
+	if roomStatus == livev1.RoomStatus_ROOM_STATUS_LIVE || roomStatus == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		if uc.clients.Live != nil {
+			g.Go(func() error {
+				resp, aerr := ensureLiveABRSafe(gctx, uc.clients.Live, room.GetRoomId())
+				mu.Lock()
+				defer mu.Unlock()
+				if aerr != nil || resp == nil {
+					degraded = append(degraded, "live-abr")
+					return nil
+				}
+				if resp.GetMode() != "" {
+					abrMode = resp.GetMode()
+				}
+				if len(resp.GetProfiles()) > 0 {
+					abrProfiles = resp.GetProfiles()
+				}
+				return nil
+			})
+		} else {
+			mu.Lock()
+			degraded = append(degraded, "live-abr")
+			mu.Unlock()
+		}
+	}
+
 	_ = g.Wait()
 
 	return &bffwebv1.EnterLiveRoomResponse{
@@ -443,6 +476,9 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		HlsLines:        hlsLines,
 		Ws:              wsToken,
 		DegradedModules: degraded,
+		AbrMasterHlsUrl: abrMasterHLSURL,
+		AbrProfiles:     abrProfiles,
+		AbrMode:         abrMode,
 	}, nil
 }
 

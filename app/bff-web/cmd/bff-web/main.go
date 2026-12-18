@@ -9,6 +9,7 @@ import (
 	"github.com/media-project/media-project/app/bff-web/internal/data"
 	"github.com/media-project/media-project/app/bff-web/internal/server"
 	"github.com/media-project/media-project/app/bff-web/internal/service"
+	"github.com/media-project/media-project/pkg/media/srs"
 )
 
 func envOr(k, def string) string {
@@ -31,7 +32,9 @@ func main() {
 	}
 	defer cleanup()
 
-	uc := biz.NewBffUsecase(clients)
+	uc := biz.NewBffUsecase(clients).
+		WithLiveStreamProber(srs.NewClient(envOr("SRS_API_URL", "http://127.0.0.1:1985"))).
+		WithLiveHLSPublicPrefix(envOr("LIVE_HLS_PUBLIC_PREFIX", "/srs-live"))
 	svc := service.NewBffService(uc)
 	httpSrv := server.NewHTTPServer(
 		envOr("BFF_HTTP_ADDR", ":8000"),
