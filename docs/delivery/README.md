@@ -1,6 +1,6 @@
 # 研发交付追踪与工程治理看板
 
-本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 与追加演进需求拆解为阶段 5 的 **5 个小需求**，并将 [09. 直播实时 ABR 架构调研、方案设计与优化评审](../09-live-abr-research-and-architecture.md) 拆解为阶段 6 的 **3 个小需求（共 25 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
+本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 与追加演进需求拆解为阶段 5 的 **5 个小需求**，将 [09. 直播实时 ABR 架构调研、方案设计与优化评审](../09-live-abr-research-and-architecture.md) 拆解为阶段 6 的 **3 个小需求**，并将 [10. 点播大文件分片并发直传、断点续传与架构优化评审](../10-vod-multipart-upload-and-architecture-review.md) 拆解为阶段 7 的 **3 个小需求（共 28 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
 
 ---
 
@@ -13,6 +13,7 @@
 - `phase-4/`：阶段 4（全链路 QoE、GPU 降本与 10万+ 并发压测上线）需求文档。
 - `phase-5/`：阶段 5（生产架构演进优化：存储治理、MOT 与磁盘水位保护、热度分级转码、GOP 分布式并行与 KEDA 双池）需求文档。
 - `phase-6/`：阶段 6（本地直播实时 ABR 演进：按需拉流/推流预热双模转码、动态 `master.m3u8` 聚合、Web 双协议实时 ABR 播放）需求文档。
+- `phase-7/`：阶段 7（点播大文件 S3/MinIO Multipart 分片并发直传、跨刷新断点续传与中止清理）需求文档。
 
 ---
 
@@ -71,4 +72,12 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **REQ-6.1** | 直播实时 ABR 转码引擎与按需生命周期管理 | ✅ 已验收 | [REQ-6.1](phase-6/REQ-6.1-live-abr-transcoder.md) | `pkg/media/srs`、`api/live/v1`、`app/live-ctrl`、`local-infra/configs/srs.conf` | `e3713db` (`feat(req-6.1)`) |
 | **REQ-6.2** | BFF 动态 Multi-Variant `master.m3u8` 聚合与本地无 CDN 契约 | ✅ 已验收 | [REQ-6.2](phase-6/REQ-6.2-live-abr-bff-master-manifest.md) | `api/bff/web/v1`、`app/bff-web` | `89a4805` (`feat(req-6.2)`) |
-| **REQ-6.3** | Web 直播端实时 ABR 播放切换与画质控制 | ✅ 已验收 | [REQ-6.3](phase-6/REQ-6.3-web-live-abr-player.md) | `web/apps/portal` | `feat(req-6.3)` |
+| **REQ-6.3** | Web 直播端实时 ABR 播放切换与画质控制 | ✅ 已验收 | [REQ-6.3](phase-6/REQ-6.3-web-live-abr-player.md) | `web/apps/portal` | `f86a673` (`feat(req-6.3)`) |
+
+### 阶段 7：点播大文件 S3/MinIO 分片并发直传与断点续传
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-7.1** | 点播 S3/MinIO Multipart 分片上传引擎与断点持久化 | 🚧 开发中 | [REQ-7.1](phase-7/REQ-7.1-vod-multipart-engine.md) | `migrations/postgres/000007_*`、`api/vod/v1`、`app/media-vod` | `<待提交>` |
+| **REQ-7.2** | BFF 点播分片上传 REST 聚合接口与鉴权透传 | ⏳ 待开发 | [REQ-7.2](phase-7/REQ-7.2-vod-multipart-bff-api.md) | `api/bff/web/v1`、`app/bff-web` | `<待提交>` |
+| **REQ-7.3** | Web 端大文件并发分片直传、重试与断点续传工作台 | ⏳ 待开发 | [REQ-7.3](phase-7/REQ-7.3-web-vod-multipart-resumable-ui.md) | `web/apps/portal` | `<待提交>` |
