@@ -28,6 +28,8 @@ const (
 	VodService_ListVideos_FullMethodName             = "/vod.v1.VodService/ListVideos"
 	VodService_UpdateTranscodeResult_FullMethodName  = "/vod.v1.VodService/UpdateTranscodeResult"
 	VodService_ApplyModerationResult_FullMethodName  = "/vod.v1.VodService/ApplyModerationResult"
+	VodService_SubmitModeration_FullMethodName       = "/vod.v1.VodService/SubmitModeration"
+	VodService_ReleaseHQUpgrade_FullMethodName       = "/vod.v1.VodService/ReleaseHQUpgrade"
 	VodService_RecordWatchHistory_FullMethodName     = "/vod.v1.VodService/RecordWatchHistory"
 	VodService_ListWatchHistory_FullMethodName       = "/vod.v1.VodService/ListWatchHistory"
 	VodService_DeleteWatchHistoryItem_FullMethodName = "/vod.v1.VodService/DeleteWatchHistoryItem"
@@ -47,6 +49,8 @@ type VodServiceClient interface {
 	ListVideos(ctx context.Context, in *ListVideosRequest, opts ...grpc.CallOption) (*ListVideosResponse, error)
 	UpdateTranscodeResult(ctx context.Context, in *UpdateTranscodeResultRequest, opts ...grpc.CallOption) (*UpdateTranscodeResultResponse, error)
 	ApplyModerationResult(ctx context.Context, in *ApplyModerationResultRequest, opts ...grpc.CallOption) (*ApplyModerationResultResponse, error)
+	SubmitModeration(ctx context.Context, in *SubmitModerationRequest, opts ...grpc.CallOption) (*SubmitModerationResponse, error)
+	ReleaseHQUpgrade(ctx context.Context, in *ReleaseHQUpgradeRequest, opts ...grpc.CallOption) (*ReleaseHQUpgradeResponse, error)
 	RecordWatchHistory(ctx context.Context, in *RecordWatchHistoryRequest, opts ...grpc.CallOption) (*RecordWatchHistoryResponse, error)
 	ListWatchHistory(ctx context.Context, in *ListWatchHistoryRequest, opts ...grpc.CallOption) (*ListWatchHistoryResponse, error)
 	DeleteWatchHistoryItem(ctx context.Context, in *DeleteWatchHistoryItemRequest, opts ...grpc.CallOption) (*DeleteWatchHistoryItemResponse, error)
@@ -151,6 +155,26 @@ func (c *vodServiceClient) ApplyModerationResult(ctx context.Context, in *ApplyM
 	return out, nil
 }
 
+func (c *vodServiceClient) SubmitModeration(ctx context.Context, in *SubmitModerationRequest, opts ...grpc.CallOption) (*SubmitModerationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SubmitModerationResponse)
+	err := c.cc.Invoke(ctx, VodService_SubmitModeration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *vodServiceClient) ReleaseHQUpgrade(ctx context.Context, in *ReleaseHQUpgradeRequest, opts ...grpc.CallOption) (*ReleaseHQUpgradeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseHQUpgradeResponse)
+	err := c.cc.Invoke(ctx, VodService_ReleaseHQUpgrade_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *vodServiceClient) RecordWatchHistory(ctx context.Context, in *RecordWatchHistoryRequest, opts ...grpc.CallOption) (*RecordWatchHistoryResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RecordWatchHistoryResponse)
@@ -204,6 +228,8 @@ type VodServiceServer interface {
 	ListVideos(context.Context, *ListVideosRequest) (*ListVideosResponse, error)
 	UpdateTranscodeResult(context.Context, *UpdateTranscodeResultRequest) (*UpdateTranscodeResultResponse, error)
 	ApplyModerationResult(context.Context, *ApplyModerationResultRequest) (*ApplyModerationResultResponse, error)
+	SubmitModeration(context.Context, *SubmitModerationRequest) (*SubmitModerationResponse, error)
+	ReleaseHQUpgrade(context.Context, *ReleaseHQUpgradeRequest) (*ReleaseHQUpgradeResponse, error)
 	RecordWatchHistory(context.Context, *RecordWatchHistoryRequest) (*RecordWatchHistoryResponse, error)
 	ListWatchHistory(context.Context, *ListWatchHistoryRequest) (*ListWatchHistoryResponse, error)
 	DeleteWatchHistoryItem(context.Context, *DeleteWatchHistoryItemRequest) (*DeleteWatchHistoryItemResponse, error)
@@ -244,6 +270,12 @@ func (UnimplementedVodServiceServer) UpdateTranscodeResult(context.Context, *Upd
 }
 func (UnimplementedVodServiceServer) ApplyModerationResult(context.Context, *ApplyModerationResultRequest) (*ApplyModerationResultResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ApplyModerationResult not implemented")
+}
+func (UnimplementedVodServiceServer) SubmitModeration(context.Context, *SubmitModerationRequest) (*SubmitModerationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SubmitModeration not implemented")
+}
+func (UnimplementedVodServiceServer) ReleaseHQUpgrade(context.Context, *ReleaseHQUpgradeRequest) (*ReleaseHQUpgradeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReleaseHQUpgrade not implemented")
 }
 func (UnimplementedVodServiceServer) RecordWatchHistory(context.Context, *RecordWatchHistoryRequest) (*RecordWatchHistoryResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RecordWatchHistory not implemented")
@@ -440,6 +472,42 @@ func _VodService_ApplyModerationResult_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _VodService_SubmitModeration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SubmitModerationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).SubmitModeration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_SubmitModeration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).SubmitModeration(ctx, req.(*SubmitModerationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VodService_ReleaseHQUpgrade_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseHQUpgradeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VodServiceServer).ReleaseHQUpgrade(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VodService_ReleaseHQUpgrade_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VodServiceServer).ReleaseHQUpgrade(ctx, req.(*ReleaseHQUpgradeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _VodService_RecordWatchHistory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RecordWatchHistoryRequest)
 	if err := dec(in); err != nil {
@@ -554,6 +622,14 @@ var VodService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ApplyModerationResult",
 			Handler:    _VodService_ApplyModerationResult_Handler,
+		},
+		{
+			MethodName: "SubmitModeration",
+			Handler:    _VodService_SubmitModeration_Handler,
+		},
+		{
+			MethodName: "ReleaseHQUpgrade",
+			Handler:    _VodService_ReleaseHQUpgrade_Handler,
 		},
 		{
 			MethodName: "RecordWatchHistory",

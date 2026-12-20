@@ -10,11 +10,15 @@ import (
 	"github.com/media-project/media-project/app/media-vod/internal/data"
 	"github.com/media-project/media-project/app/media-vod/internal/server"
 	"github.com/media-project/media-project/app/media-vod/internal/service"
+	"github.com/media-project/media-project/pkg/moderation"
 )
 
 var (
 	newPostgresVodRepo        = data.NewPostgresVodRepoWithDSN
 	newTemporalWorkflowClient = data.NewTemporalWorkflowClient
+	newContentAuditor         = func() moderation.ContentAuditor {
+		return moderation.NewRuleContentAuditor(moderation.NewTrieFilter(nil))
+	}
 )
 
 // initVodServerFromEnv assembles media-vod with real PostgreSQL/Temporal
@@ -79,6 +83,9 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 
 	signer := data.NewMinioStorageSigner()
 	usecase := biz.NewVodUsecase(repo, signer, workflow)
+	if auditor := newContentAuditor(); auditor != nil {
+		usecase = usecase.WithContentAuditor(auditor)
+	}
 	svc := service.NewVodService(usecase)
 	app := server.NewGRPCApp(grpcAddr, svc)
 	app.Reaper = server.NewUploadSessionReaperFromEnv(usecase)

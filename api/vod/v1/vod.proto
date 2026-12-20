@@ -151,6 +151,7 @@ message UpdateTranscodeResultRequest {
   bool drm_enabled = 9;
   string watermark_seed = 10;
   repeated common.v1.MediaProfile profiles = 11;
+  string stage = 12;
 }
 
 message UpdateTranscodeResultResponse {
@@ -165,6 +166,28 @@ message ApplyModerationResultRequest {
 
 message ApplyModerationResultResponse {
   VideoStatus status = 1;
+}
+
+message SubmitModerationRequest {
+  string video_id = 1;
+  repeated string frame_labels = 2;
+  string audio_transcript = 3;
+}
+
+message SubmitModerationResponse {
+  VideoStatus status = 1;
+  common.v1.MediaAuditStatus audit_status = 2;
+  string reason = 3;
+}
+
+message ReleaseHQUpgradeRequest {
+  string video_id = 1;
+  bool permanent = 2;
+  string reason = 3;
+}
+
+message ReleaseHQUpgradeResponse {
+  bool released = 1;
 }
 
 message WatchHistoryItem {
@@ -232,6 +255,8 @@ service VodService {
   rpc ListVideos(ListVideosRequest) returns (ListVideosResponse);
   rpc UpdateTranscodeResult(UpdateTranscodeResultRequest) returns (UpdateTranscodeResultResponse);
   rpc ApplyModerationResult(ApplyModerationResultRequest) returns (ApplyModerationResultResponse);
+  rpc SubmitModeration(SubmitModerationRequest) returns (SubmitModerationResponse);
+  rpc ReleaseHQUpgrade(ReleaseHQUpgradeRequest) returns (ReleaseHQUpgradeResponse);
   rpc RecordWatchHistory(RecordWatchHistoryRequest) returns (RecordWatchHistoryResponse);
   rpc ListWatchHistory(ListWatchHistoryRequest) returns (ListWatchHistoryResponse);
   rpc DeleteWatchHistoryItem(DeleteWatchHistoryItemRequest) returns (DeleteWatchHistoryItemResponse);

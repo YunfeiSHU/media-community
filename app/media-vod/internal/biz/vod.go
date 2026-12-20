@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -57,9 +58,29 @@ type UploadSessionGCStore interface {
 	CleanupExpiredUploadSessions(ctx context.Context, before time.Time) (int64, error)
 }
 
+// HQUpgradeReleaseStore is an optional extension implemented by durable repos
+// that can roll back or permanently disable a stuck HQ upgrade.
+type HQUpgradeReleaseStore interface {
+	ReleaseHQUpgrade(ctx context.Context, videoID string, permanent bool, reason string) (bool, error)
+}
+
+// StuckVideoReaperStore is an optional extension implemented by durable repos
+// that can reconcile videos stuck in TRANSCODING or HQ_QUEUED states.
+type StuckVideoReaperStore interface {
+	ReapStuckTranscodingVideos(ctx context.Context, before time.Time) (int64, error)
+	ReconcileStuckHQUpgrades(ctx context.Context, before time.Time) (int64, error)
+}
+
 // WorkflowClient triggers Temporal transcoding DAGs asynchronously.
 type WorkflowClient interface {
 	StartVodTranscodeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool) (workflowID string, err error)
+}
+
+// ModerationOutcome captures the moderation decision applied to a video.
+type ModerationOutcome struct {
+	Status      vodv1.VideoStatus
+	AuditStatus commonv1.MediaAuditStatus
+	Reason      string
 }
 
 const (
@@ -112,12 +133,24 @@ func (uc *VodUsecase) WithContentAuditor(auditor moderation.ContentAuditor) *Vod
 // transcript, then applies the aggregated decision: only APPROVED videos move
 // to READY, while REJECTED videos are set to BLOCKED.
 func (uc *VodUsecase) SubmitForModeration(ctx context.Context, videoID string, frameLabels []string, audioTranscript string) (vodv1.VideoStatus, error) {
+	outcome, err := uc.SubmitForModerationWithResult(ctx, videoID, frameLabels, audioTranscript)
+	if err != nil {
+		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, err
+	}
+	return outcome.Status, nil
+}
+
+// SubmitForModerationWithResult performs the same fail-closed audit as
+// SubmitForModeration and additionally reports the audit status and reason so
+// RPC callers can surface the moderation conclusion.
+func (uc *VodUsecase) SubmitForModerationWithResult(ctx context.Context, videoID string, frameLabels []string, audioTranscript string) (ModerationOutcome, error) {
 	videoID = strings.TrimSpace(videoID)
 	if videoID == "" {
-		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+		return ModerationOutcome{}, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
 	}
 	if uc.auditor == nil {
-		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("content auditor is not configured")
+		log.Printf("vod moderation warning: video %s fail-closed, content auditor is not configured", videoID)
+		return ModerationOutcome{}, commonv1.ErrorErrorReasonUnspecified("content auditor is not configured")
 	}
 	result, err := uc.auditor.AuditMedia(ctx, moderation.MediaAuditInput{
 		VideoID:         videoID,
@@ -125,19 +158,28 @@ func (uc *VodUsecase) SubmitForModeration(ctx context.Context, videoID string, f
 		AudioTranscript: audioTranscript,
 	})
 	if err != nil {
-		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("audit media: %v", err)
+		log.Printf("vod moderation warning: video %s fail-closed, audit media failed: %v", videoID, err)
+		return ModerationOutcome{}, commonv1.ErrorErrorReasonUnspecified("audit media: %v", err)
 	}
 	switch result.Status {
 	case commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED,
 		commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_REJECTED:
 	default:
-		return vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED, commonv1.ErrorErrorReasonUnspecified("unsupported audit status: %v", result.Status)
+		return ModerationOutcome{}, commonv1.ErrorErrorReasonUnspecified("unsupported audit status: %v", result.Status)
 	}
-	return uc.ApplyModerationResult(ctx, &vodv1.ApplyModerationResultRequest{
+	status, err := uc.ApplyModerationResult(ctx, &vodv1.ApplyModerationResultRequest{
 		VideoId:     videoID,
 		AuditStatus: result.Status,
 		Reason:      result.Reason,
 	})
+	if err != nil {
+		return ModerationOutcome{}, err
+	}
+	return ModerationOutcome{
+		Status:      status,
+		AuditStatus: result.Status,
+		Reason:      result.Reason,
+	}, nil
 }
 
 // CreateUploadSession handles instant-hit deduplication or issues presigned upload credentials.
@@ -491,6 +533,34 @@ func (uc *VodUsecase) ApplyModerationResult(ctx context.Context, req *vodv1.Appl
 	return nextStatus, nil
 }
 
+// ReleaseHQUpgrade rolls back an HQ_QUEUED video to FAST_ONLY, or permanently
+// marks it HQ-unavailable when permanent is true (for example when the raw
+// object has expired). It never changes the video's playback status.
+func (uc *VodUsecase) ReleaseHQUpgrade(ctx context.Context, req *vodv1.ReleaseHQUpgradeRequest) (bool, error) {
+	if uc == nil || uc.repo == nil {
+		return false, commonv1.ErrorErrorReasonUnspecified("vod repository is not configured")
+	}
+	videoID := strings.TrimSpace(req.GetVideoId())
+	if videoID == "" {
+		return false, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	store, ok := uc.repo.(HQUpgradeReleaseStore)
+	if !ok {
+		return false, commonv1.ErrorErrorReasonUnspecified("hq upgrade release is not supported by the repository")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	released, err := store.ReleaseHQUpgrade(ctx, videoID, req.GetPermanent(), req.GetReason())
+	if err != nil {
+		return false, err
+	}
+	if released {
+		log.Printf("vod audit: release hq upgrade video=%s permanent=%v reason=%q", videoID, req.GetPermanent(), req.GetReason())
+	}
+	return released, nil
+}
+
 // CleanupExpiredUploadSessions purges expired upload sessions whose videos are
 // still in the initial UPLOADING state. It is idempotent and safely returns
 // (0, nil) when the underlying repo does not implement UploadSessionGCStore.
@@ -513,6 +583,66 @@ func (uc *VodUsecase) CleanupExpiredUploadSessions(ctx context.Context, before t
 		before = nowFn()
 	}
 	return store.CleanupExpiredUploadSessions(ctx, before)
+}
+
+// ReapStuckTranscodingVideos marks videos stuck in TRANSCODING before the
+// cutoff as FAILED. It is a no-op when the repository does not support reaping.
+func (uc *VodUsecase) ReapStuckTranscodingVideos(ctx context.Context, before time.Time) (int64, error) {
+	if uc == nil || uc.repo == nil {
+		return 0, nil
+	}
+	store, ok := uc.repo.(StuckVideoReaperStore)
+	if !ok {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		nowFn := uc.nowFn
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		before = nowFn()
+	}
+	reaped, err := store.ReapStuckTranscodingVideos(ctx, before)
+	if err != nil {
+		return 0, err
+	}
+	if reaped > 0 {
+		log.Printf("vod audit: reaped %d stuck TRANSCODING video(s) as FAILED (before %s)", reaped, before.UTC().Format(time.RFC3339))
+	}
+	return reaped, nil
+}
+
+// ReconcileStuckHQUpgrades rolls back videos stuck in HQ_QUEUED before the
+// cutoff to FAST_ONLY. It is a no-op when the repository lacks support.
+func (uc *VodUsecase) ReconcileStuckHQUpgrades(ctx context.Context, before time.Time) (int64, error) {
+	if uc == nil || uc.repo == nil {
+		return 0, nil
+	}
+	store, ok := uc.repo.(StuckVideoReaperStore)
+	if !ok {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		nowFn := uc.nowFn
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		before = nowFn()
+	}
+	reconciled, err := store.ReconcileStuckHQUpgrades(ctx, before)
+	if err != nil {
+		return 0, err
+	}
+	if reconciled > 0 {
+		log.Printf("vod audit: reconciled %d stuck HQ_QUEUED video(s) back to FAST_ONLY (before %s)", reconciled, before.UTC().Format(time.RFC3339))
+	}
+	return reconciled, nil
 }
 
 func randomHex(nBytes int) string {

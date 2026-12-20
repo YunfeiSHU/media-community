@@ -146,6 +146,29 @@ func TestPostgresVodRepo_CleanupExpiredUploadSessions_RequiresPool(t *testing.T)
 	}
 }
 
+func TestPostgresVodRepo_ReconcileAndReleaseRequirePool(t *testing.T) {
+	var nilRepo *PostgresVodRepo
+	if _, err := nilRepo.ReapStuckTranscodingVideos(context.Background(), time.Now()); err == nil {
+		t.Fatalf("expected error for nil repo reap")
+	}
+	if _, err := nilRepo.ReconcileStuckHQUpgrades(context.Background(), time.Now()); err == nil {
+		t.Fatalf("expected error for nil repo reconcile")
+	}
+	if _, err := nilRepo.ReleaseHQUpgrade(context.Background(), "vid_1", false, "reason"); err == nil {
+		t.Fatalf("expected error for nil repo release")
+	}
+	repo := NewPostgresVodRepo(nil)
+	if _, err := repo.ReapStuckTranscodingVideos(context.Background(), time.Now()); err == nil {
+		t.Fatalf("expected error for nil pool reap")
+	}
+	if _, err := repo.ReconcileStuckHQUpgrades(context.Background(), time.Now()); err == nil {
+		t.Fatalf("expected error for nil pool reconcile")
+	}
+	if _, err := repo.ReleaseHQUpgrade(context.Background(), "vid_1", true, "reason"); err == nil {
+		t.Fatalf("expected error for nil pool release")
+	}
+}
+
 func TestMemoryVodRepo_MarkUploadCompletedStatusGuard(t *testing.T) {
 	ctx := context.Background()
 	repo := NewMemoryVodRepo()

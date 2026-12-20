@@ -210,3 +210,183 @@ func TestUploadSessionReaper_ConcurrentStop(t *testing.T) {
 		t.Fatalf("Start did not return after concurrent Stop")
 	}
 }
+
+type fakeReaperCleaner struct {
+	mu             sync.Mutex
+	cleanupCalls   int
+	reapCalls      int
+	reconcileCalls int
+	cleanupBefores []time.Time
+	reapBefores    []time.Time
+	reconcileBef   []time.Time
+	cleanupErr     error
+	reapErr        error
+	reconcileErr   error
+	notify         chan struct{}
+}
+
+func newFakeReaperCleaner() *fakeReaperCleaner {
+	return &fakeReaperCleaner{notify: make(chan struct{}, 64)}
+}
+
+func (f *fakeReaperCleaner) signal() {
+	select {
+	case f.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (f *fakeReaperCleaner) CleanupExpiredUploadSessions(_ context.Context, before time.Time) (int64, error) {
+	f.mu.Lock()
+	f.cleanupCalls++
+	f.cleanupBefores = append(f.cleanupBefores, before)
+	err := f.cleanupErr
+	f.mu.Unlock()
+	f.signal()
+	return 0, err
+}
+
+func (f *fakeReaperCleaner) ReapStuckTranscodingVideos(_ context.Context, before time.Time) (int64, error) {
+	f.mu.Lock()
+	f.reapCalls++
+	f.reapBefores = append(f.reapBefores, before)
+	err := f.reapErr
+	f.mu.Unlock()
+	f.signal()
+	return 0, err
+}
+
+func (f *fakeReaperCleaner) ReconcileStuckHQUpgrades(_ context.Context, before time.Time) (int64, error) {
+	f.mu.Lock()
+	f.reconcileCalls++
+	f.reconcileBef = append(f.reconcileBef, before)
+	err := f.reconcileErr
+	f.mu.Unlock()
+	f.signal()
+	return 0, err
+}
+
+func (f *fakeReaperCleaner) counts() (cleanup, reap, reconcile int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cleanupCalls, f.reapCalls, f.reconcileCalls
+}
+
+func waitForAllReaperTasks(t *testing.T, cleaner *fakeReaperCleaner) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		cleanup, reap, reconcile := cleaner.counts()
+		if cleanup >= 1 && reap >= 1 && reconcile >= 1 {
+			return
+		}
+		select {
+		case <-cleaner.notify:
+		case <-deadline:
+			t.Fatalf("timed out waiting for reaper tasks: cleanup=%d reap=%d reconcile=%d",
+				cleanup, reap, reconcile)
+		}
+	}
+}
+
+func TestUploadSessionReaper_RunsTranscodingAndHQReconciliation(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	cleaner := newFakeReaperCleaner()
+	reaper := NewUploadSessionReaper(cleaner, 10*time.Millisecond).
+		WithNowFn(func() time.Time { return fixedNow }).
+		WithReconcileTimeouts(90*time.Minute, 2*time.Hour)
+	if reaper.TranscodingTimeout() != 90*time.Minute || reaper.HQQueuedTimeout() != 2*time.Hour {
+		t.Fatalf("timeouts = %v/%v, want 90m/2h", reaper.TranscodingTimeout(), reaper.HQQueuedTimeout())
+	}
+	startErr := make(chan error, 1)
+	go func() { startErr <- reaper.Start(context.Background()) }()
+	waitForAllReaperTasks(t, cleaner)
+
+	cleaner.mu.Lock()
+	cleanupBefore := cleaner.cleanupBefores[0]
+	reapBefore := cleaner.reapBefores[0]
+	reconcileBefore := cleaner.reconcileBef[0]
+	cleaner.mu.Unlock()
+	if !cleanupBefore.Equal(fixedNow) {
+		t.Fatalf("cleanup before = %v, want %v", cleanupBefore, fixedNow)
+	}
+	if !reapBefore.Equal(fixedNow.Add(-90 * time.Minute)) {
+		t.Fatalf("reap before = %v, want %v", reapBefore, fixedNow.Add(-90*time.Minute))
+	}
+	if !reconcileBefore.Equal(fixedNow.Add(-2 * time.Hour)) {
+		t.Fatalf("reconcile before = %v, want %v", reconcileBefore, fixedNow.Add(-2*time.Hour))
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := reaper.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatalf("Start returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Start did not return after Stop")
+	}
+}
+
+func TestUploadSessionReaper_OptionalReconcilersContinueOnError(t *testing.T) {
+	cleaner := newFakeReaperCleaner()
+	cleaner.cleanupErr = errors.New("cleanup failed")
+	cleaner.reapErr = errors.New("reap failed")
+	cleaner.reconcileErr = errors.New("reconcile failed")
+	reaper := NewUploadSessionReaper(cleaner, 5*time.Millisecond)
+	startErr := make(chan error, 1)
+	go func() { startErr <- reaper.Start(context.Background()) }()
+	waitForAllReaperTasks(t, cleaner)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := reaper.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatalf("Start returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Start did not return after Stop")
+	}
+}
+
+func TestLoadReconcileTimeoutsFromEnv(t *testing.T) {
+	t.Setenv("VOD_TRANSCODING_TIMEOUT", "")
+	t.Setenv("VOD_HQ_QUEUED_TIMEOUT", "")
+	if got := LoadTranscodingTimeoutFromEnv(); got != 90*time.Minute {
+		t.Fatalf("default transcoding timeout = %v, want 90m", got)
+	}
+	if got := LoadHQQueuedTimeoutFromEnv(); got != 2*time.Hour {
+		t.Fatalf("default hq queued timeout = %v, want 2h", got)
+	}
+	reaper := NewUploadSessionReaper(newFakeUploadSessionCleaner(0, nil), time.Second)
+	if reaper.TranscodingTimeout() != 90*time.Minute || reaper.HQQueuedTimeout() != 2*time.Hour {
+		t.Fatalf("default reaper timeouts = %v/%v, want 90m/2h",
+			reaper.TranscodingTimeout(), reaper.HQQueuedTimeout())
+	}
+
+	t.Setenv("VOD_TRANSCODING_TIMEOUT", "45m")
+	t.Setenv("VOD_HQ_QUEUED_TIMEOUT", "3h")
+	if got := LoadTranscodingTimeoutFromEnv(); got != 45*time.Minute {
+		t.Fatalf("env transcoding timeout = %v, want 45m", got)
+	}
+	if got := LoadHQQueuedTimeoutFromEnv(); got != 3*time.Hour {
+		t.Fatalf("env hq queued timeout = %v, want 3h", got)
+	}
+	for _, invalid := range []string{"not-a-duration", "-5s", "0s"} {
+		t.Setenv("VOD_TRANSCODING_TIMEOUT", invalid)
+		t.Setenv("VOD_HQ_QUEUED_TIMEOUT", invalid)
+		if got := LoadTranscodingTimeoutFromEnv(); got != 90*time.Minute {
+			t.Fatalf("invalid transcoding timeout %q = %v, want 90m", invalid, got)
+		}
+		if got := LoadHQQueuedTimeoutFromEnv(); got != 2*time.Hour {
+			t.Fatalf("invalid hq queued timeout %q = %v, want 2h", invalid, got)
+		}
+	}
+}

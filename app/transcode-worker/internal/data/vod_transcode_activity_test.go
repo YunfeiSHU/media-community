@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
+	"go.temporal.io/sdk/temporal"
 	"google.golang.org/grpc"
 )
 
@@ -536,15 +538,23 @@ func mapKeys(m map[string][]byte) []string {
 
 type fakeVodService struct {
 	vodv1.UnimplementedVodServiceServer
-	mu        sync.Mutex
-	transcode *vodv1.UpdateTranscodeResultRequest
-	audit     *vodv1.ApplyModerationResultRequest
+	mu             sync.Mutex
+	transcode      *vodv1.UpdateTranscodeResultRequest
+	transcodeCalls []*vodv1.UpdateTranscodeResultRequest
+	audit          *vodv1.ApplyModerationResultRequest
+	moderation     *vodv1.SubmitModerationRequest
+	moderationResp *vodv1.SubmitModerationResponse
+	moderationErr  error
+	release        *vodv1.ReleaseHQUpgradeRequest
+	releaseResult  bool
+	releaseErr     error
 }
 
 func (f *fakeVodService) UpdateTranscodeResult(_ context.Context, req *vodv1.UpdateTranscodeResultRequest) (*vodv1.UpdateTranscodeResultResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.transcode = req
+	f.transcodeCalls = append(f.transcodeCalls, req)
 	return &vodv1.UpdateTranscodeResultResponse{Status: vodv1.VideoStatus_VIDEO_STATUS_AUDITING}, nil
 }
 
@@ -553,6 +563,32 @@ func (f *fakeVodService) ApplyModerationResult(_ context.Context, req *vodv1.App
 	defer f.mu.Unlock()
 	f.audit = req
 	return &vodv1.ApplyModerationResultResponse{Status: vodv1.VideoStatus_VIDEO_STATUS_READY}, nil
+}
+
+func (f *fakeVodService) SubmitModeration(_ context.Context, req *vodv1.SubmitModerationRequest) (*vodv1.SubmitModerationResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.moderation = req
+	if f.moderationErr != nil {
+		return nil, f.moderationErr
+	}
+	if f.moderationResp != nil {
+		return f.moderationResp, nil
+	}
+	return &vodv1.SubmitModerationResponse{
+		Status:      vodv1.VideoStatus_VIDEO_STATUS_READY,
+		AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED,
+	}, nil
+}
+
+func (f *fakeVodService) ReleaseHQUpgrade(_ context.Context, req *vodv1.ReleaseHQUpgradeRequest) (*vodv1.ReleaseHQUpgradeResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.release = req
+	if f.releaseErr != nil {
+		return nil, f.releaseErr
+	}
+	return &vodv1.ReleaseHQUpgradeResponse{Released: f.releaseResult}, nil
 }
 
 func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
@@ -588,11 +624,19 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 		t.Fatalf("reportSuccess failed: %v", err)
 	}
 	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if fake.transcode == nil || !fake.transcode.GetSuccess() || fake.transcode.GetDurationMs() != 5000 {
-		t.Fatalf("unexpected UpdateTranscodeResult request: %+v", fake.transcode)
+	transcode := fake.transcode
+	audit := fake.audit
+	fake.mu.Unlock()
+	if transcode == nil || !transcode.GetSuccess() || transcode.GetDurationMs() != 5000 {
+		t.Fatalf("unexpected UpdateTranscodeResult request: %+v", transcode)
 	}
-	profiles := fake.transcode.GetProfiles()
+	if transcode.GetStage() != "standard" {
+		t.Fatalf("stage = %q, want standard", transcode.GetStage())
+	}
+	if audit != nil {
+		t.Fatalf("reportSuccess must not hardcode auto-approval, got %+v", audit)
+	}
+	profiles := transcode.GetProfiles()
 	if len(profiles) != 3 {
 		t.Fatalf("expected 3 profiles, got %d: %+v", len(profiles), profiles)
 	}
@@ -615,8 +659,128 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 			t.Fatalf("profile[%d] = %+v, want %+v", i, got, want)
 		}
 	}
-	if fake.audit == nil || fake.audit.GetAuditStatus() != commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED {
-		t.Fatalf("unexpected ApplyModerationResult request: %+v", fake.audit)
+	if audit != nil {
+		t.Fatalf("unexpected ApplyModerationResult request: %+v", audit)
+	}
+
+	// Fast tier stage-1 callbacks declare stage="fast" and never auto-approve.
+	err = act.reportSuccess(context.Background(), biz.VodTranscodeInput{
+		VideoID: "vid_grpc_fast", EnableDRM: true, Tier: "fast",
+	}, &vodPipelineResult{
+		DurationMs: 1000, Width: 1280, Height: 720, Codec: "h264",
+		Rungs: []abrRung{{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"}},
+	})
+	if err != nil {
+		t.Fatalf("fast reportSuccess failed: %v", err)
+	}
+	fake.mu.Lock()
+	fastTranscode := fake.transcode
+	fastAudit := fake.audit
+	fake.mu.Unlock()
+	if fastTranscode.GetStage() != "fast" {
+		t.Fatalf("fast stage = %q, want fast", fastTranscode.GetStage())
+	}
+	if fastAudit != nil {
+		t.Fatalf("fast reportSuccess must not call ApplyModerationResult: %+v", fastAudit)
+	}
+}
+
+func TestVodTranscodeActivity_ModerateCallsSubmitModerationAndFailsClosed(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer lis.Close()
+	gsrv := grpc.NewServer()
+	fake := &fakeVodService{}
+	vodv1.RegisterVodServiceServer(gsrv, fake)
+	go func() { _ = gsrv.Serve(lis) }()
+	defer gsrv.Stop()
+
+	act := NewVodTranscodeActivityWithConfig(VODPipelineConfig{VODGRPCAddr: lis.Addr().String()})
+	if err := act.Moderate(context.Background(), biz.VodTranscodeInput{VideoID: "vid_mod"}); err != nil {
+		t.Fatalf("Moderate failed: %v", err)
+	}
+	fake.mu.Lock()
+	req := fake.moderation
+	fake.mu.Unlock()
+	if req == nil || req.GetVideoId() != "vid_mod" {
+		t.Fatalf("unexpected SubmitModeration request: %+v", req)
+	}
+
+	// Risk verdict returns BLOCKED without an RPC error; activity succeeds.
+	fake.mu.Lock()
+	fake.moderationResp = &vodv1.SubmitModerationResponse{
+		Status:      vodv1.VideoStatus_VIDEO_STATUS_BLOCKED,
+		AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_REJECTED,
+		Reason:      "risk_labels=nsfw",
+	}
+	fake.mu.Unlock()
+	if err := act.Moderate(context.Background(), biz.VodTranscodeInput{VideoID: "vid_blocked"}); err != nil {
+		t.Fatalf("blocked moderation verdict should not be an activity error: %v", err)
+	}
+
+	// Auditor/RPC failure must fail closed by returning an error.
+	fake.mu.Lock()
+	fake.moderationErr = errors.New("content auditor is not configured")
+	fake.mu.Unlock()
+	if err := act.Moderate(context.Background(), biz.VodTranscodeInput{VideoID: "vid_fail_closed"}); err == nil {
+		t.Fatalf("expected moderation error to fail closed")
+	}
+}
+
+func TestVodTranscodeActivity_ReportFailureActivities(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer lis.Close()
+	gsrv := grpc.NewServer()
+	fake := &fakeVodService{}
+	vodv1.RegisterVodServiceServer(gsrv, fake)
+	go func() { _ = gsrv.Serve(lis) }()
+	defer gsrv.Stop()
+
+	act := NewVodTranscodeActivityWithConfig(VODPipelineConfig{VODGRPCAddr: lis.Addr().String()})
+	if err := act.ReportTranscodeFailed(context.Background(), biz.VodTranscodeFailureInput{
+		VideoID: "vid_fail", ErrorMessage: "ffmpeg exited 1",
+	}); err != nil {
+		t.Fatalf("ReportTranscodeFailed failed: %v", err)
+	}
+	fake.mu.Lock()
+	transcode := fake.transcode
+	fake.mu.Unlock()
+	if transcode == nil || transcode.GetSuccess() || transcode.GetErrorMessage() != "ffmpeg exited 1" {
+		t.Fatalf("unexpected failure report: %+v", transcode)
+	}
+
+	if err := act.ReportHeatUpgradeFailed(context.Background(), biz.VodHeatUpgradeFailureInput{
+		VideoID: "vid_hq", Permanent: true, Reason: "NoSuchKey",
+	}); err != nil {
+		t.Fatalf("ReportHeatUpgradeFailed failed: %v", err)
+	}
+	fake.mu.Lock()
+	release := fake.release
+	fake.mu.Unlock()
+	if release == nil || release.GetVideoId() != "vid_hq" || !release.GetPermanent() ||
+		release.GetReason() != "NoSuchKey" {
+		t.Fatalf("unexpected ReleaseHQUpgrade request: %+v", release)
+	}
+}
+
+func TestVodTranscodeActivity_PermanentInputErrorIsNonRetryable(t *testing.T) {
+	act := NewVodTranscodeActivityWithConfig(VODPipelineConfig{})
+	err := act.Execute(context.Background(), biz.VodTranscodeInput{})
+	if err == nil {
+		t.Fatalf("expected validation error")
+	}
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %T, want *temporal.ApplicationError", err)
+	}
+	if appErr.Type() != biz.NonRetryableTranscodeErrorType || !appErr.NonRetryable() {
+		t.Fatalf("unexpected application error: type=%q nonRetryable=%v",
+			appErr.Type(), appErr.NonRetryable())
 	}
 }
 

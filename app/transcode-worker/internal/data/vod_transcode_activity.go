@@ -22,6 +22,7 @@ import (
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
+	"go.temporal.io/sdk/temporal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -64,7 +65,10 @@ func (a *VodTranscodeActivity) Execute(ctx context.Context, input biz.VodTransco
 		return fmt.Errorf("vod transcode activity is nil")
 	}
 	if strings.TrimSpace(input.VideoID) == "" || strings.TrimSpace(input.RawObjectKey) == "" {
-		return fmt.Errorf("vod transcode: video_id and raw_object_key are required")
+		return temporal.NewNonRetryableApplicationError(
+			"vod transcode: video_id and raw_object_key are required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -77,7 +81,9 @@ func (a *VodTranscodeActivity) Execute(ctx context.Context, input biz.VodTransco
 			log.Printf("vod transcode: deferring video %s due to scratch disk pressure: %v", input.VideoID, err)
 			return err
 		}
-		a.reportFailure(ctx, input.VideoID, err)
+		if isPermanentTranscodeFailure(err) {
+			return nonRetryableTranscodeError(err)
+		}
 		return err
 	}
 	return a.reportSuccess(ctx, input, result)
@@ -91,7 +97,10 @@ func (a *VodTranscodeActivity) ExecuteHeatUpgrade(ctx context.Context, input biz
 		return fmt.Errorf("vod heat upgrade activity is nil")
 	}
 	if strings.TrimSpace(input.VideoID) == "" || strings.TrimSpace(input.RawObjectKey) == "" {
-		return fmt.Errorf("vod heat upgrade: video_id and raw_object_key are required")
+		return temporal.NewNonRetryableApplicationError(
+			"vod heat upgrade: video_id and raw_object_key are required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -104,6 +113,15 @@ func (a *VodTranscodeActivity) ExecuteHeatUpgrade(ctx context.Context, input biz
 		}
 		// Stage-2 errors must never mark an already-live READY video as FAILED.
 		log.Printf("vod heat upgrade: video %s failed without marking READY video failed: %v", input.VideoID, err)
+		if errors.Is(err, ErrMinioObjectNotFound) {
+			return temporal.NewNonRetryableApplicationError(
+				fmt.Sprintf("vod heat upgrade: %s: %v", biz.RawObjectNotFoundMarker, err),
+				biz.NonRetryableTranscodeErrorType, err,
+			)
+		}
+		if isPermanentTranscodeFailure(err) {
+			return nonRetryableTranscodeError(err)
+		}
 		return err
 	}
 	if err := a.reportHeatUpgradeSuccess(ctx, input, result); err != nil {
@@ -111,6 +129,33 @@ func (a *VodTranscodeActivity) ExecuteHeatUpgrade(ctx context.Context, input biz
 	}
 	a.tagRawTranscoded(ctx, input.RawObjectKey)
 	return nil
+}
+
+func nonRetryableTranscodeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return temporal.NewNonRetryableApplicationError(err.Error(), biz.NonRetryableTranscodeErrorType, err)
+}
+
+func isPermanentTranscodeFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrMinioObjectNotFound) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"ffmpeg probe found no video stream",
+		"could not build abr ladder",
+		"invalid input",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input biz.VodTranscodeInput) (*vodPipelineResult, error) {
@@ -545,6 +590,7 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 	if _, err := vodClient.UpdateTranscodeResult(callCtx, &vodv1.UpdateTranscodeResultRequest{
 		VideoId:          input.VideoID,
 		Success:          true,
+		Stage:            transcodeStageForInput(input),
 		DurationMs:       result.DurationMs,
 		CoverPath:        result.CoverPath,
 		SpritePath:       result.SpritePath,
@@ -555,19 +601,128 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 	}); err != nil {
 		return fmt.Errorf("vod transcode: UpdateTranscodeResult callback failed: %w", err)
 	}
-	if _, err := vodClient.ApplyModerationResult(callCtx, &vodv1.ApplyModerationResultRequest{
-		VideoId:     input.VideoID,
-		AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED,
-		Reason:      "auto-approved after transcode",
-	}); err != nil {
-		return fmt.Errorf("vod transcode: ApplyModerationResult callback failed: %w", err)
-	}
 	// Stage-1 fast publish of a >=1080p source keeps the raw object within the
 	// standard 7-day retention window so the stage-2 HQ upgrade can re-read it.
 	if input.Tier == "fast" && result != nil && result.Height >= 1080 {
 		return nil
 	}
 	a.tagRawTranscoded(ctx, input.RawObjectKey)
+	return nil
+}
+
+func transcodeStageForInput(input biz.VodTranscodeInput) string {
+	switch strings.ToLower(strings.TrimSpace(input.Tier)) {
+	case "fast":
+		return "fast"
+	case "hq":
+		return "hq"
+	default:
+		return "standard"
+	}
+}
+
+// Moderate is the independent post-transcode moderation activity. It calls
+// media-vod's SubmitModeration RPC to move an AUDITING video to READY or
+// BLOCKED. Any RPC/auditor failure is returned so Temporal retries and the
+// video stays fail-closed in AUDITING.
+func (a *VodTranscodeActivity) Moderate(ctx context.Context, input biz.VodTranscodeInput) error {
+	if a == nil {
+		return fmt.Errorf("vod moderation activity is nil")
+	}
+	videoID := strings.TrimSpace(input.VideoID)
+	if videoID == "" {
+		return temporal.NewNonRetryableApplicationError(
+			"vod moderation: video_id is required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, vodClient, err := dialVodGRPC(a.cfg.VODGRPCAddr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := vodClient.SubmitModeration(callCtx, &vodv1.SubmitModerationRequest{
+		VideoId: videoID,
+	})
+	if err != nil {
+		log.Printf("vod moderation: video %s failed moderation (fail-closed, video remains AUDITING): %v", videoID, err)
+		return fmt.Errorf("vod moderation: SubmitModeration callback failed: %w", err)
+	}
+	log.Printf("vod moderation: video %s moderation finished status=%s audit_status=%s reason=%q",
+		videoID, resp.GetStatus(), resp.GetAuditStatus(), resp.GetReason())
+	return nil
+}
+
+// ReportTranscodeFailed is invoked by the workflow exactly once after the
+// transcode activity exhausts retries or fails non-retryably.
+func (a *VodTranscodeActivity) ReportTranscodeFailed(ctx context.Context, input biz.VodTranscodeFailureInput) error {
+	if a == nil {
+		return fmt.Errorf("vod transcode activity is nil")
+	}
+	videoID := strings.TrimSpace(input.VideoID)
+	if videoID == "" {
+		return temporal.NewNonRetryableApplicationError(
+			"vod transcode failure report: video_id is required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}
+	conn, vodClient, err := dialVodGRPC(a.cfg.VODGRPCAddr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	callCtx, cancel := context.WithTimeout(base, 15*time.Second)
+	defer cancel()
+	if _, err := vodClient.UpdateTranscodeResult(callCtx, &vodv1.UpdateTranscodeResultRequest{
+		VideoId:      videoID,
+		Success:      false,
+		ErrorMessage: input.ErrorMessage,
+	}); err != nil {
+		return fmt.Errorf("vod transcode: report failure callback failed: %w", err)
+	}
+	return nil
+}
+
+// ReportHeatUpgradeFailed notifies media-vod to release or permanently disable
+// a stuck HQ_QUEUED stage after the heat upgrade activity terminally fails.
+func (a *VodTranscodeActivity) ReportHeatUpgradeFailed(ctx context.Context, input biz.VodHeatUpgradeFailureInput) error {
+	if a == nil {
+		return fmt.Errorf("vod heat upgrade activity is nil")
+	}
+	videoID := strings.TrimSpace(input.VideoID)
+	if videoID == "" {
+		return temporal.NewNonRetryableApplicationError(
+			"vod heat upgrade failure report: video_id is required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}
+	conn, vodClient, err := dialVodGRPC(a.cfg.VODGRPCAddr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	callCtx, cancel := context.WithTimeout(base, 15*time.Second)
+	defer cancel()
+	if _, err := vodClient.ReleaseHQUpgrade(callCtx, &vodv1.ReleaseHQUpgradeRequest{
+		VideoId:   videoID,
+		Permanent: input.Permanent,
+		Reason:    input.Reason,
+	}); err != nil {
+		return fmt.Errorf("vod heat upgrade: ReleaseHQUpgrade callback failed: %w", err)
+	}
 	return nil
 }
 
@@ -609,6 +764,7 @@ func (a *VodTranscodeActivity) reportHeatUpgradeSuccess(ctx context.Context, inp
 	req := &vodv1.UpdateTranscodeResultRequest{
 		VideoId:    input.VideoID,
 		Success:    true,
+		Stage:      "hq",
 		DrmEnabled: input.EnableDRM,
 		Profiles:   profiles,
 	}

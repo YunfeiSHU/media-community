@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 	"go.temporal.io/sdk/client"
@@ -141,12 +140,16 @@ func TestTemporalVodTranscodeWorkflow_Integration(t *testing.T) {
 	fakeVod.mu.Lock()
 	transcode := fakeVod.transcode
 	audit := fakeVod.audit
+	moderation := fakeVod.moderation
 	fakeVod.mu.Unlock()
 	if transcode == nil || !transcode.GetSuccess() || transcode.GetVideoId() != videoID {
 		t.Fatalf("unexpected UpdateTranscodeResult callback: %+v", transcode)
 	}
-	if audit == nil || audit.GetAuditStatus() != commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED {
-		t.Fatalf("unexpected ApplyModerationResult callback: %+v", audit)
+	if audit != nil {
+		t.Fatalf("workflow must not call ApplyModerationResult directly: %+v", audit)
+	}
+	if moderation == nil || moderation.GetVideoId() != videoID {
+		t.Fatalf("unexpected SubmitModeration callback: %+v", moderation)
 	}
 	mu.Lock()
 	defer mu.Unlock()

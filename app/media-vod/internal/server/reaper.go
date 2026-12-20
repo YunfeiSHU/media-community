@@ -12,11 +12,27 @@ import (
 	"github.com/go-kratos/kratos/v2/transport"
 )
 
-const defaultUploadSessionGCInterval = 10 * time.Minute
+const (
+	defaultUploadSessionGCInterval = 10 * time.Minute
+	defaultTranscodingTimeout      = 90 * time.Minute
+	defaultHQQueuedTimeout         = 2 * time.Hour
+)
 
 // UploadSessionCleaner is the narrow usecase surface required by the reaper.
 type UploadSessionCleaner interface {
 	CleanupExpiredUploadSessions(ctx context.Context, before time.Time) (int64, error)
+}
+
+// StuckTranscodingReaper is an optional cleaner capability that reconciles
+// videos left in TRANSCODING beyond the configured timeout.
+type StuckTranscodingReaper interface {
+	ReapStuckTranscodingVideos(ctx context.Context, before time.Time) (int64, error)
+}
+
+// StuckHQUpgradeReconciler is an optional cleaner capability that rolls back
+// videos left in HQ_QUEUED beyond the configured timeout.
+type StuckHQUpgradeReconciler interface {
+	ReconcileStuckHQUpgrades(ctx context.Context, before time.Time) (int64, error)
 }
 
 var _ transport.Server = (*UploadSessionReaper)(nil)
@@ -24,14 +40,39 @@ var _ transport.Server = (*UploadSessionReaper)(nil)
 // UploadSessionReaper periodically purges expired incomplete upload sessions.
 // It implements Kratos transport.Server and supports graceful shutdown.
 type UploadSessionReaper struct {
-	cleaner  UploadSessionCleaner
-	interval time.Duration
-	nowFn    func() time.Time
+	cleaner            UploadSessionCleaner
+	interval           time.Duration
+	transcodingTimeout time.Duration
+	hqQueuedTimeout    time.Duration
+	nowFn              func() time.Time
 
 	mu      sync.Mutex
 	cancel  context.CancelFunc
 	done    chan struct{}
 	started bool
+}
+
+func loadTimeoutFromEnv(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		log.Printf("vod reaper: invalid %s %q, using default %s", name, raw, fallback)
+		return fallback
+	}
+	return parsed
+}
+
+// LoadTranscodingTimeoutFromEnv parses VOD_TRANSCODING_TIMEOUT (default 90m).
+func LoadTranscodingTimeoutFromEnv() time.Duration {
+	return loadTimeoutFromEnv("VOD_TRANSCODING_TIMEOUT", defaultTranscodingTimeout)
+}
+
+// LoadHQQueuedTimeoutFromEnv parses VOD_HQ_QUEUED_TIMEOUT (default 2h).
+func LoadHQQueuedTimeoutFromEnv() time.Duration {
+	return loadTimeoutFromEnv("VOD_HQ_QUEUED_TIMEOUT", defaultHQQueuedTimeout)
 }
 
 // LoadUploadSessionGCIntervalFromEnv parses VOD_UPLOAD_GC_INTERVAL (default 10m).
@@ -59,9 +100,11 @@ func NewUploadSessionReaper(cleaner UploadSessionCleaner, intervals ...time.Dura
 		interval = defaultUploadSessionGCInterval
 	}
 	return &UploadSessionReaper{
-		cleaner:  cleaner,
-		interval: interval,
-		nowFn:    time.Now,
+		cleaner:            cleaner,
+		interval:           interval,
+		transcodingTimeout: LoadTranscodingTimeoutFromEnv(),
+		hqQueuedTimeout:    LoadHQQueuedTimeoutFromEnv(),
+		nowFn:              time.Now,
 	}
 }
 
@@ -84,6 +127,36 @@ func (r *UploadSessionReaper) WithNowFn(fn func() time.Time) *UploadSessionReape
 		r.nowFn = fn
 	}
 	return r
+}
+
+// WithReconcileTimeouts overrides the TRANSCODING and HQ_QUEUED thresholds.
+func (r *UploadSessionReaper) WithReconcileTimeouts(transcoding, hqQueued time.Duration) *UploadSessionReaper {
+	if r == nil {
+		return r
+	}
+	if transcoding > 0 {
+		r.transcodingTimeout = transcoding
+	}
+	if hqQueued > 0 {
+		r.hqQueuedTimeout = hqQueued
+	}
+	return r
+}
+
+// TranscodingTimeout returns the effective TRANSCODING reaping threshold.
+func (r *UploadSessionReaper) TranscodingTimeout() time.Duration {
+	if r == nil {
+		return 0
+	}
+	return r.transcodingTimeout
+}
+
+// HQQueuedTimeout returns the effective HQ_QUEUED reconciliation threshold.
+func (r *UploadSessionReaper) HQQueuedTimeout() time.Duration {
+	if r == nil {
+		return 0
+	}
+	return r.hqQueuedTimeout
 }
 
 func (r *UploadSessionReaper) now() time.Time {
@@ -150,16 +223,45 @@ func (r *UploadSessionReaper) cleanupOnce(ctx context.Context) {
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
-	before := r.now()
+	now := r.now()
+	before := now
 	removed, err := r.cleaner.CleanupExpiredUploadSessions(ctx, before)
 	if err != nil {
 		if ctx == nil || ctx.Err() == nil {
 			log.Printf("vod upload session GC warning: %v", err)
 		}
-		return
-	}
-	if removed > 0 {
+	} else if removed > 0 {
 		log.Printf("vod upload session GC removed %d expired incomplete session(s)", removed)
+	}
+
+	if reaper, ok := r.cleaner.(StuckTranscodingReaper); ok {
+		threshold := r.transcodingTimeout
+		if threshold <= 0 {
+			threshold = defaultTranscodingTimeout
+		}
+		reaped, reapErr := reaper.ReapStuckTranscodingVideos(ctx, now.Add(-threshold))
+		if reapErr != nil {
+			if ctx == nil || ctx.Err() == nil {
+				log.Printf("vod stuck transcoding reaper warning: %v", reapErr)
+			}
+		} else if reaped > 0 {
+			log.Printf("vod stuck transcoding reaper marked %d video(s) FAILED", reaped)
+		}
+	}
+
+	if reconciler, ok := r.cleaner.(StuckHQUpgradeReconciler); ok {
+		threshold := r.hqQueuedTimeout
+		if threshold <= 0 {
+			threshold = defaultHQQueuedTimeout
+		}
+		reconciled, reconcileErr := reconciler.ReconcileStuckHQUpgrades(ctx, now.Add(-threshold))
+		if reconcileErr != nil {
+			if ctx == nil || ctx.Err() == nil {
+				log.Printf("vod stuck hq upgrade reconciler warning: %v", reconcileErr)
+			}
+		} else if reconciled > 0 {
+			log.Printf("vod stuck hq upgrade reconciler rolled back %d video(s) to FAST_ONLY", reconciled)
+		}
 	}
 }
 

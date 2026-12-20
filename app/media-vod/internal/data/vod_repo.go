@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,7 @@ type MemoryVodRepo struct {
 	videos       map[string]*vodv1.VideoAsset
 	shaIndex     map[string]map[string]struct{}
 	videoSizes   map[string]int64
+	updatedAt    map[string]time.Time
 	sessions     map[string]*memoryUploadSession
 	tiers        map[string]*memoryTierState
 	watchHistory map[string]*memoryWatchHistory
@@ -46,6 +48,7 @@ type memoryUploadSession struct {
 type memoryTierState struct {
 	stage       int16
 	heatScore   int64
+	hqQueuedAt  time.Time
 	hqUpdatedAt time.Time
 }
 
@@ -61,6 +64,7 @@ func NewMemoryVodRepo() *MemoryVodRepo {
 		videos:       make(map[string]*vodv1.VideoAsset),
 		shaIndex:     make(map[string]map[string]struct{}),
 		videoSizes:   make(map[string]int64),
+		updatedAt:    make(map[string]time.Time),
 		sessions:     make(map[string]*memoryUploadSession),
 		tiers:        make(map[string]*memoryTierState),
 		watchHistory: make(map[string]*memoryWatchHistory),
@@ -71,6 +75,8 @@ var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*MemoryVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*MemoryVodRepo)(nil)
 var _ biz.OptionalVideoFingerprintStore = (*MemoryVodRepo)(nil)
+var _ biz.HQUpgradeReleaseStore = (*MemoryVodRepo)(nil)
+var _ biz.StuckVideoReaperStore = (*MemoryVodRepo)(nil)
 
 func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string, sizeBytes int64) (*vodv1.VideoAsset, error) {
 	if sizeBytes <= 0 {
@@ -100,6 +106,14 @@ func (r *MemoryVodRepo) CreateVideo(_ context.Context, asset *vodv1.VideoAsset) 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.videos[asset.GetVideoId()] = proto.Clone(asset).(*vodv1.VideoAsset)
+	created := time.Now()
+	if asset.GetCreatedAtUnix() > 0 {
+		created = time.Unix(asset.GetCreatedAtUnix(), 0)
+	}
+	if r.updatedAt == nil {
+		r.updatedAt = make(map[string]time.Time)
+	}
+	r.updatedAt[asset.GetVideoId()] = created
 	return nil
 }
 
@@ -269,6 +283,7 @@ func (r *MemoryVodRepo) AbortUploadSession(_ context.Context, videoID string) er
 	if video, ok := r.videos[videoID]; ok && video != nil &&
 		video.GetStatus() == vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
 		video.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
+		r.touchLocked(videoID)
 	}
 	return nil
 }
@@ -284,6 +299,7 @@ func (r *MemoryVodRepo) MarkUploadCompleted(_ context.Context, videoID string) e
 		return commonv1.ErrorErrorReasonInvalidArgument("video is not in UPLOADING state")
 	}
 	v.Status = vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING
+	r.touchLocked(videoID)
 	if session, ok := r.sessions[videoID]; ok && session != nil {
 		session.completed = true
 	}
@@ -324,8 +340,15 @@ func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.Upda
 	if !ok {
 		return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", req.GetVideoId())
 	}
+	stage := strings.ToLower(strings.TrimSpace(req.GetStage()))
+	if stage == "hq" && (v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY || !req.GetSuccess()) {
+		log.Printf("vod transcode: ignoring HQ callback for video %s (status=%s success=%v)",
+			req.GetVideoId(), v.GetStatus(), req.GetSuccess())
+		return proto.Clone(v).(*vodv1.VideoAsset), nil
+	}
 	if !req.GetSuccess() {
 		v.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
+		r.touchLocked(req.GetVideoId())
 		return proto.Clone(v).(*vodv1.VideoAsset), nil
 	}
 	if v.GetStatus() == vodv1.VideoStatus_VIDEO_STATUS_READY {
@@ -350,7 +373,14 @@ func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.Upda
 		state := r.ensureTierLocked(req.GetVideoId())
 		state.stage = biz.TranscodeStageHQReady
 		state.hqUpdatedAt = time.Now()
+		r.touchLocked(req.GetVideoId())
 		return proto.Clone(v).(*vodv1.VideoAsset), nil
+	}
+	if v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING &&
+		v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_AUDITING {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument(
+			"video %s cannot accept transcode success in current status %s",
+			req.GetVideoId(), v.GetStatus())
 	}
 	v.Status = vodv1.VideoStatus_VIDEO_STATUS_AUDITING
 	v.DurationMs = req.GetDurationMs()
@@ -361,7 +391,15 @@ func (r *MemoryVodRepo) UpdateTranscodeResult(_ context.Context, req *vodv1.Upda
 	v.DrmEnabled = req.GetDrmEnabled()
 	v.WatermarkSeed = req.GetWatermarkSeed()
 	v.Profiles = req.GetProfiles()
+	r.touchLocked(req.GetVideoId())
 	return proto.Clone(v).(*vodv1.VideoAsset), nil
+}
+
+func (r *MemoryVodRepo) touchLocked(videoID string) {
+	if r.updatedAt == nil {
+		r.updatedAt = make(map[string]time.Time)
+	}
+	r.updatedAt[videoID] = time.Now()
 }
 
 func (r *MemoryVodRepo) ensureTierLocked(videoID string) *memoryTierState {
@@ -447,6 +485,8 @@ func (r *MemoryVodRepo) ClaimHQUpgrade(_ context.Context, videoID string, heatSc
 	}
 	state.stage = biz.TranscodeStageHQQueued
 	state.heatScore = heatScore
+	state.hqQueuedAt = time.Now()
+	r.touchLocked(videoID)
 	return &biz.HeatUpgradeCandidate{
 		VideoID:      videoID,
 		RawObjectKey: rawKey,
@@ -462,6 +502,8 @@ func (r *MemoryVodRepo) ReleaseHQUpgradeClaim(_ context.Context, videoID string)
 	state, ok := r.tiers[videoID]
 	if ok && state != nil && state.stage == biz.TranscodeStageHQQueued {
 		state.stage = biz.TranscodeStageFastOnly
+		state.hqQueuedAt = time.Time{}
+		r.touchLocked(videoID)
 	}
 	return nil
 }
@@ -476,7 +518,92 @@ func (r *MemoryVodRepo) MarkHQReady(_ context.Context, videoID string) error {
 	state := r.ensureTierLocked(videoID)
 	state.stage = biz.TranscodeStageHQReady
 	state.hqUpdatedAt = time.Now()
+	r.touchLocked(videoID)
 	return nil
+}
+
+// ReleaseHQUpgrade rolls back an HQ_QUEUED video to FAST_ONLY, or permanently
+// marks it HQ_UNAVAILABLE. It never changes the video's playback status.
+func (r *MemoryVodRepo) ReleaseHQUpgrade(_ context.Context, videoID string, permanent bool, reason string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return false, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	state, ok := r.tiers[videoID]
+	if !ok || state == nil || state.stage != biz.TranscodeStageHQQueued {
+		return false, nil
+	}
+	if permanent {
+		state.stage = biz.TranscodeStageHQUnavailable
+		log.Printf("vod audit: video %s marked HQ_UNAVAILABLE (reason=%q)", videoID, reason)
+	} else {
+		state.stage = biz.TranscodeStageFastOnly
+		log.Printf("vod audit: video %s HQ_QUEUED rolled back to FAST_ONLY (reason=%q)", videoID, reason)
+	}
+	state.hqQueuedAt = time.Time{}
+	r.touchLocked(videoID)
+	return true, nil
+}
+
+// ReapStuckTranscodingVideos marks videos stuck in TRANSCODING before the
+// cutoff as FAILED. The operation is idempotent.
+func (r *MemoryVodRepo) ReapStuckTranscodingVideos(_ context.Context, before time.Time) (int64, error) {
+	if before.IsZero() {
+		before = time.Now()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var reaped int64
+	for videoID, video := range r.videos {
+		if video == nil || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING {
+			continue
+		}
+		updated := r.updatedAt[videoID]
+		if updated.IsZero() {
+			continue
+		}
+		if !updated.Before(before) {
+			continue
+		}
+		video.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
+		r.updatedAt[videoID] = time.Now()
+		reaped++
+		log.Printf("vod audit: reaped stuck TRANSCODING video %s as FAILED (threshold %s)",
+			videoID, before.UTC().Format(time.RFC3339))
+	}
+	return reaped, nil
+}
+
+// ReconcileStuckHQUpgrades rolls videos stuck in HQ_QUEUED before the cutoff
+// back to FAST_ONLY. The operation is idempotent.
+func (r *MemoryVodRepo) ReconcileStuckHQUpgrades(_ context.Context, before time.Time) (int64, error) {
+	if before.IsZero() {
+		before = time.Now()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var reconciled int64
+	for videoID, state := range r.tiers {
+		if state == nil || state.stage != biz.TranscodeStageHQQueued {
+			continue
+		}
+		updated := state.hqQueuedAt
+		if updated.IsZero() {
+			updated = r.updatedAt[videoID]
+		}
+		if updated.IsZero() || !updated.Before(before) {
+			continue
+		}
+		state.stage = biz.TranscodeStageFastOnly
+		state.hqQueuedAt = time.Time{}
+		r.touchLocked(videoID)
+		reconciled++
+		log.Printf("vod audit: reconciled stuck HQ_QUEUED video %s back to FAST_ONLY (threshold %s)",
+			videoID, before.UTC().Format(time.RFC3339))
+	}
+	return reconciled, nil
 }
 
 // TranscodeStage returns the persisted tier stage for a video.
@@ -518,6 +645,7 @@ func (r *MemoryVodRepo) UpdateAuditStatus(_ context.Context, videoID string, aud
 	}
 	v.AuditStatus = audit
 	v.Status = status
+	r.touchLocked(videoID)
 	return nil
 }
 

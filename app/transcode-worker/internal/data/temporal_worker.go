@@ -55,6 +55,8 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		})
 		registerHeartbeatActivity(w, act, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
 		registerHeartbeatActivity(w, act, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
+		registerHeartbeatActivity(w, act, biz.VodModerationActivityName, "vod-moderation", act.Moderate)
+		registerReportActivities(w, act)
 		registerDistributedActivities(w, distAct)
 		return w
 	}
@@ -69,6 +71,28 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		taskQ:   taskQueue,
 		stopCh:  make(chan struct{}),
 	}, nil
+}
+
+func registerReportActivities(w worker.Worker, act *VodTranscodeActivity) {
+	if w == nil {
+		return
+	}
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.VodTranscodeFailureInput) error {
+		if act == nil {
+			return fmt.Errorf("vod transcode activity is nil")
+		}
+		return act.ReportTranscodeFailed(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.ReportTranscodeFailedActivityName,
+	})
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.VodHeatUpgradeFailureInput) error {
+		if act == nil {
+			return fmt.Errorf("vod transcode activity is nil")
+		}
+		return act.ReportHeatUpgradeFailed(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.ReportHeatUpgradeFailedActivityName,
+	})
 }
 
 func registerHeartbeatActivity(

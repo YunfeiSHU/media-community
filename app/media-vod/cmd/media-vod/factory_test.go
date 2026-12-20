@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/media-project/media-project/app/media-vod/internal/data"
+	"github.com/media-project/media-project/pkg/moderation"
 )
 
 func clearVodFactoryEnv(t *testing.T) {
@@ -119,6 +120,48 @@ func TestInitVodServerFromEnv_MinioDisabledSkipsCredentialValidation(t *testing.
 	app, cleanup, err := initVodServerFromEnv("127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("MINIO_ENDPOINT unset should not fail pure memory assembly: %v", err)
+	}
+	if app == nil {
+		t.Fatalf("expected non-nil app")
+	}
+	cleanup()
+}
+
+func TestInitVodServerFromEnv_DefaultContentAuditorWired(t *testing.T) {
+	clearVodFactoryEnv(t)
+	orig := newContentAuditor
+	t.Cleanup(func() { newContentAuditor = orig })
+	calls := 0
+	newContentAuditor = func() moderation.ContentAuditor {
+		calls++
+		return moderation.NewRuleContentAuditor(moderation.NewTrieFilter(nil))
+	}
+
+	app, cleanup, err := initVodServerFromEnv("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("memory mode assembly with auditor failed: %v", err)
+	}
+	if app == nil {
+		t.Fatalf("expected non-nil app")
+	}
+	if calls != 1 {
+		t.Fatalf("content auditor factory calls = %d, want 1", calls)
+	}
+	cleanup()
+	if orig == nil || orig() == nil {
+		t.Fatalf("default content auditor factory must return a non-nil RuleContentAuditor")
+	}
+}
+
+func TestInitVodServerFromEnv_NilAuditorStillAssemblesForFailClosed(t *testing.T) {
+	clearVodFactoryEnv(t)
+	orig := newContentAuditor
+	t.Cleanup(func() { newContentAuditor = orig })
+	newContentAuditor = func() moderation.ContentAuditor { return nil }
+
+	app, cleanup, err := initVodServerFromEnv("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("nil auditor should not break assembly (fail-closed is enforced at runtime): %v", err)
 	}
 	if app == nil {
 		t.Fatalf("expected non-nil app")

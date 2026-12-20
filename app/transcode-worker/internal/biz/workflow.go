@@ -2,6 +2,7 @@ package biz
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -23,6 +24,16 @@ const (
 	VodHeatUpgradeActivityName = "VodHeatUpgradeActivity"
 	// VodTranscodeHQTaskQueue is the low-priority task queue for HQ upgrades.
 	VodTranscodeHQTaskQueue = "vod-transcode-hq"
+	// VodModerationActivityName is the post-transcode content moderation activity.
+	VodModerationActivityName = "VodModerationActivity"
+	// ReportTranscodeFailedActivityName reports a terminal stage-1 failure.
+	ReportTranscodeFailedActivityName = "ReportTranscodeFailedActivity"
+	// ReportHeatUpgradeFailedActivityName reports a terminal stage-2 failure.
+	ReportHeatUpgradeFailedActivityName = "ReportHeatUpgradeFailedActivity"
+	// NonRetryableTranscodeErrorType classifies permanent transcode failures.
+	NonRetryableTranscodeErrorType = "NonRetryableTranscodeError"
+	// RawObjectNotFoundMarker is included in errors caused by a missing raw object.
+	RawObjectNotFoundMarker = "raw object not found"
 )
 
 // VodTranscodeInput is the Temporal workflow/activity payload.
@@ -37,6 +48,22 @@ type VodTranscodeInput struct {
 	MaxConcurrency   int     `json:"max_concurrency,omitempty"`
 	ChunkTargetSec   float64 `json:"chunk_target_sec,omitempty"`
 	ForceDistributed bool    `json:"force_distributed,omitempty"`
+}
+
+// VodTranscodeFailureInput reports a terminal stage-1 transcode failure to media-vod.
+type VodTranscodeFailureInput struct {
+	VideoID      string `json:"video_id"`
+	ErrorMessage string `json:"error_message"`
+}
+
+// VodHeatUpgradeFailureInput reports a terminal stage-2 HQ upgrade failure and
+// requests a rollback or permanent HQ-unavailable mark.
+type VodHeatUpgradeFailureInput struct {
+	VideoID      string `json:"video_id"`
+	RawObjectKey string `json:"raw_object_key,omitempty"`
+	ErrorMessage string `json:"error_message"`
+	Permanent    bool   `json:"permanent"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 // MarshalJSON emits both snake_case and Go field-name keys for compatibility.
@@ -129,18 +156,76 @@ func transcodeActivityOptions(taskQueue string) workflow.ActivityOptions {
 		StartToCloseTimeout: 60 * time.Minute,
 		HeartbeatTimeout:    3 * time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:        5 * time.Second,
+			BackoffCoefficient:     2.0,
+			MaximumInterval:        2 * time.Minute,
+			MaximumAttempts:        3,
+			NonRetryableErrorTypes: []string{NonRetryableTranscodeErrorType},
+		},
+	}
+}
+
+func moderationActivityOptions(taskQueue string) workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		TaskQueue:           taskQueue,
+		StartToCloseTimeout: 5 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval:    5 * time.Second,
 			BackoffCoefficient: 2.0,
-			MaximumInterval:    2 * time.Minute,
+			MaximumInterval:    time.Minute,
 			MaximumAttempts:    3,
 		},
 	}
 }
 
+func reportActivityOptions(taskQueue string) workflow.ActivityOptions {
+	return workflow.ActivityOptions{
+		TaskQueue:           taskQueue,
+		StartToCloseTimeout: 2 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    time.Second,
+			BackoffCoefficient: 2.0,
+			MaximumInterval:    30 * time.Second,
+			MaximumAttempts:    3,
+		},
+	}
+}
+
+func reportTranscodeFailure(ctx workflow.Context, taskQueue string, input VodTranscodeInput, cause error) {
+	errMsg := ""
+	if cause != nil {
+		errMsg = cause.Error()
+	}
+	rctx := workflow.WithActivityOptions(ctx, reportActivityOptions(taskQueue))
+	if err := workflow.ExecuteActivity(rctx, ReportTranscodeFailedActivityName, VodTranscodeFailureInput{
+		VideoID:      input.VideoID,
+		ErrorMessage: errMsg,
+	}).Get(ctx, nil); err != nil {
+		workflow.GetLogger(ctx).Warn("report transcode failure activity failed",
+			"video_id", input.VideoID, "error", err)
+	}
+}
+
+func runModerationActivity(ctx workflow.Context, taskQueue string, input VodTranscodeInput) error {
+	mctx := workflow.WithActivityOptions(ctx, moderationActivityOptions(taskQueue))
+	return workflow.ExecuteActivity(mctx, VodModerationActivityName, input).Get(ctx, nil)
+}
+
+func isRawObjectMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), RawObjectNotFoundMarker)
+}
+
 // VodTranscodeWorkflow orchestrates the VOD transcode DAG on Temporal.
 func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
-	return workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil)
+	if err := workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil); err != nil {
+		reportTranscodeFailure(ctx, VodTranscodeTaskQueue, input, err)
+		return err
+	}
+	return runModerationActivity(ctx, VodTranscodeTaskQueue, input)
 }
 
 // VodFastPublishWorkflow is the stage-1 fast-publish workflow: it encodes only
@@ -149,7 +234,11 @@ func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 func VodFastPublishWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 	input.Tier = "fast"
 	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
-	return workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil)
+	if err := workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil); err != nil {
+		reportTranscodeFailure(ctx, VodTranscodeTaskQueue, input, err)
+		return err
+	}
+	return runModerationActivity(ctx, VodTranscodeTaskQueue, input)
 }
 
 // VodHeatUpgradeWorkflow is the stage-2 heat upgrade workflow executed on the
@@ -157,5 +246,20 @@ func VodFastPublishWorkflow(ctx workflow.Context, input VodTranscodeInput) error
 func VodHeatUpgradeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 	input.Tier = "hq"
 	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeHQTaskQueue))
-	return workflow.ExecuteActivity(actx, VodHeatUpgradeActivityName, input).Get(ctx, nil)
+	if err := workflow.ExecuteActivity(actx, VodHeatUpgradeActivityName, input).Get(ctx, nil); err != nil {
+		permanent := isRawObjectMissingError(err)
+		rctx := workflow.WithActivityOptions(ctx, reportActivityOptions(VodTranscodeHQTaskQueue))
+		if reportErr := workflow.ExecuteActivity(rctx, ReportHeatUpgradeFailedActivityName, VodHeatUpgradeFailureInput{
+			VideoID:      input.VideoID,
+			RawObjectKey: input.RawObjectKey,
+			ErrorMessage: err.Error(),
+			Permanent:    permanent,
+			Reason:       err.Error(),
+		}).Get(ctx, nil); reportErr != nil {
+			workflow.GetLogger(ctx).Warn("report heat upgrade failure activity failed",
+				"video_id", input.VideoID, "error", reportErr)
+		}
+		return err
+	}
+	return nil
 }

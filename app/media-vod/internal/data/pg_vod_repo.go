@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ var _ biz.OptionalVideoFingerprintStore = (*PostgresVodRepo)(nil)
 var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*PostgresVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*PostgresVodRepo)(nil)
+var _ biz.HQUpgradeReleaseStore = (*PostgresVodRepo)(nil)
+var _ biz.StuckVideoReaperStore = (*PostgresVodRepo)(nil)
 
 // NewPostgresVodRepo wraps an existing pgxpool.Pool.
 func NewPostgresVodRepo(pool *pgxpool.Pool) *PostgresVodRepo {
@@ -552,6 +555,14 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 		return nil, fmt.Errorf("vod: lock video for transcode result: %w", err)
 	}
 
+	stage := strings.ToLower(strings.TrimSpace(req.GetStage()))
+	if stage == "hq" && (currentStatus != int16(vodv1.VideoStatus_VIDEO_STATUS_READY) || !req.GetSuccess()) {
+		log.Printf("vod transcode: ignoring HQ callback for video %s (status=%d success=%v)",
+			req.GetVideoId(), currentStatus, req.GetSuccess())
+		_ = tx.Rollback(ctx)
+		return r.GetVideo(ctx, req.GetVideoId())
+	}
+
 	if !req.GetSuccess() {
 		tag, err := tx.Exec(ctx, `
 			UPDATE vod.videos
@@ -599,6 +610,12 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 		return r.GetVideo(ctx, req.GetVideoId())
 	}
 
+	if currentStatus != int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING) &&
+		currentStatus != int16(vodv1.VideoStatus_VIDEO_STATUS_AUDITING) {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument(
+			"video %s cannot accept transcode success in current status", req.GetVideoId())
+	}
+
 	tag, err := tx.Exec(ctx, `
 		UPDATE vod.videos
 		SET status = $2,
@@ -610,7 +627,7 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 			drm_enabled = $8,
 			watermark_seed = $9,
 			updated_at = NOW()
-		WHERE video_id = $1`,
+		WHERE video_id = $1 AND status IN ($10, $11)`,
 		req.GetVideoId(),
 		int16(vodv1.VideoStatus_VIDEO_STATUS_AUDITING),
 		req.GetDurationMs(),
@@ -620,12 +637,15 @@ func (r *PostgresVodRepo) UpdateTranscodeResult(ctx context.Context, req *vodv1.
 		req.GetHlsManifestPath(),
 		req.GetDrmEnabled(),
 		req.GetWatermarkSeed(),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_AUDITING),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("vod: update transcode result: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s not found", req.GetVideoId())
+		return nil, commonv1.ErrorErrorReasonInvalidArgument(
+			"video %s is no longer in TRANSCODING or AUDITING status", req.GetVideoId())
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM vod.video_profiles WHERE video_id = $1`, req.GetVideoId()); err != nil {
 		return nil, fmt.Errorf("vod: clear video profiles: %w", err)
@@ -725,6 +745,129 @@ func (r *PostgresVodRepo) MarkHQReady(ctx context.Context, videoID string) error
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
 	}
 	return nil
+}
+
+// ReleaseHQUpgrade rolls back an HQ_QUEUED video to FAST_ONLY, or permanently
+// marks it HQ_UNAVAILABLE. It never changes the video's playback status.
+func (r *PostgresVodRepo) ReleaseHQUpgrade(ctx context.Context, videoID string, permanent bool, reason string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return false, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	targetStage := biz.TranscodeStageFastOnly
+	if permanent {
+		targetStage = biz.TranscodeStageHQUnavailable
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE vod.videos
+		SET transcode_stage = $2, updated_at = NOW()
+		WHERE video_id = $1 AND transcode_stage = $3`,
+		videoID, targetStage, biz.TranscodeStageHQQueued,
+	)
+	if err != nil {
+		return false, fmt.Errorf("vod: release hq upgrade %s: %w", videoID, err)
+	}
+	released := tag.RowsAffected() > 0
+	if released {
+		if permanent {
+			log.Printf("vod audit: video %s marked HQ_UNAVAILABLE (reason=%q)", videoID, reason)
+		} else {
+			log.Printf("vod audit: video %s HQ_QUEUED rolled back to FAST_ONLY (reason=%q)", videoID, reason)
+		}
+	}
+	return released, nil
+}
+
+func collectReturnedVideoIDs(rows pgx.Rows) ([]string, error) {
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var videoID string
+		if err := rows.Scan(&videoID); err != nil {
+			return nil, fmt.Errorf("vod: scan returned video_id: %w", err)
+		}
+		ids = append(ids, videoID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("vod: iterate returned video_ids: %w", err)
+	}
+	return ids, nil
+}
+
+// ReapStuckTranscodingVideos marks videos stuck in TRANSCODING before the
+// cutoff as FAILED. The update is idempotent and records an audit log line.
+func (r *PostgresVodRepo) ReapStuckTranscodingVideos(ctx context.Context, before time.Time) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("vod: postgres pool is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		before = time.Now()
+	}
+	rows, err := r.pool.Query(ctx, `
+		UPDATE vod.videos
+		SET status = $2, updated_at = NOW()
+		WHERE status = $1 AND updated_at < $3
+		RETURNING video_id`,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_FAILED),
+		before,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("vod: reap stuck transcoding videos: %w", err)
+	}
+	ids, err := collectReturnedVideoIDs(rows)
+	if err != nil {
+		return 0, err
+	}
+	for _, videoID := range ids {
+		log.Printf("vod audit: reaped stuck TRANSCODING video %s as FAILED (threshold %s)",
+			videoID, before.UTC().Format(time.RFC3339))
+	}
+	return int64(len(ids)), nil
+}
+
+// ReconcileStuckHQUpgrades rolls videos stuck in HQ_QUEUED before the cutoff
+// back to FAST_ONLY. The update is idempotent and records an audit log line.
+func (r *PostgresVodRepo) ReconcileStuckHQUpgrades(ctx context.Context, before time.Time) (int64, error) {
+	if r == nil || r.pool == nil {
+		return 0, errors.New("vod: postgres pool is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if before.IsZero() {
+		before = time.Now()
+	}
+	rows, err := r.pool.Query(ctx, `
+		UPDATE vod.videos
+		SET transcode_stage = $2, updated_at = NOW()
+		WHERE transcode_stage = $1 AND updated_at < $3
+		RETURNING video_id`,
+		biz.TranscodeStageHQQueued,
+		biz.TranscodeStageFastOnly,
+		before,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("vod: reconcile stuck hq upgrades: %w", err)
+	}
+	ids, err := collectReturnedVideoIDs(rows)
+	if err != nil {
+		return 0, err
+	}
+	for _, videoID := range ids {
+		log.Printf("vod audit: reconciled stuck HQ_QUEUED video %s back to FAST_ONLY (threshold %s)",
+			videoID, before.UTC().Format(time.RFC3339))
+	}
+	return int64(len(ids)), nil
 }
 
 func (r *PostgresVodRepo) UpdateAuditStatus(ctx context.Context, videoID string, audit commonv1.MediaAuditStatus, status vodv1.VideoStatus) error {

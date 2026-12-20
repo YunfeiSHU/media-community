@@ -824,6 +824,10 @@ func (c *S3MinioClient) DownloadToFile(ctx context.Context, bucket, key, destPat
 		return fmt.Errorf("minio get %s/%s: %w", bucket, key, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return fmt.Errorf("minio get %s/%s not found: %w", bucket, key, ErrMinioObjectNotFound)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("minio get %s/%s failed (%d): %s", bucket, key, resp.StatusCode, strings.TrimSpace(string(body)))

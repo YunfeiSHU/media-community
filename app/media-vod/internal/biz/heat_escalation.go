@@ -10,9 +10,10 @@ import (
 
 // Transcode stage values stored in vod.videos.transcode_stage.
 const (
-	TranscodeStageFastOnly int16 = 1
-	TranscodeStageHQQueued int16 = 2
-	TranscodeStageHQReady  int16 = 3
+	TranscodeStageFastOnly      int16 = 1
+	TranscodeStageHQQueued      int16 = 2
+	TranscodeStageHQReady       int16 = 3
+	TranscodeStageHQUnavailable int16 = 4
 )
 
 const (

@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
+	"go.temporal.io/sdk/temporal"
 	"google.golang.org/grpc"
 )
 
@@ -423,6 +425,9 @@ func TestExecuteHeatUpgrade_MergesMasterAndDoesNotBreakReadyVideo(t *testing.T) 
 	if transcode == nil || !transcode.GetSuccess() || transcode.GetVideoId() != "vid_hq" {
 		t.Fatalf("unexpected HQ UpdateTranscodeResult callback: %+v", transcode)
 	}
+	if transcode.GetStage() != "hq" {
+		t.Fatalf("HQ callback stage = %q, want hq", transcode.GetStage())
+	}
 	if transcode.GetHlsManifestPath() != "/vod-media/vid_hq/master.m3u8" {
 		t.Fatalf("unexpected HLS manifest path in callback: %q", transcode.GetHlsManifestPath())
 	}
@@ -492,6 +497,84 @@ func TestExecuteHeatUpgrade_FailureNeverReportsVideoFailed(t *testing.T) {
 	masterBytes, _ := h.object("/vod-media/vid_hq/master.m3u8")
 	if !strings.Contains(string(masterBytes), "720p/index.m3u8") || strings.Contains(string(masterBytes), "1080p") {
 		t.Fatalf("existing READY master playlist must stay intact on failure:\n%s", string(masterBytes))
+	}
+}
+
+func TestExecuteHeatUpgrade_RawObjectMissingIsNonRetryable(t *testing.T) {
+	h := newHeatUpgradeHarness(t, "")
+	h.mu.Lock()
+	delete(h.objects, "/raw-upload/raw/guest/vid_hq.mp4")
+	h.mu.Unlock()
+
+	err := h.activity.ExecuteHeatUpgrade(context.Background(), biz.VodTranscodeInput{
+		VideoID:      "vid_hq",
+		RawObjectKey: "raw/guest/vid_hq.mp4",
+	})
+	if err == nil {
+		t.Fatalf("expected error when raw object expired")
+	}
+	if !errors.Is(err, ErrMinioObjectNotFound) {
+		t.Fatalf("error must wrap ErrMinioObjectNotFound: %v", err)
+	}
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %T, want *temporal.ApplicationError", err)
+	}
+	if appErr.Type() != biz.NonRetryableTranscodeErrorType || !appErr.NonRetryable() {
+		t.Fatalf("raw-missing error must be non-retryable type %q, got type=%q nonRetryable=%v",
+			biz.NonRetryableTranscodeErrorType, appErr.Type(), appErr.NonRetryable())
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), biz.RawObjectNotFoundMarker) {
+		t.Fatalf("raw-missing error must include marker %q: %v", biz.RawObjectNotFoundMarker, err)
+	}
+	h.fakeVod.mu.Lock()
+	transcode := h.fakeVod.transcode
+	release := h.fakeVod.release
+	h.fakeVod.mu.Unlock()
+	if transcode != nil {
+		t.Fatalf("heat upgrade activity failure must not mark READY video FAILED: %+v", transcode)
+	}
+	if release != nil {
+		t.Fatalf("heat upgrade activity must not call ReleaseHQUpgrade directly: %+v", release)
+	}
+}
+
+func TestExecute_RawObjectMissingIsNonRetryable(t *testing.T) {
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer s3Server.Close()
+
+	cfg := VODPipelineConfig{
+		Endpoint:    s3Server.URL,
+		AccessKey:   "minioadmin",
+		SecretKey:   "minioadmin",
+		Region:      "us-east-1",
+		RawBucket:   "raw-upload",
+		VodBucket:   "vod-media",
+		WorkDir:     t.TempDir(),
+		UseDocker:   false,
+		VODGRPCAddr: "127.0.0.1:1",
+	}
+	act := NewVodTranscodeActivityWithConfig(cfg)
+	act.guard = enoughScratchGuard(cfg)
+	err := act.Execute(context.Background(), biz.VodTranscodeInput{
+		VideoID:      "vid_missing_raw",
+		RawObjectKey: "raw/guest/missing.mp4",
+	})
+	if err == nil {
+		t.Fatalf("expected error for missing raw object")
+	}
+	if !errors.Is(err, ErrMinioObjectNotFound) {
+		t.Fatalf("error must wrap ErrMinioObjectNotFound: %v", err)
+	}
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %T, want *temporal.ApplicationError", err)
+	}
+	if appErr.Type() != biz.NonRetryableTranscodeErrorType || !appErr.NonRetryable() {
+		t.Fatalf("missing raw object must be non-retryable, got type=%q nonRetryable=%v",
+			appErr.Type(), appErr.NonRetryable())
 	}
 }
 

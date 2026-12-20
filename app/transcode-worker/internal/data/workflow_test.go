@@ -3,11 +3,14 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 )
@@ -25,6 +28,13 @@ func TestVodFastPublishWorkflow_SetsFastTierAndInvokesTranscodeActivity(t *testi
 		got = input
 		return nil
 	}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+	moderationCalls := 0
+	var moderationInput biz.VodTranscodeInput
+	env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeInput) error {
+		moderationCalls++
+		moderationInput = input
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodModerationActivityName})
 
 	env.ExecuteWorkflow(biz.VodFastPublishWorkflowName, biz.VodTranscodeInput{
 		VideoID:      "vid_fast",
@@ -41,6 +51,10 @@ func TestVodFastPublishWorkflow_SetsFastTierAndInvokesTranscodeActivity(t *testi
 	}
 	if got.VideoID != "vid_fast" || got.RawObjectKey != "raw/guest/vid_fast.mp4" || got.Tier != "fast" {
 		t.Fatalf("unexpected fast activity input: %+v", got)
+	}
+	if moderationCalls != 1 || moderationInput.VideoID != "vid_fast" {
+		t.Fatalf("moderation activity calls=%d input=%+v, want 1 for vid_fast",
+			moderationCalls, moderationInput)
 	}
 }
 
@@ -112,4 +126,264 @@ func TestVodTranscodeInput_JSONTieredFieldsCompatibility(t *testing.T) {
 			t.Fatalf("unexpected decoded input: %+v", decoded)
 		}
 	}
+}
+
+func TestVodTranscodeWorkflow_TransientFailureRetriesWithoutMarkingFailed(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
+		Name: biz.VodTranscodeWorkflowName,
+	})
+	var mu sync.Mutex
+	attempts := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		attempts++
+		current := attempts
+		mu.Unlock()
+		if current == 1 {
+			return errors.New("ffmpeg exited with code 1")
+		}
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+	reportCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeFailureInput) error {
+		mu.Lock()
+		reportCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.ReportTranscodeFailedActivityName})
+	moderationCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		moderationCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodModerationActivityName})
+
+	env.ExecuteWorkflow(biz.VodTranscodeWorkflowName, biz.VodTranscodeInput{
+		VideoID:      "vid_retry",
+		RawObjectKey: "raw/guest/vid_retry.mp4",
+	})
+	if !env.IsWorkflowCompleted() {
+		t.Fatalf("workflow did not complete")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow should succeed on retry: %v", err)
+	}
+	mu.Lock()
+	gotAttempts, gotReports, gotModeration := attempts, reportCalls, moderationCalls
+	mu.Unlock()
+	if gotAttempts != 2 {
+		t.Fatalf("transcode attempts = %d, want 2", gotAttempts)
+	}
+	if gotReports != 0 {
+		t.Fatalf("ReportTranscodeFailedActivity calls = %d, want 0 after transient recovery", gotReports)
+	}
+	if gotModeration != 1 {
+		t.Fatalf("moderation activity calls = %d, want 1", gotModeration)
+	}
+}
+
+func TestVodTranscodeWorkflow_AllAttemptsFailReportsOnce(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
+		Name: biz.VodTranscodeWorkflowName,
+	})
+	var mu sync.Mutex
+	attempts := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		attempts++
+		mu.Unlock()
+		return errors.New("ffmpeg crashed")
+	}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+	reportCalls := 0
+	var reportInput biz.VodTranscodeFailureInput
+	env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeFailureInput) error {
+		mu.Lock()
+		reportCalls++
+		reportInput = input
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.ReportTranscodeFailedActivityName})
+	moderationCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		moderationCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodModerationActivityName})
+
+	env.ExecuteWorkflow(biz.VodTranscodeWorkflowName, biz.VodTranscodeInput{
+		VideoID:      "vid_all_fail",
+		RawObjectKey: "raw/guest/vid_all_fail.mp4",
+	})
+	if !env.IsWorkflowCompleted() {
+		t.Fatalf("workflow did not complete")
+	}
+	if err := env.GetWorkflowError(); err == nil {
+		t.Fatalf("expected workflow error after terminal transcode failure")
+	}
+	mu.Lock()
+	gotAttempts, gotReports, gotModeration, gotInput := attempts, reportCalls, moderationCalls, reportInput
+	mu.Unlock()
+	if gotAttempts != 3 {
+		t.Fatalf("transcode attempts = %d, want 3", gotAttempts)
+	}
+	if gotReports != 1 {
+		t.Fatalf("ReportTranscodeFailedActivity calls = %d, want 1", gotReports)
+	}
+	if gotInput.VideoID != "vid_all_fail" || !strings.Contains(gotInput.ErrorMessage, "ffmpeg crashed") {
+		t.Fatalf("unexpected failure report input: %+v", gotInput)
+	}
+	if gotModeration != 0 {
+		t.Fatalf("moderation activity calls = %d, want 0 after failure", gotModeration)
+	}
+}
+
+func TestVodTranscodeWorkflow_NonRetryableFailureAttemptsOnce(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
+		Name: biz.VodTranscodeWorkflowName,
+	})
+	var mu sync.Mutex
+	attempts := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		attempts++
+		mu.Unlock()
+		return temporal.NewNonRetryableApplicationError(
+			"corrupt input: no video stream",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+	reportCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeFailureInput) error {
+		mu.Lock()
+		reportCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.ReportTranscodeFailedActivityName})
+
+	env.ExecuteWorkflow(biz.VodTranscodeWorkflowName, biz.VodTranscodeInput{
+		VideoID:      "vid_corrupt",
+		RawObjectKey: "raw/guest/vid_corrupt.mp4",
+	})
+	if !env.IsWorkflowCompleted() {
+		t.Fatalf("workflow did not complete")
+	}
+	if err := env.GetWorkflowError(); err == nil {
+		t.Fatalf("expected workflow error for corrupt input")
+	}
+	mu.Lock()
+	gotAttempts, gotReports := attempts, reportCalls
+	mu.Unlock()
+	if gotAttempts != 1 {
+		t.Fatalf("corrupt input attempts = %d, want 1 (non-retryable)", gotAttempts)
+	}
+	if gotReports != 1 {
+		t.Fatalf("ReportTranscodeFailedActivity calls = %d, want 1", gotReports)
+	}
+}
+
+func TestVodHeatUpgradeWorkflow_TerminalFailureReportsRelease(t *testing.T) {
+	t.Run("retryable failure rolls back after retries exhausted", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterWorkflowWithOptions(biz.VodHeatUpgradeWorkflow, workflow.RegisterOptions{
+			Name: biz.VodHeatUpgradeWorkflowName,
+		})
+		var mu sync.Mutex
+		attempts := 0
+		env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+			mu.Lock()
+			attempts++
+			mu.Unlock()
+			return errors.New("simulated HQ encode failure")
+		}, activity.RegisterOptions{Name: biz.VodHeatUpgradeActivityName})
+		reportCalls := 0
+		var reportInput biz.VodHeatUpgradeFailureInput
+		env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodHeatUpgradeFailureInput) error {
+			mu.Lock()
+			reportCalls++
+			reportInput = input
+			mu.Unlock()
+			return nil
+		}, activity.RegisterOptions{Name: biz.ReportHeatUpgradeFailedActivityName})
+
+		env.ExecuteWorkflow(biz.VodHeatUpgradeWorkflowName, biz.VodTranscodeInput{
+			VideoID: "vid_hq_retry", RawObjectKey: "raw/guest/vid_hq_retry.mp4",
+		})
+		if !env.IsWorkflowCompleted() {
+			t.Fatalf("workflow did not complete")
+		}
+		if err := env.GetWorkflowError(); err == nil {
+			t.Fatalf("expected workflow error after retry exhaustion")
+		}
+		mu.Lock()
+		gotAttempts, gotReports, gotInput := attempts, reportCalls, reportInput
+		mu.Unlock()
+		if gotAttempts != 3 {
+			t.Fatalf("HQ attempts = %d, want 3", gotAttempts)
+		}
+		if gotReports != 1 {
+			t.Fatalf("ReportHeatUpgradeFailedActivity calls = %d, want 1", gotReports)
+		}
+		if gotInput.VideoID != "vid_hq_retry" || gotInput.Permanent {
+			t.Fatalf("unexpected HQ failure report: %+v", gotInput)
+		}
+	})
+
+	t.Run("raw object missing marks permanent without retrying", func(t *testing.T) {
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestWorkflowEnvironment()
+		env.RegisterWorkflowWithOptions(biz.VodHeatUpgradeWorkflow, workflow.RegisterOptions{
+			Name: biz.VodHeatUpgradeWorkflowName,
+		})
+		var mu sync.Mutex
+		attempts := 0
+		env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+			mu.Lock()
+			attempts++
+			mu.Unlock()
+			return temporal.NewNonRetryableApplicationError(
+				biz.RawObjectNotFoundMarker+": NoSuchKey",
+				biz.NonRetryableTranscodeErrorType, nil,
+			)
+		}, activity.RegisterOptions{Name: biz.VodHeatUpgradeActivityName})
+		reportCalls := 0
+		var reportInput biz.VodHeatUpgradeFailureInput
+		env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodHeatUpgradeFailureInput) error {
+			mu.Lock()
+			reportCalls++
+			reportInput = input
+			mu.Unlock()
+			return nil
+		}, activity.RegisterOptions{Name: biz.ReportHeatUpgradeFailedActivityName})
+
+		env.ExecuteWorkflow(biz.VodHeatUpgradeWorkflowName, biz.VodTranscodeInput{
+			VideoID: "vid_hq_raw_missing", RawObjectKey: "raw/guest/expired.mp4",
+		})
+		if !env.IsWorkflowCompleted() {
+			t.Fatalf("workflow did not complete")
+		}
+		if err := env.GetWorkflowError(); err == nil {
+			t.Fatalf("expected workflow error for missing raw object")
+		}
+		mu.Lock()
+		gotAttempts, gotReports, gotInput := attempts, reportCalls, reportInput
+		mu.Unlock()
+		if gotAttempts != 1 {
+			t.Fatalf("raw-missing attempts = %d, want 1", gotAttempts)
+		}
+		if gotReports != 1 {
+			t.Fatalf("ReportHeatUpgradeFailedActivity calls = %d, want 1", gotReports)
+		}
+		if gotInput.VideoID != "vid_hq_raw_missing" || !gotInput.Permanent {
+			t.Fatalf("unexpected permanent HQ failure report: %+v", gotInput)
+		}
+	})
 }

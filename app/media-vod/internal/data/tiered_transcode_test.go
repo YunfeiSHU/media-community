@@ -42,6 +42,7 @@ func TestMemoryVodRepo_HQUpgradeKeepsReadyAndMergesProfiles(t *testing.T) {
 	updated, err := repo.UpdateTranscodeResult(ctx, &vodv1.UpdateTranscodeResultRequest{
 		VideoId:          videoID,
 		Success:          true,
+		Stage:            "hq",
 		HlsManifestPath:  "/vod-media/" + videoID + "/master.m3u8?v=2",
 		DashManifestPath: "/vod-media/" + videoID + "/master.m3u8?v=2",
 		Profiles: []*commonv1.MediaProfile{
@@ -93,6 +94,19 @@ func TestMemoryVodRepo_HQUpgradeKeepsReadyAndMergesProfiles(t *testing.T) {
 	}
 	if len(repeated.GetProfiles()) != 4 {
 		t.Fatalf("repeated merge profiles = %d, want 4", len(repeated.GetProfiles()))
+	}
+
+	// An HQ-stage failure callback must never demote an already READY video.
+	hqFailure, err := repo.UpdateTranscodeResult(ctx, &vodv1.UpdateTranscodeResultRequest{
+		VideoId: videoID,
+		Success: false,
+		Stage:   "hq",
+	})
+	if err != nil {
+		t.Fatalf("HQ failure callback on READY video errored: %v", err)
+	}
+	if hqFailure.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+		t.Fatalf("HQ failure callback demoted READY video to %v", hqFailure.GetStatus())
 	}
 }
 
@@ -245,6 +259,193 @@ func TestVodTranscodeInput_JSONTieredFieldsCompatibility(t *testing.T) {
 		if decoded.Tier != "hq" || decoded.HeatScore != 88 || !decoded.EnableHEVC {
 			t.Fatalf("unexpected decoded input: %+v", decoded)
 		}
+	}
+}
+
+func TestMemoryVodRepo_UpdateTranscodeResultHQNoOpOnNonReady(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	videoID := "vid_blocked_hq"
+	seedReadyVideo(t, repo, videoID)
+	if err := repo.SaveUploadSession(ctx, videoID, "owner", "raw/owner/"+videoID+".mp4", 100, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("SaveUploadSession failed: %v", err)
+	}
+	if _, claimed, err := repo.ClaimHQUpgrade(ctx, videoID, 90); err != nil || !claimed {
+		t.Fatalf("ClaimHQUpgrade = (claimed=%v, err=%v), want claimed", claimed, err)
+	}
+	if err := repo.UpdateAuditStatus(ctx, videoID,
+		commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_REJECTED,
+		vodv1.VideoStatus_VIDEO_STATUS_BLOCKED); err != nil {
+		t.Fatalf("UpdateAuditStatus failed: %v", err)
+	}
+	before, _ := repo.GetVideo(ctx, videoID)
+	if before.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_BLOCKED || len(before.GetProfiles()) != 2 {
+		t.Fatalf("unexpected blocked baseline: %+v", before)
+	}
+
+	after, err := repo.UpdateTranscodeResult(ctx, &vodv1.UpdateTranscodeResultRequest{
+		VideoId: videoID,
+		Success: true,
+		Stage:   "hq",
+		Profiles: []*commonv1.MediaProfile{
+			{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, Codec: commonv1.VideoCodec_VIDEO_CODEC_H264},
+		},
+	})
+	if err != nil {
+		t.Fatalf("HQ callback on BLOCKED video should be a no-op: %v", err)
+	}
+	if after.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_BLOCKED ||
+		after.GetAuditStatus() != commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_REJECTED {
+		t.Fatalf("HQ callback must not overwrite BLOCKED status: %+v", after)
+	}
+	if len(after.GetProfiles()) != 2 {
+		t.Fatalf("HQ callback must not replace BLOCKED profiles: %+v", after.GetProfiles())
+	}
+	if after.GetProfiles()[0].GetQuality() != "720p" || after.GetProfiles()[1].GetQuality() != "480p" {
+		t.Fatalf("blocked video profiles changed: %+v", after.GetProfiles())
+	}
+	if repo.TranscodeStage(videoID) != biz.TranscodeStageHQQueued {
+		t.Fatalf("HQ no-op must not advance transcode_stage: %d", repo.TranscodeStage(videoID))
+	}
+}
+
+func TestMemoryVodRepo_UpdateTranscodeResultStageGuards(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	seed := func(videoID string, status vodv1.VideoStatus) {
+		t.Helper()
+		if err := repo.CreateVideo(ctx, &vodv1.VideoAsset{
+			VideoId: videoID, OwnerUid: "owner", Title: videoID, Status: status,
+			AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_PENDING,
+		}); err != nil {
+			t.Fatalf("CreateVideo(%s) failed: %v", videoID, err)
+		}
+	}
+	successReq := func(videoID, stage string) *vodv1.UpdateTranscodeResultRequest {
+		return &vodv1.UpdateTranscodeResultRequest{
+			VideoId: videoID, Success: true, Stage: stage,
+			Profiles: []*commonv1.MediaProfile{
+				{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: commonv1.VideoCodec_VIDEO_CODEC_H264},
+			},
+		}
+	}
+
+	seed("vid_failed", vodv1.VideoStatus_VIDEO_STATUS_FAILED)
+	if _, err := repo.UpdateTranscodeResult(ctx, successReq("vid_failed", "fast")); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("FAILED stage-1 callback error = %v, want InvalidArgument", err)
+	}
+	failed, _ := repo.GetVideo(ctx, "vid_failed")
+	if failed.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_FAILED || len(failed.GetProfiles()) != 0 {
+		t.Fatalf("FAILED video must not be overwritten: %+v", failed)
+	}
+
+	seed("vid_uploading", vodv1.VideoStatus_VIDEO_STATUS_UPLOADING)
+	if _, err := repo.UpdateTranscodeResult(ctx, successReq("vid_uploading", "standard")); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("UPLOADING callback error = %v, want InvalidArgument", err)
+	}
+	uploading, _ := repo.GetVideo(ctx, "vid_uploading")
+	if uploading.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		t.Fatalf("UPLOADING video must not become AUDITING: %+v", uploading)
+	}
+
+	seed("vid_blocked", vodv1.VideoStatus_VIDEO_STATUS_BLOCKED)
+	if _, err := repo.UpdateTranscodeResult(ctx, successReq("vid_blocked", "standard")); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("BLOCKED stage-1 callback error = %v, want InvalidArgument", err)
+	}
+	blocked, _ := repo.GetVideo(ctx, "vid_blocked")
+	if blocked.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_BLOCKED {
+		t.Fatalf("BLOCKED video must stay BLOCKED: %+v", blocked)
+	}
+
+	// HQ callback on FAILED is a no-op returning the current asset.
+	seed("vid_failed_hq", vodv1.VideoStatus_VIDEO_STATUS_FAILED)
+	hqNoop, err := repo.UpdateTranscodeResult(ctx, successReq("vid_failed_hq", "hq"))
+	if err != nil {
+		t.Fatalf("HQ callback on FAILED should no-op without error: %v", err)
+	}
+	if hqNoop.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_FAILED || len(hqNoop.GetProfiles()) != 0 {
+		t.Fatalf("HQ callback on FAILED changed asset: %+v", hqNoop)
+	}
+}
+
+func TestMemoryVodRepo_ReapStuckTranscodingVideos(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	now := time.Now()
+	createWithAge := func(videoID string, status vodv1.VideoStatus, age time.Duration) {
+		t.Helper()
+		if err := repo.CreateVideo(ctx, &vodv1.VideoAsset{
+			VideoId: videoID, OwnerUid: "owner", Title: videoID, Status: status,
+			AuditStatus:   commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_PENDING,
+			CreatedAtUnix: now.Add(-age).Unix(),
+		}); err != nil {
+			t.Fatalf("CreateVideo(%s) failed: %v", videoID, err)
+		}
+	}
+	createWithAge("vid_stuck", vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING, 2*time.Hour)
+	createWithAge("vid_fresh", vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING, 10*time.Minute)
+	createWithAge("vid_auditing", vodv1.VideoStatus_VIDEO_STATUS_AUDITING, 3*time.Hour)
+	createWithAge("vid_ready", vodv1.VideoStatus_VIDEO_STATUS_READY, 3*time.Hour)
+
+	reaped, err := repo.ReapStuckTranscodingVideos(ctx, now.Add(-90*time.Minute))
+	if err != nil {
+		t.Fatalf("ReapStuckTranscodingVideos failed: %v", err)
+	}
+	if reaped != 1 {
+		t.Fatalf("reaped = %d, want 1", reaped)
+	}
+	for videoID, want := range map[string]vodv1.VideoStatus{
+		"vid_stuck":    vodv1.VideoStatus_VIDEO_STATUS_FAILED,
+		"vid_fresh":    vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING,
+		"vid_auditing": vodv1.VideoStatus_VIDEO_STATUS_AUDITING,
+		"vid_ready":    vodv1.VideoStatus_VIDEO_STATUS_READY,
+	} {
+		video, _ := repo.GetVideo(ctx, videoID)
+		if video.GetStatus() != want {
+			t.Fatalf("%s status = %v, want %v", videoID, video.GetStatus(), want)
+		}
+	}
+	reapedAgain, err := repo.ReapStuckTranscodingVideos(ctx, now.Add(-90*time.Minute))
+	if err != nil || reapedAgain != 0 {
+		t.Fatalf("second reap = (%d, %v), want (0, nil)", reapedAgain, err)
+	}
+}
+
+func TestMemoryVodRepo_ReconcileStuckHQUpgrades(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	now := time.Now()
+	seedReadyVideo(t, repo, "vid_hq_stuck")
+	seedReadyVideo(t, repo, "vid_hq_fresh")
+	for _, videoID := range []string{"vid_hq_stuck", "vid_hq_fresh"} {
+		if err := repo.SaveUploadSession(ctx, videoID, "owner", "raw/owner/"+videoID+".mp4", 100, now.Add(time.Hour)); err != nil {
+			t.Fatalf("SaveUploadSession(%s) failed: %v", videoID, err)
+		}
+		if _, claimed, err := repo.ClaimHQUpgrade(ctx, videoID, 80); err != nil || !claimed {
+			t.Fatalf("ClaimHQUpgrade(%s) failed: claimed=%v err=%v", videoID, claimed, err)
+		}
+	}
+	repo.mu.Lock()
+	repo.tiers["vid_hq_stuck"].hqQueuedAt = now.Add(-3 * time.Hour)
+	repo.updatedAt["vid_hq_stuck"] = now.Add(-3 * time.Hour)
+	repo.mu.Unlock()
+
+	reconciled, err := repo.ReconcileStuckHQUpgrades(ctx, now.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatalf("ReconcileStuckHQUpgrades failed: %v", err)
+	}
+	if reconciled != 1 {
+		t.Fatalf("reconciled = %d, want 1", reconciled)
+	}
+	if stage := repo.TranscodeStage("vid_hq_stuck"); stage != biz.TranscodeStageFastOnly {
+		t.Fatalf("stuck stage after reconcile = %d, want FAST_ONLY", stage)
+	}
+	if stage := repo.TranscodeStage("vid_hq_fresh"); stage != biz.TranscodeStageHQQueued {
+		t.Fatalf("fresh stage = %d, want HQ_QUEUED", stage)
+	}
+	reconciledAgain, err := repo.ReconcileStuckHQUpgrades(ctx, now.Add(-2*time.Hour))
+	if err != nil || reconciledAgain != 0 {
+		t.Fatalf("second reconcile = (%d, %v), want (0, nil)", reconciledAgain, err)
 	}
 }
 

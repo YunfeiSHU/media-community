@@ -813,8 +813,8 @@ func TestAssembleCMAF_NonHQPipeline(t *testing.T) {
 	if transcode == nil || !transcode.GetSuccess() || transcode.GetVideoId() != "vid_dist" {
 		t.Fatalf("unexpected UpdateTranscodeResult callback: %+v", transcode)
 	}
-	if audit == nil || len(transcode.GetProfiles()) != 2 {
-		t.Fatalf("unexpected moderation/profiles callback: audit=%+v profiles=%+v", audit, transcode.GetProfiles())
+	if audit != nil || len(transcode.GetProfiles()) != 2 {
+		t.Fatalf("assemble must not hardcode auto-approval (audit=%+v) and must report profiles=%+v", audit, transcode.GetProfiles())
 	}
 	if transcode.GetHlsManifestPath() != "/vod-media/vid_dist/master.m3u8" {
 		t.Fatalf("unexpected hls manifest path: %q", transcode.GetHlsManifestPath())
