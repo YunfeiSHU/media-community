@@ -47,6 +47,9 @@ type ffprobeJSON struct {
 		AvgFrameRate string `json:"avg_frame_rate"`
 		RFrameRate   string `json:"r_frame_rate"`
 		Duration     string `json:"duration"`
+		SampleRate   string `json:"sample_rate"`
+		Channels     int    `json:"channels"`
+		BitRate      string `json:"bit_rate"`
 	} `json:"streams"`
 }
 
@@ -95,6 +98,7 @@ func ParseFFprobeJSON(data []byte) (probeMetadata, error) {
 		meta.DurationMs = int64(sec * 1000)
 	}
 	foundVideo := false
+	foundAudio := false
 	for _, st := range parsed.Streams {
 		switch strings.ToLower(strings.TrimSpace(st.CodecType)) {
 		case "video":
@@ -115,7 +119,21 @@ func ParseFFprobeJSON(data []byte) (probeMetadata, error) {
 				}
 			}
 		case "audio":
+			if foundAudio {
+				continue
+			}
+			foundAudio = true
 			meta.HasAudio = true
+			meta.AudioCodec = strings.ToLower(strings.TrimSpace(st.CodecName))
+			if sampleRate, err := strconv.Atoi(strings.TrimSpace(st.SampleRate)); err == nil && sampleRate > 0 {
+				meta.AudioSampleRate = sampleRate
+			}
+			if st.Channels > 0 {
+				meta.AudioChannels = st.Channels
+			}
+			if bitRate, err := strconv.ParseInt(strings.TrimSpace(st.BitRate), 10, 64); err == nil && bitRate > 0 {
+				meta.AudioBitrateKbps = int((bitRate + 500) / 1000)
+			}
 		}
 	}
 	meta.ProbeDegraded = meta.DurationMs <= 0 || meta.Width <= 0 || meta.Height <= 0

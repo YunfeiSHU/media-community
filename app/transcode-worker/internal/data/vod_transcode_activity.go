@@ -1006,6 +1006,9 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		GOPFrames: computeGOPFrames(meta.FrameRate, 2.0),
 		VideoOnly: true,
 	}
+	if runtimeOpts.UseNVENC && !cfg.UseDocker {
+		runtimeOpts.CUDAPipeline = true
+	}
 	hostMP4Dir := filepath.Join(outHostDir, "shaka-input")
 	const containerMP4Rel = "shaka-input"
 	encodeDir := hostMP4Dir
@@ -1020,6 +1023,19 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		}
 		if err := os.MkdirAll(hostMP4Dir, 0o755); err != nil {
 			return "", "", fmt.Errorf("prepare shaka input dir: %w", err)
+		}
+	}
+	if runtimeOpts.CUDAPipeline && strings.TrimSpace(watermarkSeed) != "" {
+		tag := biz.EncodeForensicTag(strings.TrimSpace(watermarkSeed), biz.DefaultForensicBatchID)
+		watermarkPNGPath := filepath.Join(hostMP4Dir, "watermark.png")
+		if err := biz.WriteBlindWatermarkPNG(tag, watermarkPNGPath); err != nil {
+			// Degrade gracefully to the CPU-filter/half-GPU path when the PNG
+			// cannot be materialized; never block transcoding.
+			log.Printf("vod transcode: pre-render CUDA blind watermark PNG failed, disabling CUDA zero-copy pipeline: %v", err)
+			runtimeOpts.CUDAPipeline = false
+			runtimeOpts.WatermarkPNGPath = ""
+		} else {
+			runtimeOpts.WatermarkPNGPath = watermarkPNGPath
 		}
 	}
 	defer func() {
@@ -1052,7 +1068,7 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		} else {
 			audioOutPath = filepath.Join(encodeDir, audioName)
 		}
-		if err := encodeShakaAudioMP4(ctx, runner, cfg, encodeDir, audioOutPath, ffmpegInput); err != nil {
+		if err := encodeShakaAudioMP4WithMeta(ctx, runner, cfg, encodeDir, audioOutPath, ffmpegInput, meta); err != nil {
 			if meta.HasAudio {
 				return "", "", fmt.Errorf("encode audio intermediate mp4: %w", err)
 			}
@@ -1582,11 +1598,13 @@ func watermarkFilterAndTag(watermarkSeed string) (string, string) {
 // encodeRuntimeOpts controls encoder selection, preset and CPU thread limits
 // for the production VOD FFmpeg encode paths.
 type encodeRuntimeOpts struct {
-	Preset    string
-	UseNVENC  bool
-	Threads   int
-	GOPFrames int
-	VideoOnly bool
+	Preset           string
+	UseNVENC         bool
+	Threads          int
+	GOPFrames        int
+	VideoOnly        bool
+	CUDAPipeline     bool
+	WatermarkPNGPath string
 }
 
 func (o encodeRuntimeOpts) normalizedPreset() string {
@@ -1809,18 +1827,137 @@ func buildRungMP4ArgsWithOpts(inputPath, outMP4 string, rung abrRung, opts encod
 	return args
 }
 
-// buildAudioMP4Args builds the single dedicated audio encode command used by
-// the separated Shaka packaging path (AAC 128k stereo 48kHz audio.mp4).
-func buildAudioMP4Args(inputPath, outMP4 string) []string {
-	return []string{
+// buildRungMP4CUDAArgs builds the full-link CUDA zero-copy NVENC command for
+// one aligned intermediate MP4 rung. Video frames stay in CUDA device memory
+// from NVDEC decode through scale_cuda / overlay_cuda / NVENC encode. BT.709
+// color tags are written via bitstream metadata filters instead of CPU-side
+// -pix_fmt / -colorspace options, which would force an auto_scale failure (-40)
+// on CUDA hardware frames.
+func buildRungMP4CUDAArgs(inputPath, outMP4 string, rung abrRung, opts encodeRuntimeOpts, watermarkSeed string) []string {
+	seed := strings.TrimSpace(watermarkSeed)
+	wmTag := ""
+	if seed != "" {
+		wmTag = biz.EncodeForensicTag(seed, biz.DefaultForensicBatchID)
+	}
+	scaleTarget := ""
+	switch {
+	case rung.Width > 0 && rung.Height > 0:
+		scaleTarget = fmt.Sprintf("w=%d:h=%d", rung.Width, rung.Height)
+	case rung.Height > 0:
+		scaleTarget = fmt.Sprintf("w=-2:h=%d", rung.Height)
+	}
+
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-hwaccel", "cuda", "-hwaccel_output_format", "cuda",
+		"-i", inputPath,
+	}
+	useOverlay := strings.TrimSpace(opts.WatermarkPNGPath) != "" && seed != ""
+	if useOverlay {
+		args = append(args, "-i", opts.WatermarkPNGPath)
+		trailingScale := "scale_cuda=format=yuv420p"
+		if scaleTarget != "" {
+			trailingScale = "scale_cuda=" + scaleTarget + ":format=yuv420p"
+		}
+		filter := fmt.Sprintf(
+			"[0:v]scale_cuda=format=yuv420p[src];[1:v]format=yuva420p,hwupload_cuda[wm];[src][wm]overlay_cuda=x=8:y=8:eof_action=repeat[wmed];[wmed]%s[vout]",
+			trailingScale,
+		)
+		args = append(args, "-filter_complex", filter, "-map", "[vout]")
+	} else {
+		vf := "scale_cuda=format=yuv420p"
+		if scaleTarget != "" {
+			vf = "scale_cuda=" + scaleTarget + ":format=yuv420p"
+		}
+		args = append(args, "-map", "0:v:0", "-vf", vf)
+	}
+	if !opts.VideoOnly {
+		args = append(args, "-map", "0:a:0?")
+	}
+
+	gopFrames := strconv.Itoa(opts.normalizedGOPFrames())
+	hevc := isHEVCCodec(rung.Codec)
+	if hevc {
+		args = append(args,
+			"-c:v", "hevc_nvenc",
+			"-preset", "p4",
+			"-rc", "vbr",
+			"-no-scenecut", "1",
+			"-forced-idr", "1",
+			"-tag:v", "hvc1",
+		)
+	} else {
+		args = append(args,
+			"-c:v", "h264_nvenc",
+			"-preset", "p4",
+			"-rc", "vbr",
+			"-no-scenecut", "1",
+			"-forced-idr", "1",
+		)
+	}
+	args = append(args,
+		"-g", gopFrames,
+		"-keyint_min", gopFrames,
+		"-force_key_frames", "expr:gte(t,n_forced*6)",
+		"-b:v", fmt.Sprintf("%dk", rung.BitrateKbps),
+		"-maxrate", fmt.Sprintf("%dk", maxRateKbps(rung.BitrateKbps)),
+		"-bufsize", fmt.Sprintf("%dk", rung.BitrateKbps*2),
+	)
+	if hevc {
+		args = append(args, "-bsf:v", "hevc_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1")
+	} else {
+		args = append(args, "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1")
+	}
+	args = append(args, "-avoid_negative_ts", "make_zero")
+	if opts.VideoOnly {
+		args = append(args, "-an")
+	} else {
+		args = appendAlignedAudioEncodeArgs(args)
+	}
+	if wmTag != "" {
+		args = append(args, "-metadata", "comment=wm:"+wmTag)
+	}
+	args = append(args, "-movflags", "+faststart", outMP4)
+	return args
+}
+
+// canCopyAudioStream returns true only when the probed source audio track is
+// already standard AAC 48kHz stereo at <= 320kbps (or unknown bitrate), making
+// a stream copy into the separated audio.mp4 safe and lossless.
+func canCopyAudioStream(meta probeMetadata) bool {
+	return meta.HasAudio &&
+		!meta.ProbeDegraded &&
+		strings.ToLower(meta.AudioCodec) == "aac" &&
+		meta.AudioSampleRate == 48000 &&
+		meta.AudioChannels == 2 &&
+		(meta.AudioBitrateKbps <= 0 || meta.AudioBitrateKbps <= 320)
+}
+
+// buildAudioMP4ArgsWithMeta chooses -c:a copy for compatible AAC stereo 48kHz
+// sources and otherwise re-encodes to AAC 128k stereo 48kHz.
+func buildAudioMP4ArgsWithMeta(inputPath, outMP4 string, meta probeMetadata) []string {
+	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", inputPath,
 		"-vn", "-map", "0:a:0?",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+	}
+	if canCopyAudioStream(meta) {
+		args = append(args, "-c:a", "copy")
+	} else {
+		args = append(args, "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2")
+	}
+	args = append(args,
 		"-avoid_negative_ts", "make_zero",
 		"-movflags", "+faststart",
 		outMP4,
-	}
+	)
+	return args
+}
+
+// buildAudioMP4Args builds the single dedicated audio encode command used by
+// the separated Shaka packaging path (AAC 128k stereo 48kHz audio.mp4).
+func buildAudioMP4Args(inputPath, outMP4 string) []string {
+	return buildAudioMP4ArgsWithMeta(inputPath, outMP4, probeMetadata{})
 }
 
 // buildRungMP4Args is the backward-compatible software-encoding wrapper.
@@ -1918,10 +2055,43 @@ func removeEncodeOutputFile(ctx context.Context, cfg VODPipelineConfig, outPath 
 }
 
 // encodeShakaIntermediateMP4 encodes one aligned intermediate MP4 for Shaka
-// Packager and falls back from NVENC to CPU software encoding on failure.
+// Packager with three-level fallback: full CUDA zero-copy pipeline ->
+// half-GPU (CPU decode/filter + NVENC) -> CPU software encoding.
 func encodeShakaIntermediateMP4(ctx context.Context, runner *ffmpegRunner, cfg VODPipelineConfig, encodeDir, outPath, inputPath string, rung abrRung, opts encodeRuntimeOpts, watermarkSeed string) error {
 	if runner == nil {
 		return fmt.Errorf("nil ffmpeg runner")
+	}
+	if opts.UseNVENC && opts.CUDAPipeline {
+		cudaOpts := opts
+		cudaOpts.UseNVENC = true
+		cudaOpts.CUDAPipeline = true
+		_, cudaErr := runner.RunInDir(ctx, encodeDir, buildRungMP4CUDAArgs(inputPath, outPath, rung, cudaOpts, watermarkSeed)...)
+		if cudaErr == nil {
+			return nil
+		}
+		log.Printf("vod transcode: full CUDA zero-copy encode failed for rung %s, cleaning partial output and falling back to half-GPU NVENC (threads=%d): %v",
+			rung.Quality, opts.Threads, cudaErr)
+		removeEncodeOutputFile(ctx, cfg, outPath)
+
+		halfOpts := opts
+		halfOpts.CUDAPipeline = false
+		halfOpts.UseNVENC = true
+		if _, halfErr := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, halfOpts, watermarkSeed)...); halfErr == nil {
+			return nil
+		} else {
+			log.Printf("vod transcode: half-GPU NVENC encode failed for rung %s, cleaning partial output and falling back to CPU software encoding (threads=%d): %v",
+				rung.Quality, opts.Threads, halfErr)
+			removeEncodeOutputFile(ctx, cfg, outPath)
+
+			cpuOpts := opts
+			cpuOpts.CUDAPipeline = false
+			cpuOpts.UseNVENC = false
+			if _, cpuErr := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, cpuOpts, watermarkSeed)...); cpuErr != nil {
+				return fmt.Errorf("full CUDA encode failed (%v), half-GPU NVENC fallback failed (%v) and CPU software fallback failed (threads=%d): %w",
+					cudaErr, halfErr, cpuOpts.Threads, cpuErr)
+			}
+			return nil
+		}
 	}
 	_, err := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, opts, watermarkSeed)...)
 	if err == nil {
@@ -1935,6 +2105,7 @@ func encodeShakaIntermediateMP4(ctx context.Context, runner *ffmpegRunner, cfg V
 	removeEncodeOutputFile(ctx, cfg, outPath)
 	fallbackOpts := opts
 	fallbackOpts.UseNVENC = false
+	fallbackOpts.CUDAPipeline = false
 	if _, retryErr := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, fallbackOpts, watermarkSeed)...); retryErr != nil {
 		return fmt.Errorf("NVENC intermediate MP4 encode failed (%v) and CPU software fallback failed (threads=%d): %w", err, fallbackOpts.Threads, retryErr)
 	}
@@ -1944,12 +2115,27 @@ func encodeShakaIntermediateMP4(ctx context.Context, runner *ffmpegRunner, cfg V
 // encodeShakaAudioMP4 encodes the single shared audio.mp4 rendition used by
 // the separated Shaka packaging path.
 func encodeShakaAudioMP4(ctx context.Context, runner *ffmpegRunner, cfg VODPipelineConfig, encodeDir, outPath, inputPath string) error {
+	return encodeShakaAudioMP4WithMeta(ctx, runner, cfg, encodeDir, outPath, inputPath, probeMetadata{})
+}
+
+// encodeShakaAudioMP4WithMeta encodes the shared audio.mp4 rendition, copying
+// a compatible AAC 48kHz stereo source track and automatically falling back to
+// AAC re-encoding if stream copy fails.
+func encodeShakaAudioMP4WithMeta(ctx context.Context, runner *ffmpegRunner, cfg VODPipelineConfig, encodeDir, outPath, inputPath string, meta probeMetadata) error {
 	if runner == nil {
 		return fmt.Errorf("nil ffmpeg runner")
 	}
-	if _, err := runner.RunInDir(ctx, encodeDir, buildAudioMP4Args(inputPath, outPath)...); err != nil {
+	copyEligible := canCopyAudioStream(meta)
+	if _, err := runner.RunInDir(ctx, encodeDir, buildAudioMP4ArgsWithMeta(inputPath, outPath, meta)...); err != nil {
 		removeEncodeOutputFile(ctx, cfg, outPath)
-		return err
+		if !copyEligible {
+			return err
+		}
+		log.Printf("vod transcode: audio stream copy failed, cleaning partial output and falling back to AAC re-encode: %v", err)
+		if _, retryErr := runner.RunInDir(ctx, encodeDir, buildAudioMP4ArgsWithMeta(inputPath, outPath, probeMetadata{})...); retryErr != nil {
+			removeEncodeOutputFile(ctx, cfg, outPath)
+			return fmt.Errorf("audio stream copy failed (%v) and AAC re-encode fallback failed: %w", err, retryErr)
+		}
 	}
 	return nil
 }
@@ -2999,6 +3185,12 @@ type probeMetadata struct {
 	Codec      string
 	HasAudio   bool
 	FrameRate  float64
+	// Audio stream metadata parsed from the first ffprobe audio stream, used
+	// to decide whether the separated audio.mp4 can be stream-copied.
+	AudioCodec       string
+	AudioSampleRate  int
+	AudioChannels    int
+	AudioBitrateKbps int
 	// ProbeDegraded is true when real duration or resolution could not be
 	// parsed from ffprobe JSON / ffmpeg stderr. Callers must not fabricate
 	// placeholder metadata (e.g. 60000ms) when this flag is set.
