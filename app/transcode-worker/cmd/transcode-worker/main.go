@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -13,14 +14,53 @@ import (
 	"github.com/media-project/media-project/app/transcode-worker/internal/data"
 )
 
+var newTemporalWorkerServer = data.NewTemporalWorkerServer
+
+// validateTranscodeWorkerConfig enforces fail-fast startup when the legacy
+// in-process WorkerServer has been retired and Temporal is the sole production
+// execution path.
+func validateTranscodeWorkerConfig(temporalAddr string) error {
+	if strings.TrimSpace(temporalAddr) == "" {
+		return fmt.Errorf("TEMPORAL_ADDR is not configured: transcode-worker now requires Temporal for VOD transcoding. Set TEMPORAL_ADDR (e.g. 127.0.0.1:7233) and optionally TEMPORAL_TASK_QUEUE (default %s); start Temporal locally with `temporal server start-dev`", biz.VodTranscodeTaskQueue)
+	}
+	return nil
+}
+
+// buildWorkerServers wires only the supported production servers: the scratch
+// disk reaper plus the Temporal worker. The legacy 128-concurrency in-process
+// WorkerServer with MemoryResultReporter is intentionally not assembled.
+func buildWorkerServers(cfg data.VODPipelineConfig, temporalAddr, taskQueue string) ([]transport.Server, error) {
+	temporalAddr = strings.TrimSpace(temporalAddr)
+	if err := validateTranscodeWorkerConfig(temporalAddr); err != nil {
+		return nil, err
+	}
+	taskQueue = strings.TrimSpace(taskQueue)
+	if taskQueue == "" {
+		taskQueue = biz.VodTranscodeTaskQueue
+	}
+	temporalWorker, err := newTemporalWorkerServer(temporalAddr, taskQueue)
+	if err != nil {
+		return nil, fmt.Errorf("temporal worker init failed: %w", err)
+	}
+	return []transport.Server{
+		data.NewScratchReaperServer(cfg),
+		temporalWorker,
+	}, nil
+}
+
 func main() {
+	temporalAddr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR"))
+	if err := validateTranscodeWorkerConfig(temporalAddr); err != nil {
+		log.Fatalf("transcode-worker config invalid: %v", err)
+	}
 	cfg := data.LoadVODPipelineConfigFromEnv()
 	if reclaimed, err := data.ReapStaleScratchDirs(cfg.WorkDir, cfg.ScratchTTL, time.Now()); err != nil {
 		log.Printf("scratch reaper warning: %v", err)
 	} else if reclaimed > 0 {
 		log.Printf("reclaimed %d stale vod-worker scratch dir(s)", reclaimed)
 	}
-	log.Printf("vod pipeline config: mode_docker=%v ffmpeg=%s work_dir=%q", cfg.UseDocker, cfg.FFmpegBin, cfg.WorkDir)
+	log.Printf("vod pipeline config: mode_docker=%v ffmpeg=%s ffprobe=%s packager=%s work_dir=%q",
+		cfg.UseDocker, cfg.FFmpegBin, cfg.FFprobeBin, cfg.PackagerBin, cfg.WorkDir)
 	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" {
 		if err := data.ValidateMinioCredentials(cfg.AccessKey, cfg.SecretKey, data.MinioInsecureDevDefaultsEnabled()); err != nil {
 			log.Fatalf("minio config invalid: %v", err)
@@ -44,22 +84,9 @@ func main() {
 		tmpCancel()
 	}
 
-	runner := data.NewExecMediaRunner()
-	reporter := &data.MemoryResultReporter{}
-	pipeline := biz.NewPipelineUsecase(runner, reporter)
-	workerSrv := biz.NewWorkerServer(pipeline, 128)
-	servers := []transport.Server{workerSrv, data.NewScratchReaperServer(cfg)}
-
-	if addr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR")); addr != "" {
-		taskQueue := strings.TrimSpace(os.Getenv("TEMPORAL_TASK_QUEUE"))
-		if taskQueue == "" {
-			taskQueue = biz.VodTranscodeTaskQueue
-		}
-		temporalWorker, err := data.NewTemporalWorkerServer(addr, taskQueue)
-		if err != nil {
-			log.Fatalf("temporal worker init failed: %v", err)
-		}
-		servers = append(servers, temporalWorker)
+	servers, err := buildWorkerServers(cfg, temporalAddr, os.Getenv("TEMPORAL_TASK_QUEUE"))
+	if err != nil {
+		log.Fatalf("transcode-worker server init failed: %v", err)
 	}
 
 	app := kratos.New(

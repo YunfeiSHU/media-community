@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,6 +35,10 @@ type VodTranscodeActivity struct {
 	guard *ScratchAdmissionGuard
 	// runner is an optional injected runner used by unit tests.
 	runner *ffmpegRunner
+	// packagerLookPath and packagerRunFn allow tests to simulate Shaka
+	// Packager availability/execution without external binaries.
+	packagerLookPath func(string) (string, error)
+	packagerRunFn    func(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
 // NewVodTranscodeActivity constructs an activity from environment configuration.
@@ -57,6 +62,9 @@ type vodPipelineResult struct {
 	HlsManifestPath  string
 	DashManifestPath string
 	Rungs            []abrRung
+	WatermarkSeed    string
+	ProbeDegraded    bool
+	ShakaPackaged    bool
 }
 
 // Execute is the Temporal activity entrypoint for VodTranscodeWorkflow.
@@ -150,6 +158,7 @@ func isPermanentTranscodeFailure(err error) bool {
 		"ffmpeg probe found no video stream",
 		"could not build abr ladder",
 		"invalid input",
+		"requires shaka packager",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
@@ -210,15 +219,19 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		ffmpegInput = inputHost
 	}
 
-	probeOut, _ := runner.Run(ctx, "-hide_banner", "-i", ffmpegInput)
-	meta := parseProbeMetadata(string(probeOut))
+	meta, probeErr := probeProductionMedia(ctx, cfg, runner, ffmpegInput)
+	if probeErr != nil {
+		return nil, fmt.Errorf("vod heat upgrade: ffmpeg probe found no video stream: %w", probeErr)
+	}
 	if meta.Width <= 0 || meta.Height <= 0 {
-		return nil, fmt.Errorf("vod heat upgrade: ffmpeg probe found no video stream: %s", truncateForLog(string(probeOut), 1024))
+		return nil, fmt.Errorf("vod heat upgrade: ffmpeg probe found no video stream")
+	}
+	if meta.ProbeDegraded {
+		log.Printf("vod heat upgrade: video %s probe degraded (duration_ms=%d width=%d height=%d)",
+			input.VideoID, meta.DurationMs, meta.Width, meta.Height)
 	}
 	durationMs := meta.DurationMs
-	if durationMs <= 0 {
-		durationMs = 60000
-	}
+	watermarkSeed := deriveForensicWatermarkSeed(input.VideoID)
 
 	enableHEVC := cfg.HQEnableHEVC || input.EnableHEVC
 	rungs := buildABRLadderForTier(meta, "hq", enableHEVC)
@@ -231,7 +244,7 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		}
 		for i := range rungs {
 			rung := rungs[i]
-			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rung, preset); err != nil {
+			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rung, preset, watermarkSeed); err != nil {
 				if isHEVCCodec(rung.Codec) || strings.HasSuffix(strings.ToLower(rung.Quality), "_hevc") {
 					log.Printf("vod heat upgrade: HEVC rung %s failed, skipping without blocking H.264: %v", rung.Quality, err)
 					if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rung.Quality); cleanErr != nil {
@@ -253,6 +266,9 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		}
 		if err := validateHQOutputs(outHostDir, successRungs); err != nil {
 			return nil, err
+		}
+		if err := ValidateABRRenditionAlignment(outHostDir, successRungs); err != nil {
+			return nil, fmt.Errorf("vod heat upgrade: %w", err)
 		}
 
 		vodBucket := strings.Trim(cfg.VodBucket, "/")
@@ -333,8 +349,10 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		CoverPath:        base + "/cover.jpg",
 		SpritePath:       base + "/sprite.jpg",
 		HlsManifestPath:  base + "/master.m3u8",
-		DashManifestPath: base + "/master.m3u8",
+		DashManifestPath: "",
 		Rungs:            successRungs,
+		WatermarkSeed:    watermarkSeed,
+		ProbeDegraded:    meta.ProbeDegraded,
 	}, nil
 }
 
@@ -357,6 +375,12 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		return nil, fmt.Errorf("vod transcode: create workdir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
+
+	packagerBin := resolvePackagerBin(cfg)
+	packagerAvailable := a.packagerAvailable(packagerBin)
+	if input.EnableDRM && !packagerAvailable {
+		return nil, fmt.Errorf("vod transcode: enable_drm=true requires shaka packager binary %q (configure VOD_PACKAGER_BIN or install packager); refusing to emit plaintext stream with drm_enabled=true", packagerBin)
+	}
 
 	ext := filepath.Ext(strings.TrimSpace(input.RawObjectKey))
 	if ext == "" {
@@ -393,20 +417,22 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		ffmpegOut = func(name string) string { return filepath.Join(outHostDir, name) }
 	}
 
-	// 1. Probe duration, resolution and video codec.
-	probeOut, _ := runner.Run(ctx, "-hide_banner", "-i", ffmpegInput)
-	meta := parseProbeMetadata(string(probeOut))
+	// 1. Probe duration, resolution, frame rate and video codec using ffprobe
+	//    JSON first, falling back to ffmpeg stderr only on probe failure.
+	meta, probeErr := probeProductionMedia(ctx, cfg, runner, ffmpegInput)
+	if probeErr != nil {
+		return nil, fmt.Errorf("vod transcode: ffmpeg probe found no video stream: %w", probeErr)
+	}
 	if meta.Width <= 0 || meta.Height <= 0 {
-		return nil, fmt.Errorf("vod transcode: ffmpeg probe found no video stream: %s", truncateForLog(string(probeOut), 1024))
+		return nil, fmt.Errorf("vod transcode: ffmpeg probe found no video stream")
+	}
+	if meta.ProbeDegraded {
+		log.Printf("vod transcode: video %s probe degraded (duration_ms=%d width=%d height=%d); refusing to fabricate duration",
+			input.VideoID, meta.DurationMs, meta.Width, meta.Height)
 	}
 	durationMs := meta.DurationMs
-	if durationMs <= 0 {
-		durationMs = 60000
-	}
 	durationSec := float64(durationMs) / 1000.0
-	if durationSec <= 0 {
-		durationSec = 60
-	}
+	watermarkSeed := deriveForensicWatermarkSeed(input.VideoID)
 
 	// 2. Extract cover.jpg: prefer a frame at 10s, fall back to the first frame.
 	coverPath := ffmpegOut("cover.jpg")
@@ -443,8 +469,11 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		}
 	}
 
-	// 4. Package a Multi-Bitrate ABR CMAF fMP4 HLS ladder:
-	//    <cmafRoot>/<quality>/{index.m3u8,init.mp4,seg_*.m4s} plus master.m3u8.
+	// 4. Package a Multi-Bitrate ABR CMAF ladder. Prefer Shaka Packager
+	//    (single CMAF .m4s set + real manifest.mpd + master.m3u8, with CBCS
+	//    encryption when DRM is requested). When no packager binary is
+	//    available a non-DRM video falls back to the FFmpeg MOT HLS-only fast
+	//    path with DashManifestPath intentionally left empty.
 	cmafDir := outHostDir
 	if cfg.UseDocker {
 		cmafDir = containerDir
@@ -454,20 +483,46 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		return nil, fmt.Errorf("vod transcode: could not build ABR ladder from %dx%d source", meta.Width, meta.Height)
 	}
 	preset := effectiveFFmpegPreset(cfg)
-	if err := encodeMOTRungs(ctx, runner, cmafDir, ffmpegInput, meta, rungs, preset); err != nil {
-		return nil, fmt.Errorf("vod transcode: encode rungs: %w", err)
-	}
-
-	if cfg.UseDocker {
-		if err := copyDockerOutput(ctx, cfg.DockerContainer, containerDir, outHostDir); err != nil {
-			return nil, fmt.Errorf("vod transcode: copy output from container: %w", err)
+	var (
+		shakaPackaged bool
+		dashRelPath   string
+		hlsRelPath    string
+	)
+	if packagerAvailable {
+		dashRel, hlsRel, shakaErr := a.packageWithShaka(
+			ctx, runner, cfg, input, ffmpegInput, outHostDir, containerDir, rungs, preset, watermarkSeed,
+		)
+		if shakaErr == nil {
+			shakaPackaged = true
+			dashRelPath = dashRel
+			hlsRelPath = hlsRel
+		} else if input.EnableDRM {
+			return nil, fmt.Errorf("vod transcode: DRM packaging failed (fail-closed): %w", shakaErr)
+		} else {
+			log.Printf("vod transcode: shaka packaging failed, falling back to FFmpeg HLS-only path: %v", shakaErr)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(outHostDir, "master.m3u8"), []byte(renderMasterPlaylist(rungs)), 0o644); err != nil {
-		return nil, fmt.Errorf("vod transcode: write master playlist: %w", err)
-	}
-	if err := validateTranscodeOutputs(outHostDir, rungs); err != nil {
-		return nil, err
+
+	if !shakaPackaged {
+		if err := encodeMOTRungs(ctx, runner, cmafDir, ffmpegInput, meta, rungs, preset, watermarkSeed); err != nil {
+			return nil, fmt.Errorf("vod transcode: encode rungs: %w", err)
+		}
+		if cfg.UseDocker {
+			if err := copyDockerOutput(ctx, cfg.DockerContainer, containerDir, outHostDir); err != nil {
+				return nil, fmt.Errorf("vod transcode: copy output from container: %w", err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(outHostDir, "master.m3u8"), []byte(renderMasterPlaylist(rungs)), 0o644); err != nil {
+			return nil, fmt.Errorf("vod transcode: write master playlist: %w", err)
+		}
+		if err := ValidateABRRenditionAlignment(outHostDir, rungs); err != nil {
+			return nil, err
+		}
+		if err := validateTranscodeOutputs(outHostDir, rungs); err != nil {
+			return nil, err
+		}
+		hlsRelPath = "master.m3u8"
+		dashRelPath = ""
 	}
 
 	// 5. Stream all generated artifacts to MinIO vod-media/<videoId>/ preserving
@@ -502,11 +557,21 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	if walkErr != nil {
 		return nil, walkErr
 	}
-	if err := validateUploadedOutputs(uploaded, rungs); err != nil {
-		return nil, err
+	if shakaPackaged {
+		if err := validateUploadedShakaOutputs(uploaded, hlsRelPath, dashRelPath); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := validateUploadedOutputs(uploaded, rungs); err != nil {
+			return nil, err
+		}
 	}
 
 	base := "/" + strings.Trim(cfg.VodBucket, "/") + "/" + input.VideoID
+	dashManifestPath := ""
+	if shakaPackaged && dashRelPath != "" {
+		dashManifestPath = base + "/" + filepath.ToSlash(dashRelPath)
+	}
 	result := &vodPipelineResult{
 		DurationMs:       durationMs,
 		Width:            meta.Width,
@@ -514,11 +579,249 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		Codec:            meta.Codec,
 		CoverPath:        base + "/cover.jpg",
 		SpritePath:       base + "/sprite.jpg",
-		HlsManifestPath:  base + "/master.m3u8",
-		DashManifestPath: base + "/master.m3u8",
+		HlsManifestPath:  base + "/" + filepath.ToSlash(hlsRelPath),
+		DashManifestPath: dashManifestPath,
 		Rungs:            rungs,
+		WatermarkSeed:    watermarkSeed,
+		ProbeDegraded:    meta.ProbeDegraded,
+		ShakaPackaged:    shakaPackaged,
 	}
 	return result, nil
+}
+
+func deriveForensicWatermarkSeed(videoID string) string {
+	trimmed := strings.TrimSpace(videoID)
+	if trimmed == "" {
+		trimmed = "unknown"
+	}
+	sum := sha256.Sum256([]byte("vod-forensic-watermark:" + trimmed))
+	return hex.EncodeToString(sum[:16])
+}
+
+func runFFprobeJSONProbe(ctx context.Context, cfg VODPipelineConfig, inputPath string) (probeMetadata, error) {
+	if strings.TrimSpace(inputPath) == "" {
+		return probeMetadata{ProbeDegraded: true}, fmt.Errorf("ffprobe: input path is empty")
+	}
+	bin := strings.TrimSpace(cfg.FFprobeBin)
+	if bin == "" {
+		bin = defaultFFprobeBin
+	}
+	args := BuildProbeArgs(inputPath)
+	var cmd *exec.Cmd
+	if cfg.UseDocker && strings.TrimSpace(cfg.DockerContainer) != "" {
+		dockerArgs := append([]string{"exec", cfg.DockerContainer, bin}, args...)
+		cmd = exec.CommandContext(ctx, "docker", dockerArgs...)
+	} else {
+		cmd = exec.CommandContext(ctx, bin, args...)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return probeMetadata{ProbeDegraded: true}, fmt.Errorf("ffprobe json probe failed: %w", err)
+	}
+	meta, err := ParseFFprobeJSON(out)
+	if err != nil {
+		return meta, err
+	}
+	return meta, nil
+}
+
+// probeProductionMedia prefers ffprobe JSON metadata and only falls back to
+// ffmpeg stderr parsing when the JSON probe fails or returns incomplete fields.
+// If real duration or resolution still cannot be parsed it marks ProbeDegraded
+// instead of fabricating placeholder metadata.
+func probeProductionMedia(ctx context.Context, cfg VODPipelineConfig, runner *ffmpegRunner, inputPath string) (probeMetadata, error) {
+	meta, jsonErr := runFFprobeJSONProbe(ctx, cfg, inputPath)
+	if jsonErr == nil && !meta.ProbeDegraded {
+		return meta, nil
+	}
+
+	var fallbackOutput []byte
+	var fallbackErr error
+	if runner != nil {
+		fallbackOutput, fallbackErr = runner.Run(ctx, "-hide_banner", "-i", inputPath)
+	}
+	fallback := parseProbeMetadata(string(fallbackOutput))
+	if meta.Width <= 0 {
+		meta.Width = fallback.Width
+	}
+	if meta.Height <= 0 {
+		meta.Height = fallback.Height
+	}
+	if meta.DurationMs <= 0 {
+		meta.DurationMs = fallback.DurationMs
+	}
+	if meta.Codec == "" {
+		meta.Codec = fallback.Codec
+	}
+	if meta.FrameRate <= 0 {
+		meta.FrameRate = fallback.FrameRate
+	}
+	if !meta.HasAudio {
+		meta.HasAudio = fallback.HasAudio
+	}
+	meta.ProbeDegraded = meta.DurationMs <= 0 || meta.Width <= 0 || meta.Height <= 0
+	if meta.Width <= 0 || meta.Height <= 0 {
+		if fallbackErr != nil && jsonErr != nil {
+			return meta, fmt.Errorf("ffprobe: %v; ffmpeg: %v", jsonErr, fallbackErr)
+		}
+		return meta, fmt.Errorf("could not parse video resolution from probe output: %s", truncateForLog(string(fallbackOutput), 512))
+	}
+	return meta, nil
+}
+
+func resolvePackagerBin(cfg VODPipelineConfig) string {
+	if bin := strings.TrimSpace(cfg.PackagerBin); bin != "" {
+		return bin
+	}
+	return "packager"
+}
+
+func (a *VodTranscodeActivity) packagerAvailable(bin string) bool {
+	if strings.TrimSpace(bin) == "" {
+		return false
+	}
+	lookup := exec.LookPath
+	if a != nil && a.packagerLookPath != nil {
+		lookup = a.packagerLookPath
+	}
+	_, err := lookup(bin)
+	return err == nil
+}
+
+func (a *VodTranscodeActivity) runPackagerCommand(ctx context.Context, bin string, args ...string) error {
+	var (
+		out []byte
+		err error
+	)
+	if a != nil && a.packagerRunFn != nil {
+		out, err = a.packagerRunFn(ctx, bin, args...)
+	} else {
+		out, err = exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	}
+	if err != nil {
+		return fmt.Errorf("shaka packager failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func verifyNonEmptyFile(filePath string) error {
+	stat, err := os.Stat(filePath)
+	if err != nil {
+		return err
+	}
+	if stat.IsDir() || stat.Size() == 0 {
+		return fmt.Errorf("%s is empty", filePath)
+	}
+	return nil
+}
+
+func copyDockerPathFromContainer(ctx context.Context, container, src, dst string) error {
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	out, err := exec.CommandContext(ctx, "docker", "cp", container+":"+src, dst).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker cp %s: %w: %s", src, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func copyDockerFileFromContainer(ctx context.Context, container, src, dst string) error {
+	out, err := exec.CommandContext(ctx, "docker", "cp", container+":"+src, dst).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker cp %s: %w: %s", src, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// packageWithShaka encodes aligned intermediate MP4 rungs with watermark
+// metadata/filter then invokes Shaka Packager to produce a single CMAF segment
+// set plus manifest.mpd and master.m3u8 (CBCS encrypted when DRM is enabled).
+func (a *VodTranscodeActivity) packageWithShaka(
+	ctx context.Context,
+	runner *ffmpegRunner,
+	cfg VODPipelineConfig,
+	input biz.VodTranscodeInput,
+	ffmpegInput, outHostDir, containerDir string,
+	rungs []abrRung,
+	preset, watermarkSeed string,
+) (dashRel, hlsRel string, err error) {
+	if len(rungs) == 0 {
+		return "", "", fmt.Errorf("shaka packaging: no rungs to package")
+	}
+	hostMP4Dir := filepath.Join(outHostDir, "shaka-input")
+	const containerMP4Rel = "shaka-input"
+	encodeDir := hostMP4Dir
+	if cfg.UseDocker {
+		encodeDir = path.Join(containerDir, containerMP4Rel)
+		if err := runner.EnsureDir(ctx, containerDir, containerMP4Rel); err != nil {
+			return "", "", fmt.Errorf("prepare container shaka input dir: %w", err)
+		}
+	} else {
+		if err := os.RemoveAll(hostMP4Dir); err != nil {
+			return "", "", err
+		}
+		if err := os.MkdirAll(hostMP4Dir, 0o755); err != nil {
+			return "", "", fmt.Errorf("prepare shaka input dir: %w", err)
+		}
+	}
+	defer func() {
+		if cfg.UseDocker {
+			_ = runner.RemoveRungDir(ctx, containerDir, containerMP4Rel)
+		}
+		_ = os.RemoveAll(hostMP4Dir)
+	}()
+
+	mp4sHost := make([]string, 0, len(rungs))
+	for _, rung := range rungs {
+		name := rung.Quality + ".mp4"
+		var outPath string
+		if cfg.UseDocker {
+			outPath = path.Join(encodeDir, name)
+		} else {
+			outPath = filepath.Join(encodeDir, name)
+		}
+		args := buildRungMP4Args(ffmpegInput, outPath, rung, preset, watermarkSeed)
+		if _, err := runner.RunInDir(ctx, encodeDir, args...); err != nil {
+			return "", "", fmt.Errorf("encode %s intermediate mp4: %w", rung.Quality, err)
+		}
+		mp4sHost = append(mp4sHost, filepath.Join(hostMP4Dir, name))
+	}
+	if cfg.UseDocker {
+		if err := copyDockerPathFromContainer(ctx, cfg.DockerContainer, path.Join(containerDir, containerMP4Rel), hostMP4Dir); err != nil {
+			return "", "", fmt.Errorf("copy intermediate mp4 from container: %w", err)
+		}
+		for _, name := range []string{"cover.jpg", "sprite.jpg"} {
+			if err := copyDockerFileFromContainer(ctx, cfg.DockerContainer, path.Join(containerDir, name), filepath.Join(outHostDir, name)); err != nil {
+				return "", "", fmt.Errorf("copy %s from container: %w", name, err)
+			}
+		}
+	}
+
+	packagerArgs, dashPath, hlsPath, err := BuildProductionPackagerArgs(
+		mp4sHost, outHostDir, input.EnableDRM, input.VideoID, "", "",
+	)
+	if err != nil {
+		return "", "", err
+	}
+	if err := a.runPackagerCommand(ctx, resolvePackagerBin(cfg), packagerArgs...); err != nil {
+		return "", "", err
+	}
+	if err := verifyNonEmptyFile(dashPath); err != nil {
+		return "", "", fmt.Errorf("shaka DASH manifest validation failed: %w", err)
+	}
+	if err := verifyNonEmptyFile(hlsPath); err != nil {
+		return "", "", fmt.Errorf("shaka HLS master validation failed: %w", err)
+	}
+	dashRel, err = filepath.Rel(outHostDir, dashPath)
+	if err != nil {
+		return "", "", err
+	}
+	hlsRel, err = filepath.Rel(outHostDir, hlsPath)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.ToSlash(dashRel), filepath.ToSlash(hlsRel), nil
 }
 
 func (a *VodTranscodeActivity) checkScratchAdmission(ctx context.Context) error {
@@ -597,6 +900,7 @@ func (a *VodTranscodeActivity) reportSuccess(ctx context.Context, input biz.VodT
 		DashManifestPath: result.DashManifestPath,
 		HlsManifestPath:  result.HlsManifestPath,
 		DrmEnabled:       input.EnableDRM,
+		WatermarkSeed:    result.WatermarkSeed,
 		Profiles:         profiles,
 	}); err != nil {
 		return fmt.Errorf("vod transcode: UpdateTranscodeResult callback failed: %w", err)
@@ -774,6 +1078,7 @@ func (a *VodTranscodeActivity) reportHeatUpgradeSuccess(ctx context.Context, inp
 		req.SpritePath = result.SpritePath
 		req.DashManifestPath = result.DashManifestPath
 		req.HlsManifestPath = result.HlsManifestPath
+		req.WatermarkSeed = result.WatermarkSeed
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -808,34 +1113,34 @@ type abrRung struct {
 }
 
 // buildABRLadder selects a highest-to-lowest ABR ladder for the probed source
-// without ever upscaling. The top rung stream-copies H.264/HEVC sources; all
-// lower rungs are transcoded to H.264 with aligned keyframes.
+// without ever upscaling. Every rung is re-encoded so all renditions share the
+// same closed-GOP, keyframe grid and zero-based timestamps (BUG-001: stream copy
+// on the top rung followed the source GOP/PTS and broke cross-rung alignment).
 func buildABRLadder(meta probeMetadata) []abrRung {
 	if meta.Width <= 0 || meta.Height <= 0 {
 		return nil
 	}
-	canCopy, _ := sourceCopyCapability(meta)
 	srcH := meta.Height
 	switch {
 	case srcH >= 1080:
 		return []abrRung{
-			newABRRung(meta, "1080p", 1080, 5000, canCopy),
+			newABRRung(meta, "1080p", 1080, 5000, false),
 			newABRRung(meta, "720p", 720, 2500, false),
 			newABRRung(meta, "480p", 480, 1000, false),
 		}
 	case srcH >= 720:
 		return []abrRung{
-			newABRRung(meta, "720p", 720, 2500, canCopy),
+			newABRRung(meta, "720p", 720, 2500, false),
 			newABRRung(meta, "480p", 480, 1000, false),
 		}
 	case srcH >= 480:
 		return []abrRung{
-			newABRRung(meta, "480p", 480, 1000, canCopy),
+			newABRRung(meta, "480p", 480, 1000, false),
 			newABRRung(meta, "360p", 360, 600, false),
 		}
 	default:
 		return []abrRung{
-			newABRRung(meta, qualityLabel(srcH), srcH, 600, canCopy),
+			newABRRung(meta, qualityLabel(srcH), srcH, 600, false),
 		}
 	}
 }
@@ -911,8 +1216,7 @@ func buildABRLadderForTier(meta probeMetadata, tier string, enableHEVC bool) []a
 		return buildABRLadder(meta)
 	case "hq":
 		if meta.Height >= 1080 {
-			canCopy, _ := sourceCopyCapability(meta)
-			rungs := []abrRung{newABRRung(meta, "1080p", 1080, 5000, canCopy)}
+			rungs := []abrRung{newABRRung(meta, "1080p", 1080, 5000, false)}
 			if enableHEVC {
 				rungs = append(rungs, newTranscodedRung(meta, "1080p_hevc", 1080, hevcBitrateFor(5000), "h265"))
 			}
@@ -984,12 +1288,91 @@ func maxRateKbps(bitrateKbps int32) int32 {
 	return maxRate
 }
 
-// buildRungCMAFArgs builds the FFmpeg command for one rung. Paths are relative
-// to the CMAF root so FFmpeg writes <quality>/{index.m3u8,init.mp4,seg_*.m4s}.
-func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, preset string) []string {
+func watermarkFilterAndTag(watermarkSeed string) (string, string) {
+	seed := strings.TrimSpace(watermarkSeed)
+	if seed == "" {
+		return "", ""
+	}
+	tag := biz.EncodeForensicTag(seed, biz.DefaultForensicBatchID)
+	return biz.BuildBlindWatermarkFilter(tag), tag
+}
+
+// appendAlignedVideoEncodeArgs appends the shared BUG-001/DT-020 encoding
+// parameters ensuring every ABR rung uses the same closed GOP, 6s keyframe
+// grid, BT.709 color tags and zero-based timestamps.
+func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKbps int32) []string {
 	if strings.TrimSpace(preset) == "" {
 		preset = "superfast"
 	}
+	if isHEVCCodec(codec) {
+		args = append(args,
+			"-c:v", "libx265",
+			"-preset", preset,
+			"-tag:v", "hvc1",
+			"-flags", "+cgop",
+			"-x265-params", "open-gop=0",
+		)
+	} else {
+		args = append(args,
+			"-c:v", "libx264",
+			"-preset", preset,
+			"-flags", "+cgop",
+			"-x264-params", "open-gop=0",
+		)
+	}
+	return append(args,
+		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+		"-maxrate", fmt.Sprintf("%dk", maxRateKbps(bitrateKbps)),
+		"-bufsize", fmt.Sprintf("%dk", bitrateKbps*2),
+		"-pix_fmt", "yuv420p",
+		"-color_primaries", "bt709",
+		"-color_trc", "bt709",
+		"-colorspace", "bt709",
+		"-avoid_negative_ts", "make_zero",
+		"-g", "48",
+		"-keyint_min", "48",
+		"-sc_threshold", "0",
+		"-force_key_frames", "expr:gte(t,n_forced*6)",
+	)
+}
+
+func appendAlignedAudioEncodeArgs(args []string) []string {
+	return append(args,
+		"-c:a", "aac",
+		"-b:a", "128k",
+		"-ar", "48000",
+		"-ac", "2",
+	)
+}
+
+func buildRungVideoFilter(rung abrRung, watermarkFilter string) string {
+	vf := ""
+	if rung.Height > 0 {
+		vf = fmt.Sprintf("scale=-2:%d", rung.Height)
+	}
+	if watermarkFilter != "" {
+		if vf != "" {
+			vf += "," + watermarkFilter
+		} else {
+			vf = watermarkFilter
+		}
+	}
+	return vf
+}
+
+// buildRungCMAFArgs builds the FFmpeg command for one rung. Paths are relative
+// to the CMAF root so FFmpeg writes <quality>/{index.m3u8,init.mp4,seg_*.m4s}.
+// An optional watermark seed injects the blind watermark filter after scaling
+// and writes the forensic tag into the output metadata.
+func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, preset string, watermarkSeed ...string) []string {
+	if strings.TrimSpace(preset) == "" {
+		preset = "superfast"
+	}
+	seed := ""
+	if len(watermarkSeed) > 0 {
+		seed = watermarkSeed[0]
+	}
+	wmFilter, wmTag := watermarkFilterAndTag(seed)
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", inputPath,
@@ -1000,31 +1383,18 @@ func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, prese
 		if isHEVCCodec(rung.Codec) || isHEVCCodec(meta.Codec) {
 			args = append(args, "-tag:v", "hvc1")
 		}
+		args = append(args, "-avoid_negative_ts", "make_zero")
 	} else {
-		if isHEVCCodec(rung.Codec) {
-			args = append(args, "-c:v", "libx265", "-preset", preset, "-tag:v", "hvc1")
-		} else {
-			args = append(args, "-c:v", "libx264", "-preset", preset)
+		if vf := buildRungVideoFilter(rung, wmFilter); vf != "" {
+			args = append(args, "-vf", vf)
 		}
-		if rung.Height > 0 {
-			args = append(args, "-vf", fmt.Sprintf("scale=-2:%d", rung.Height))
-		}
-		args = append(args,
-			"-b:v", fmt.Sprintf("%dk", rung.BitrateKbps),
-			"-maxrate", fmt.Sprintf("%dk", maxRateKbps(rung.BitrateKbps)),
-			"-bufsize", fmt.Sprintf("%dk", rung.BitrateKbps*2),
-			"-pix_fmt", "yuv420p",
-			"-g", "48",
-			"-keyint_min", "48",
-			"-sc_threshold", "0",
-			"-force_key_frames", "expr:gte(t,n_forced*6)",
-		)
+		args = appendAlignedVideoEncodeArgs(args, rung.Codec, preset, rung.BitrateKbps)
+	}
+	args = appendAlignedAudioEncodeArgs(args)
+	if wmTag != "" {
+		args = append(args, "-metadata", "comment=wm:"+wmTag)
 	}
 	args = append(args,
-		"-c:a", "aac",
-		"-b:a", "128k",
-		"-ar", "44100",
-		"-ac", "2",
 		"-f", "hls",
 		"-hls_time", "6",
 		"-hls_list_size", "0",
@@ -1037,14 +1407,42 @@ func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, prese
 	return args
 }
 
-func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string) error {
+// buildRungMP4Args builds the aligned intermediate MP4 transcode command used
+// by the Shaka Packager production packaging path.
+func buildRungMP4Args(inputPath, outMP4 string, rung abrRung, preset, watermarkSeed string) []string {
+	if strings.TrimSpace(preset) == "" {
+		preset = "superfast"
+	}
+	wmFilter, wmTag := watermarkFilterAndTag(watermarkSeed)
+	args := []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", inputPath,
+		"-map", "0:v:0", "-map", "0:a:0?",
+	}
+	if vf := buildRungVideoFilter(rung, wmFilter); vf != "" {
+		args = append(args, "-vf", vf)
+	}
+	args = appendAlignedVideoEncodeArgs(args, rung.Codec, preset, rung.BitrateKbps)
+	args = appendAlignedAudioEncodeArgs(args)
+	if wmTag != "" {
+		args = append(args, "-metadata", "comment=wm:"+wmTag)
+	}
+	args = append(args, "-movflags", "+faststart", outMP4)
+	return args
+}
+
+func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string, watermarkSeed ...string) error {
 	if rung == nil {
 		return fmt.Errorf("nil ABR rung")
+	}
+	seed := ""
+	if len(watermarkSeed) > 0 {
+		seed = watermarkSeed[0]
 	}
 	if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
 		return fmt.Errorf("prepare rung dir: %w", err)
 	}
-	if _, err := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, *rung, meta, preset)...); err != nil {
+	if _, err := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, *rung, meta, preset, seed)...); err != nil {
 		if !rung.CopyVideo {
 			return err
 		}
@@ -1062,7 +1460,7 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 		if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
 			return fmt.Errorf("stream copy failed (%v) and prepare fallback rung dir failed: %w", err, err)
 		}
-		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, fallback, meta, preset)...); retryErr != nil {
+		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, fallback, meta, preset, seed)...); retryErr != nil {
 			return fmt.Errorf("stream copy failed (%v) and software H.264 fallback failed: %w", err, retryErr)
 		}
 		rung.CopyVideo = false
@@ -1076,10 +1474,15 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 // parallel into independent CMAF fMP4 HLS renditions. Stream-copy rungs are
 // filtered out (they still use buildRungCMAFArgs). Returns nil when fewer than
 // two rungs require video re-encoding.
-func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string {
+func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string, watermarkSeed ...string) []string {
 	if strings.TrimSpace(preset) == "" {
 		preset = "superfast"
 	}
+	seed := ""
+	if len(watermarkSeed) > 0 {
+		seed = watermarkSeed[0]
+	}
+	wmFilter, wmTag := watermarkFilterAndTag(seed)
 	transcoded := make([]abrRung, 0, len(rungs))
 	for _, rung := range rungs {
 		if rung.CopyVideo {
@@ -1105,7 +1508,11 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string
 		fmt.Fprintf(&filter, "[v%d]", i)
 	}
 	for i, rung := range transcoded {
-		fmt.Fprintf(&filter, ";[v%d]scale=-2:%d[out%d]", i, rung.Height, i)
+		fmt.Fprintf(&filter, ";[v%d]scale=-2:%d", i, rung.Height)
+		if wmFilter != "" {
+			fmt.Fprintf(&filter, ",%s", wmFilter)
+		}
+		fmt.Fprintf(&filter, "[out%d]", i)
 	}
 
 	args := []string{
@@ -1117,20 +1524,13 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string
 		args = append(args,
 			"-map", fmt.Sprintf("[out%d]", i),
 			"-map", "0:a:0?",
-			"-c:v", "libx264",
-			"-preset", preset,
-			"-b:v", fmt.Sprintf("%dk", rung.BitrateKbps),
-			"-maxrate", fmt.Sprintf("%dk", maxRateKbps(rung.BitrateKbps)),
-			"-bufsize", fmt.Sprintf("%dk", rung.BitrateKbps*2),
-			"-pix_fmt", "yuv420p",
-			"-g", "48",
-			"-keyint_min", "48",
-			"-sc_threshold", "0",
-			"-force_key_frames", "expr:gte(t,n_forced*6)",
-			"-c:a", "aac",
-			"-b:a", "128k",
-			"-ar", "44100",
-			"-ac", "2",
+		)
+		args = appendAlignedVideoEncodeArgs(args, "h264", preset, rung.BitrateKbps)
+		args = appendAlignedAudioEncodeArgs(args)
+		if wmTag != "" {
+			args = append(args, "-metadata", "comment=wm:"+wmTag)
+		}
+		args = append(args,
 			"-f", "hls",
 			"-hls_time", "6",
 			"-hls_list_size", "0",
@@ -1148,9 +1548,13 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string) []string
 // single MOT split command for two or more transcoded rungs. If the MOT command
 // fails, failed rung directories are cleaned up and each rung falls back to an
 // independent encodeABRRung for full compatibility.
-func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, preset string) error {
+func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, preset string, watermarkSeed ...string) error {
 	if runner == nil {
 		return fmt.Errorf("nil ffmpeg runner")
+	}
+	seed := ""
+	if len(watermarkSeed) > 0 {
+		seed = watermarkSeed[0]
 	}
 	copyIdx := make([]int, 0, len(rungs))
 	transcodeIdx := make([]int, 0, len(rungs))
@@ -1162,13 +1566,13 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 		}
 	}
 	for _, idx := range copyIdx {
-		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
 			return err
 		}
 	}
 	if len(transcodeIdx) < 2 {
 		for _, idx := range transcodeIdx {
-			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
 				return err
 			}
 		}
@@ -1179,7 +1583,7 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 	for _, idx := range transcodeIdx {
 		motRungs = append(motRungs, rungs[idx])
 	}
-	motArgs := buildMOTCMAFArgs(ffmpegInput, motRungs, preset)
+	motArgs := buildMOTCMAFArgs(ffmpegInput, motRungs, preset, seed)
 	if len(motArgs) > 0 {
 		for _, idx := range transcodeIdx {
 			if err := runner.EnsureDir(ctx, cmafDir, rungs[idx].Quality); err != nil {
@@ -1198,7 +1602,7 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 		}
 	}
 	for _, idx := range transcodeIdx {
-		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset); err != nil {
+		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
 			return err
 		}
 	}
@@ -1439,6 +1843,85 @@ func renderMasterPlaylist(rungs []abrRung) string {
 	return b.String()
 }
 
+const (
+	abrMaxSegmentDurationDriftSec = 0.5
+	abrMaxTotalDurationDriftSec   = 1.0
+)
+
+var hlsEXTINFRe = regexp.MustCompile(`(?m)^\s*#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)`)
+
+type abrRenditionTimeline struct {
+	quality   string
+	durations []float64
+	total     float64
+}
+
+func parseABRRenditionTimeline(cmafDir string, rung abrRung) (abrRenditionTimeline, error) {
+	playlistPath := filepath.Join(cmafDir, filepath.FromSlash(rung.Quality), "index.m3u8")
+	data, err := os.ReadFile(playlistPath)
+	if err != nil {
+		return abrRenditionTimeline{}, fmt.Errorf("vod transcode: read rung %s playlist for alignment check: %w", rung.Quality, err)
+	}
+	matches := hlsEXTINFRe.FindAllStringSubmatch(string(data), -1)
+	if len(matches) == 0 {
+		return abrRenditionTimeline{}, fmt.Errorf("vod transcode: rung %s playlist has no #EXTINF segments", rung.Quality)
+	}
+	timeline := abrRenditionTimeline{
+		quality:   rung.Quality,
+		durations: make([]float64, 0, len(matches)),
+	}
+	for _, match := range matches {
+		duration, parseErr := strconv.ParseFloat(strings.TrimSpace(match[1]), 64)
+		if parseErr != nil || duration <= 0 {
+			return abrRenditionTimeline{}, fmt.Errorf("vod transcode: rung %s playlist has invalid #EXTINF %q", rung.Quality, match[1])
+		}
+		timeline.durations = append(timeline.durations, duration)
+		timeline.total += duration
+	}
+	return timeline, nil
+}
+
+// ValidateABRRenditionAlignment verifies that every ABR rendition's media
+// playlist shares the same segment count and aligned per-segment/total
+// durations so hls.js can switch levels without gaps or timeline jumps.
+func ValidateABRRenditionAlignment(cmafDir string, rungs []abrRung) error {
+	if len(rungs) <= 1 {
+		if len(rungs) == 1 {
+			if _, err := parseABRRenditionTimeline(cmafDir, rungs[0]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	baseline, err := parseABRRenditionTimeline(cmafDir, rungs[0])
+	if err != nil {
+		return err
+	}
+	for _, rung := range rungs[1:] {
+		current, parseErr := parseABRRenditionTimeline(cmafDir, rung)
+		if parseErr != nil {
+			return parseErr
+		}
+		if len(current.durations) != len(baseline.durations) {
+			return fmt.Errorf("vod transcode: ABR alignment mismatch: rung %s has %d segments, rung %s has %d",
+				current.quality, len(current.durations), baseline.quality, len(baseline.durations))
+		}
+		for i := range baseline.durations {
+			drift := math.Abs(current.durations[i] - baseline.durations[i])
+			if drift > abrMaxSegmentDurationDriftSec {
+				return fmt.Errorf("vod transcode: ABR alignment mismatch at segment %d: rung %s duration %.3fs drifts %.3fs from rung %s duration %.3fs (max %.3fs)",
+					i, current.quality, current.durations[i], drift, baseline.quality, baseline.durations[i], abrMaxSegmentDurationDriftSec)
+			}
+		}
+		totalDrift := math.Abs(current.total - baseline.total)
+		if totalDrift > abrMaxTotalDurationDriftSec {
+			return fmt.Errorf("vod transcode: ABR alignment mismatch: rung %s total duration %.3fs drifts %.3fs from rung %s total duration %.3fs (max %.3fs)",
+				current.quality, current.total, totalDrift, baseline.quality, baseline.total, abrMaxTotalDurationDriftSec)
+		}
+	}
+	return nil
+}
+
 func validateTranscodeOutputs(outDir string, rungs []abrRung) error {
 	checkFile := func(rel string) error {
 		stat, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
@@ -1561,6 +2044,28 @@ func validateUploadedOutputs(uploaded map[string]struct{}, rungs []abrRung) erro
 	return nil
 }
 
+func validateUploadedShakaOutputs(uploaded map[string]struct{}, hlsRel, dashRel string) error {
+	for _, rel := range []string{"cover.jpg", "sprite.jpg", strings.TrimSpace(hlsRel), strings.TrimSpace(dashRel)} {
+		if rel == "" {
+			return fmt.Errorf("vod transcode: shaka packaging manifest path is empty")
+		}
+		if _, ok := uploaded[rel]; !ok {
+			return fmt.Errorf("vod transcode: required output %s was not uploaded", rel)
+		}
+	}
+	hasSegment := false
+	for name := range uploaded {
+		if strings.HasPrefix(name, "cmaf/") && strings.HasSuffix(name, ".m4s") {
+			hasSegment = true
+			break
+		}
+	}
+	if !hasSegment {
+		return fmt.Errorf("vod transcode: shaka packaging produced no uploaded CMAF segments")
+	}
+	return nil
+}
+
 func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.MediaProfile {
 	if result == nil {
 		return nil
@@ -1585,10 +2090,14 @@ func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.Med
 		}}
 	}
 	profiles := make([]*commonv1.MediaProfile, 0, len(rungs))
-	for _, rung := range rungs {
+	for i, rung := range rungs {
 		codec := commonv1.VideoCodec_VIDEO_CODEC_H264
 		if isHEVCCodec(rung.Codec) {
 			codec = commonv1.VideoCodec_VIDEO_CODEC_H265
+		}
+		playlistPath := base + "/" + rung.Quality + "/index.m3u8"
+		if result.ShakaPackaged {
+			playlistPath = fmt.Sprintf("%s/cmaf/v%d.m3u8", base, i)
 		}
 		profiles = append(profiles, &commonv1.MediaProfile{
 			Quality:      rung.Quality,
@@ -1596,7 +2105,7 @@ func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.Med
 			Height:       rung.Height,
 			BitrateKbps:  rung.BitrateKbps,
 			Codec:        codec,
-			PlaylistPath: base + "/" + rung.Quality + "/index.m3u8",
+			PlaylistPath: playlistPath,
 		})
 	}
 	return profiles
@@ -1845,12 +2354,18 @@ type probeMetadata struct {
 	Height     int32
 	Codec      string
 	HasAudio   bool
+	FrameRate  float64
+	// ProbeDegraded is true when real duration or resolution could not be
+	// parsed from ffprobe JSON / ffmpeg stderr. Callers must not fabricate
+	// placeholder metadata (e.g. 60000ms) when this flag is set.
+	ProbeDegraded bool
 }
 
 var (
 	probeDurationRe = regexp.MustCompile(`Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)`)
 	probeVideoRe    = regexp.MustCompile(`Video:\s*([a-zA-Z0-9_]+).*?,\s*(\d{2,5})x(\d{2,5})`)
 	probeAudioRe    = regexp.MustCompile(`Audio:\s*[a-zA-Z0-9_]+`)
+	probeFPSRe      = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*fps`)
 )
 
 func parseProbeMetadata(output string) probeMetadata {
@@ -1869,6 +2384,12 @@ func parseProbeMetadata(output string) probeMetadata {
 		meta.Height = int32(h)
 	}
 	meta.HasAudio = probeAudioRe.MatchString(output)
+	if m := probeFPSRe.FindStringSubmatch(output); len(m) == 2 {
+		if fps, err := strconv.ParseFloat(m[1], 64); err == nil && fps > 0 {
+			meta.FrameRate = fps
+		}
+	}
+	meta.ProbeDegraded = meta.DurationMs <= 0 || meta.Width <= 0 || meta.Height <= 0
 	return meta
 }
 

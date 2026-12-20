@@ -34,6 +34,7 @@ import { SpritePreview } from './SpritePreview.tsx';
 import { Spinner } from './ui.tsx';
 import { giftIconForKey } from './giftIcons.ts';
 import { formatCompactK } from '../utils/misc.ts';
+import { applyHlsQualitySwitch, buildHlsPlayerConfig } from '../utils/hlsQualitySwitch.ts';
 import type { ActiveHlsLevel, HlsLevelInfo, QualityOption } from '../lib/qualityControl.ts';
 import { isAutoQualityId, resolveHlsLevelIndex } from '../lib/qualityControl.ts';
 
@@ -234,6 +235,7 @@ export function PlayerStage(props: PlayerStageProps) {
   const resumeKeyRef = useRef(resumeKey);
   resumeKeyRef.current = resumeKey;
   const lastTimeRef = useRef(0);
+  const bufferingRef = useRef(false);
   const pendingResumeRef = useRef<{ key: string; time: number } | null>(null);
   const prevSourceRef = useRef<{ src: string; resumeKey: string } | null>(null);
 
@@ -441,6 +443,8 @@ export function PlayerStage(props: PlayerStageProps) {
     };
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
 
+    // A fresh source resets any stale buffering flag from the previous stream.
+    bufferingRef.current = false;
     try {
       video.pause();
     } catch {
@@ -504,35 +508,22 @@ export function PlayerStage(props: PlayerStageProps) {
     } else if (resolvedStreamType === 'hls') {
       if (Hls.isSupported()) {
         try {
-          const instance = new Hls({
-            enableWorker: true,
-            lowLatencyMode: mode === 'live',
-            backBufferLength: mode === 'live' ? 90 : Number.POSITIVE_INFINITY,
-          });
+          const instance = new Hls(buildHlsPlayerConfig(mode));
           hlsInstance = instance;
           hlsInstanceRef.current = instance;
           hlsLevelsRef.current = [];
           const applyActiveQuality = (hls: Hls): void => {
             const requested = activeQualityIdRef.current;
-            if (requested === '' || isAutoQualityId(requested)) {
-              try {
-                hls.nextLevel = -1;
-                hls.currentLevel = -1;
-              } catch {
-                // Ignore level switch errors before manifest is ready.
-              }
-              return;
-            }
-            const targetIndex = resolveHlsLevelIndex(
-              hlsLevelsRef.current,
-              requested,
-            );
-            if (targetIndex < 0) {
-              return;
-            }
+            const auto = requested === '' || isAutoQualityId(requested);
+            const targetIndex = auto
+              ? -1
+              : resolveHlsLevelIndex(hlsLevelsRef.current, requested);
             try {
-              hls.currentLevel = targetIndex;
-              hls.nextLevel = targetIndex;
+              applyHlsQualitySwitch(hls, {
+                mode: mode === 'live' ? 'live' : 'vod',
+                qualityId: requested,
+                targetIndex,
+              });
             } catch {
               // Ignore level switch errors before manifest is ready.
             }
@@ -701,26 +692,20 @@ export function PlayerStage(props: PlayerStageProps) {
     if (!instance || resolvedStreamType !== 'hls') {
       return;
     }
-    if (activeQualityId === '' || isAutoQualityId(activeQualityId)) {
-      try {
-        instance.nextLevel = -1;
-        instance.currentLevel = -1;
-      } catch {
-        // Ignore level switch errors before manifest is ready.
-      }
-      return;
-    }
-    const targetIndex = resolveHlsLevelIndex(hlsLevelsRef.current, activeQualityId);
-    if (targetIndex < 0) {
-      return;
-    }
+    const auto = activeQualityId === '' || isAutoQualityId(activeQualityId);
+    const targetIndex = auto
+      ? -1
+      : resolveHlsLevelIndex(hlsLevelsRef.current, activeQualityId);
     try {
-      instance.currentLevel = targetIndex;
-      instance.nextLevel = targetIndex;
+      applyHlsQualitySwitch(instance, {
+        mode: mode === 'live' ? 'live' : 'vod',
+        qualityId: activeQualityId,
+        targetIndex,
+      });
     } catch {
       // Ignore level switch errors before manifest is ready.
     }
-  }, [activeQualityId, normalizedVideoSrc, resolvedStreamType]);
+  }, [activeQualityId, mode, normalizedVideoSrc, resolvedStreamType]);
 
   // Sync real <video> muted / volume / playbackRate from controlled props.
   useEffect(() => {
@@ -996,16 +981,59 @@ export function PlayerStage(props: PlayerStageProps) {
               onVideoDuration?.(event.currentTarget.duration);
             }
           }}
-          onTimeUpdate={(event) => {
-            if (normalizedVideoSrc && Number.isFinite(event.currentTarget.currentTime)) {
-              lastTimeRef.current = event.currentTarget.currentTime;
-              onVideoTimeUpdate?.(event.currentTarget.currentTime);
+          onWaiting={(event) => {
+            bufferingRef.current = true;
+            const mediaTime = event.currentTarget.currentTime;
+            if (Number.isFinite(mediaTime)) {
+              lastTimeRef.current = mediaTime;
             }
           }}
-          onEnded={() => {
-            if (normalizedVideoSrc) {
-              onVideoEnded?.();
+          onStalled={(event) => {
+            bufferingRef.current = true;
+            const mediaTime = event.currentTarget.currentTime;
+            if (Number.isFinite(mediaTime)) {
+              lastTimeRef.current = mediaTime;
             }
+          }}
+          onPlaying={() => {
+            bufferingRef.current = false;
+          }}
+          onCanPlay={() => {
+            bufferingRef.current = false;
+          }}
+          onTimeUpdate={(event) => {
+            if (!normalizedVideoSrc) {
+              return;
+            }
+            const mediaTime = event.currentTarget.currentTime;
+            if (!Number.isFinite(mediaTime)) {
+              return;
+            }
+            // While waiting/stalled the media clock is authoritative and must
+            // not advance; ignore duplicate/backward timeupdate events so a
+            // quality-switch buffer never jumps the timeline (BUG-001).
+            if (bufferingRef.current && mediaTime <= lastTimeRef.current) {
+              return;
+            }
+            lastTimeRef.current = mediaTime;
+            onVideoTimeUpdate?.(mediaTime);
+          }}
+          onEnded={(event) => {
+            if (!normalizedVideoSrc) {
+              return;
+            }
+            const video = event.currentTarget;
+            // Guard against a transient buffering gap being reported as an
+            // early end before the real end of the VOD timeline.
+            if (
+              bufferingRef.current &&
+              Number.isFinite(video.duration) &&
+              video.duration > 0 &&
+              video.duration - video.currentTime > 0.5
+            ) {
+              return;
+            }
+            onVideoEnded?.();
           }}
         />
       </div>

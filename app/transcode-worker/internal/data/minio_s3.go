@@ -53,6 +53,7 @@ type VODPipelineConfig struct {
 	GOPChunkTargetSec          float64
 	MapMaxConcurrency          int
 	FFprobeBin                 string
+	PackagerBin                string
 }
 
 const (
@@ -69,6 +70,7 @@ const (
 	defaultGOPChunkTargetSec                 = 45.0
 	defaultMapMaxConcurrency                 = 8
 	defaultFFprobeBin                        = "ffprobe"
+	defaultPackagerBin                       = "packager"
 )
 
 const (
@@ -208,6 +210,7 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		GOPChunkTargetSec:          envPositiveFloat64OrDefault("VOD_GOP_CHUNK_TARGET_SEC", defaultGOPChunkTargetSec),
 		MapMaxConcurrency:          envPositiveIntOrDefault("VOD_MAP_MAX_CONCURRENCY", defaultMapMaxConcurrency),
 		FFprobeBin:                 envOrDefault("VOD_FFPROBE_BIN", defaultFFprobeBin),
+		PackagerBin:                envOrDefault("VOD_PACKAGER_BIN", defaultPackagerBin),
 	}
 }
 

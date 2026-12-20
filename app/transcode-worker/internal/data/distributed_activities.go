@@ -886,7 +886,7 @@ func (a *DistributedTranscodeActivities) assembleCMAF(ctx context.Context, input
 		CoverPath:        base + "/cover.jpg",
 		SpritePath:       base + "/sprite.jpg",
 		HlsManifestPath:  base + "/master.m3u8",
-		DashManifestPath: base + "/master.m3u8",
+		DashManifestPath: "",
 		Rungs:            newRungs,
 	}
 	baseAct := NewVodTranscodeActivityWithConfig(cfg)

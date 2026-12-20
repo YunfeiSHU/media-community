@@ -2,6 +2,8 @@ package data
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -37,16 +39,91 @@ type ffprobeJSON struct {
 		Duration string `json:"duration"`
 	} `json:"format"`
 	Streams []struct {
-		CodecType string `json:"codec_type"`
-		CodecName string `json:"codec_name"`
-		Width     int32  `json:"width"`
-		Height    int32  `json:"height"`
+		CodecType    string `json:"codec_type"`
+		CodecName    string `json:"codec_name"`
+		Width        int32  `json:"width"`
+		Height       int32  `json:"height"`
+		AvgFrameRate string `json:"avg_frame_rate"`
+		RFrameRate   string `json:"r_frame_rate"`
+		Duration     string `json:"duration"`
 	} `json:"streams"`
+}
+
+// BuildProbeArgs returns the canonical ffprobe JSON probe arguments used by the
+// production VOD pipeline.
+func BuildProbeArgs(inputPath string) []string {
+	return []string{
+		"-v", "quiet",
+		"-print_format", "json",
+		"-show_format",
+		"-show_streams",
+		inputPath,
+	}
+}
+
+func parseFFprobeFrameRate(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0/0" {
+		return 0
+	}
+	if idx := strings.IndexByte(raw, '/'); idx >= 0 {
+		num, numErr := strconv.ParseFloat(strings.TrimSpace(raw[:idx]), 64)
+		den, denErr := strconv.ParseFloat(strings.TrimSpace(raw[idx+1:]), 64)
+		if numErr != nil || denErr != nil || den <= 0 || num <= 0 {
+			return 0
+		}
+		return num / den
+	}
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
+// ParseFFprobeJSON parses `ffprobe -print_format json -show_format -show_streams`
+// output into probeMetadata. Missing real duration or resolution marks
+// ProbeDegraded=true instead of silently fabricating values.
+func ParseFFprobeJSON(data []byte) (probeMetadata, error) {
+	var parsed ffprobeJSON
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return probeMetadata{ProbeDegraded: true}, fmt.Errorf("parse ffprobe json: %w", err)
+	}
+	var meta probeMetadata
+	if sec, err := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64); err == nil && sec > 0 {
+		meta.DurationMs = int64(sec * 1000)
+	}
+	foundVideo := false
+	for _, st := range parsed.Streams {
+		switch strings.ToLower(strings.TrimSpace(st.CodecType)) {
+		case "video":
+			if foundVideo {
+				continue
+			}
+			foundVideo = true
+			meta.Width = st.Width
+			meta.Height = st.Height
+			meta.Codec = strings.ToLower(strings.TrimSpace(st.CodecName))
+			meta.FrameRate = parseFFprobeFrameRate(st.AvgFrameRate)
+			if meta.FrameRate <= 0 {
+				meta.FrameRate = parseFFprobeFrameRate(st.RFrameRate)
+			}
+			if meta.DurationMs <= 0 {
+				if sec, err := strconv.ParseFloat(strings.TrimSpace(st.Duration), 64); err == nil && sec > 0 {
+					meta.DurationMs = int64(sec * 1000)
+				}
+			}
+		case "audio":
+			meta.HasAudio = true
+		}
+	}
+	meta.ProbeDegraded = meta.DurationMs <= 0 || meta.Width <= 0 || meta.Height <= 0
+	return meta, nil
 }
 
 func (r *ExecMediaRunner) Probe(ctx context.Context, inputPath string) (biz.ProbeInfo, error) {
 	cmd := exec.CommandContext(ctx, r.FFprobeBin,
-		"-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", inputPath,
+		BuildProbeArgs(inputPath)...,
 	)
 	out, err := cmd.Output()
 	if err != nil {
@@ -204,6 +281,50 @@ func BuildPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, keyIDH
 		)
 	}
 	return args, dashPath, hlsPath
+}
+
+// DeriveProductionDRMKeys deterministically derives 16-byte hex key material
+// from videoID using the same domain-separated SHA-256 derivation as the
+// drm-license LocalKMSClient so packaged CBCS streams and /license responses
+// agree on key_id/content_key.
+func DeriveProductionDRMKeys(videoID string) (keyIDHex, contentKeyHex string) {
+	keyID := sha256.Sum256([]byte("drm-key-id:" + videoID))
+	contentKey := sha256.Sum256([]byte("drm-content-key:" + videoID))
+	return hex.EncodeToString(keyID[:16]), hex.EncodeToString(contentKey[:16])
+}
+
+func isHex32Bytes(v string) bool {
+	v = strings.TrimSpace(v)
+	if len(v) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+
+// BuildProductionPackagerArgs builds Shaka Packager arguments for the production
+// VOD pipeline, enforcing fail-closed key material when DRM is enabled. When
+// enableDRM is true and keys are omitted they are derived deterministically
+// from videoID (matching drm-license's LocalKMSClient).
+func BuildProductionPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, videoID, keyIDHex, contentKeyHex string) ([]string, string, string, error) {
+	keyIDHex = strings.TrimSpace(keyIDHex)
+	contentKeyHex = strings.TrimSpace(contentKeyHex)
+	if enableDRM {
+		if keyIDHex == "" || contentKeyHex == "" {
+			derivedKeyID, derivedContentKey := DeriveProductionDRMKeys(strings.TrimSpace(videoID))
+			if keyIDHex == "" {
+				keyIDHex = derivedKeyID
+			}
+			if contentKeyHex == "" {
+				contentKeyHex = derivedContentKey
+			}
+		}
+		if !isHex32Bytes(keyIDHex) || !isHex32Bytes(contentKeyHex) {
+			return nil, "", "", fmt.Errorf("shaka packager: drm key_id and content_key must be 16-byte hex strings")
+		}
+	}
+	args, dashPath, hlsPath := BuildPackagerArgs(inputMP4s, outDir, enableDRM, keyIDHex, contentKeyHex)
+	return args, dashPath, hlsPath, nil
 }
 
 func (r *ExecMediaRunner) PackageCMAF(ctx context.Context, inputMP4s []string, outDir string, enableDRM bool, keyIDHex, contentKeyHex string) (string, string, error) {

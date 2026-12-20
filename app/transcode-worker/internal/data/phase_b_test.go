@@ -55,7 +55,7 @@ func TestBuildABRLadderForTier(t *testing.T) {
 
 	t.Run("hq 1080p without HEVC only produces 1080p", func(t *testing.T) {
 		rungs := buildABRLadderForTier(legacyMeta, "hq", false)
-		if len(rungs) != 1 || rungs[0].Quality != "1080p" || !rungs[0].CopyVideo ||
+		if len(rungs) != 1 || rungs[0].Quality != "1080p" || rungs[0].CopyVideo ||
 			rungs[0].Codec != "h264" || rungs[0].Height != 1080 || rungs[0].BitrateKbps != 5000 {
 			t.Fatalf("hq no-HEVC ladder = %+v", rungs)
 		}
@@ -66,7 +66,7 @@ func TestBuildABRLadderForTier(t *testing.T) {
 		if len(rungs) != 2 {
 			t.Fatalf("hq HEVC rungs = %d, want 2: %+v", len(rungs), rungs)
 		}
-		if rungs[0].Quality != "1080p" || rungs[0].Codec != "h264" || !rungs[0].CopyVideo {
+		if rungs[0].Quality != "1080p" || rungs[0].Codec != "h264" || rungs[0].CopyVideo {
 			t.Fatalf("unexpected H.264 rung: %+v", rungs[0])
 		}
 		hevc := rungs[1]
@@ -337,7 +337,7 @@ func newHeatUpgradeHarness(t *testing.T, failQuality string) *heatUpgradeHarness
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte("#EXTM3U\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "index.m3u8"), []byte("#EXTM3U\n#EXTINF:5.000,\nseg_000.m4s\n"), 0o644); err != nil {
 			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "init.mp4"), []byte("init"), 0o644); err != nil {

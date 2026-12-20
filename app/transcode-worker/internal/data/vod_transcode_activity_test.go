@@ -99,22 +99,22 @@ func TestBuildABRLadder_AdaptiveSelectionWithoutUpscaling(t *testing.T) {
 		heights  []int32
 	}{
 		{
-			name:     "1080p h264 copies top rung",
+			name:     "1080p h264 transcodes all rungs",
 			meta:     probeMetadata{Width: 1920, Height: 1080, Codec: "h264"},
 			qualitys: []string{"1080p", "720p", "480p"},
 			bitrates: []int32{5000, 2500, 1000},
-			copyTop:  true,
+			copyTop:  false,
 			topCodec: "h264",
 			heights:  []int32{1080, 720, 480},
 		},
 		{
-			name:     "4K hevc copies top rung and keeps native resolution",
+			name:     "4K hevc transcodes all rungs to h264 capped at 1080p",
 			meta:     probeMetadata{Width: 3840, Height: 2160, Codec: "hevc"},
 			qualitys: []string{"1080p", "720p", "480p"},
 			bitrates: []int32{5000, 2500, 1000},
-			copyTop:  true,
-			topCodec: "h265",
-			heights:  []int32{2160, 720, 480},
+			copyTop:  false,
+			topCodec: "h264",
+			heights:  []int32{1080, 720, 480},
 		},
 		{
 			name:     "1080p vp9 transcodes top rung to h264",
@@ -126,29 +126,29 @@ func TestBuildABRLadder_AdaptiveSelectionWithoutUpscaling(t *testing.T) {
 			heights:  []int32{1080, 720, 480},
 		},
 		{
-			name:     "720p range copies top rung",
+			name:     "720p range transcodes top rung",
 			meta:     probeMetadata{Width: 1280, Height: 800, Codec: "h264"},
 			qualitys: []string{"720p", "480p"},
 			bitrates: []int32{2500, 1000},
-			copyTop:  true,
+			copyTop:  false,
 			topCodec: "h264",
-			heights:  []int32{800, 480},
+			heights:  []int32{720, 480},
 		},
 		{
-			name:     "480p range copies top rung",
+			name:     "480p range transcodes top rung",
 			meta:     probeMetadata{Width: 960, Height: 600, Codec: "h264"},
 			qualitys: []string{"480p", "360p"},
 			bitrates: []int32{1000, 600},
-			copyTop:  true,
+			copyTop:  false,
 			topCodec: "h264",
-			heights:  []int32{600, 360},
+			heights:  []int32{480, 360},
 		},
 		{
-			name:     "below 480p h264 single native copy rung",
+			name:     "below 480p h264 single native transcode rung",
 			meta:     probeMetadata{Width: 320, Height: 180, Codec: "h264"},
 			qualitys: []string{"360p"},
 			bitrates: []int32{600},
-			copyTop:  true,
+			copyTop:  false,
 			topCodec: "h264",
 			heights:  []int32{180},
 		},
@@ -243,7 +243,7 @@ func TestBuildRungCMAFArgs_CopyAndTranscode(t *testing.T) {
 	copyArgs := buildRungCMAFArgs("input.mp4", copyRung, h264Meta, "superfast")
 	copyJoined := strings.Join(copyArgs, " ")
 	for _, needle := range []string{
-		"-map 0:v:0", "-map 0:a:0?", "-c:v copy", "-c:a aac", "-b:a 128k", "-ar 44100", "-ac 2",
+		"-map 0:v:0", "-map 0:a:0?", "-c:v copy", "-c:a aac", "-b:a 128k", "-ar 48000", "-ac 2",
 		"-f hls", "-hls_time 6", "-hls_list_size 0", "-hls_segment_type fmp4",
 		"-hls_fmp4_init_filename init.mp4", "-hls_flags independent_segments",
 		"-hls_segment_filename 1080p/seg_%03d.m4s", "1080p/index.m3u8",
@@ -271,7 +271,7 @@ func TestBuildRungCMAFArgs_CopyAndTranscode(t *testing.T) {
 		"-b:v 2500k", "-maxrate 2875k", "-bufsize 5000k",
 		"-pix_fmt yuv420p", "-g 48", "-keyint_min 48", "-sc_threshold 0",
 		"-force_key_frames expr:gte(t,n_forced*6)",
-		"-c:a aac", "-b:a 128k", "-ar 44100", "-ac 2",
+		"-c:a aac", "-b:a 128k", "-ar 48000", "-ac 2",
 		"-hls_segment_filename 720p/seg_%03d.m4s", "720p/index.m3u8",
 	} {
 		if !strings.Contains(transcodeJoined, needle) {
@@ -436,6 +436,7 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 		FFmpegPreset: "superfast",
 		UseDocker:    false,
 		VODGRPCAddr:  "127.0.0.1:1",
+		PackagerBin:  "packager-not-installed-for-fallback-test",
 	}
 	act := NewVodTranscodeActivityWithConfig(cfg)
 	result, err := act.runPipeline(context.Background(), biz.VodTranscodeInput{
@@ -447,6 +448,12 @@ func TestVodTranscodeActivity_RealFFmpegHostPipeline(t *testing.T) {
 	}
 	if result.DurationMs <= 0 || result.Width != 640 || result.Height != 480 || result.CoverPath != "/vod-media/vid_host_it/cover.jpg" {
 		t.Fatalf("unexpected pipeline result: %+v", result)
+	}
+	if result.DashManifestPath != "" {
+		t.Fatalf("HLS-only fallback must leave DashManifestPath empty, got %q", result.DashManifestPath)
+	}
+	if result.WatermarkSeed == "" {
+		t.Fatalf("expected deterministic watermark seed in pipeline result")
 	}
 	if len(result.Rungs) != 2 ||
 		result.Rungs[0].Quality != "480p" || result.Rungs[0].Width != 640 || result.Rungs[0].Height != 480 ||
@@ -613,7 +620,8 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 		CoverPath:        "/vod-media/vid_grpc_it/cover.jpg",
 		SpritePath:       "/vod-media/vid_grpc_it/sprite.jpg",
 		HlsManifestPath:  "/vod-media/vid_grpc_it/master.m3u8",
-		DashManifestPath: "/vod-media/vid_grpc_it/master.m3u8",
+		DashManifestPath: "/vod-media/vid_grpc_it/cmaf/manifest.mpd",
+		WatermarkSeed:    "wm_seed_grpc_it",
 		Rungs: []abrRung{
 			{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, CopyVideo: true, Codec: "h265"},
 			{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"},
@@ -632,6 +640,9 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 	}
 	if transcode.GetStage() != "standard" {
 		t.Fatalf("stage = %q, want standard", transcode.GetStage())
+	}
+	if transcode.GetWatermarkSeed() != "wm_seed_grpc_it" {
+		t.Fatalf("watermark seed = %q, want wm_seed_grpc_it", transcode.GetWatermarkSeed())
 	}
 	if audit != nil {
 		t.Fatalf("reportSuccess must not hardcode auto-approval, got %+v", audit)
