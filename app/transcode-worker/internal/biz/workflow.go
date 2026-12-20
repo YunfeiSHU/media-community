@@ -15,6 +15,8 @@ const (
 	VodTranscodeWorkflowName = "VodTranscodeWorkflow"
 	// VodTranscodeActivityName is the registered transcode activity type.
 	VodTranscodeActivityName = "VodTranscodeActivity"
+	// VodThumbnailActivityName is the registered thumbnail/sprite activity type.
+	VodThumbnailActivityName = "VodThumbnailActivity"
 	// VodTranscodeTaskQueue is the shared task queue between media-vod and transcode-worker.
 	VodTranscodeTaskQueue = temporalcfg.VodTranscodeTaskQueue
 	// VodFastPublishWorkflowName is the stage-1 fast-publish workflow type.
@@ -49,6 +51,14 @@ type VodTranscodeInput struct {
 	MaxConcurrency   int     `json:"max_concurrency,omitempty"`
 	ChunkTargetSec   float64 `json:"chunk_target_sec,omitempty"`
 	ForceDistributed bool    `json:"force_distributed,omitempty"`
+	SkipThumbnails   bool    `json:"skip_thumbnails,omitempty"`
+}
+
+// VodThumbnailOutput is returned by the parallel thumbnail/sprite activity.
+type VodThumbnailOutput struct {
+	CoverPath   string `json:"cover_path"`
+	SpritePath  string `json:"sprite_path"`
+	SpriteCount int    `json:"sprite_count"`
 }
 
 // VodTranscodeFailureInput reports a terminal stage-1 transcode failure to media-vod.
@@ -90,6 +100,8 @@ func (i VodTranscodeInput) MarshalJSON() ([]byte, error) {
 		"chunk_target_sec":  i.ChunkTargetSec,
 		"ForceDistributed":  i.ForceDistributed,
 		"force_distributed": i.ForceDistributed,
+		"SkipThumbnails":    i.SkipThumbnails,
+		"skip_thumbnails":   i.SkipThumbnails,
 	})
 }
 
@@ -116,6 +128,8 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 		ChunkTargetSecLow   float64 `json:"chunk_target_sec"`
 		ForceDistributed    bool    `json:"ForceDistributed"`
 		ForceDistributedLow bool    `json:"force_distributed"`
+		SkipThumbnails      bool    `json:"SkipThumbnails"`
+		SkipThumbnailsLow   bool    `json:"skip_thumbnails"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -148,6 +162,7 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 		i.ChunkTargetSec = raw.ChunkTargetSecLow
 	}
 	i.ForceDistributed = raw.ForceDistributed || raw.ForceDistributedLow
+	i.SkipThumbnails = raw.SkipThumbnails || raw.SkipThumbnailsLow
 	return nil
 }
 
@@ -219,11 +234,35 @@ func isRawObjectMissingError(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), RawObjectNotFoundMarker)
 }
 
+// runTranscodeFanOut executes the thumbnail/sprite branch and the transcode
+// branch concurrently. The transcode branch skips local thumbnail extraction
+// because the thumbnail branch owns cover.jpg, sprite_*.jpg and sprites.vtt.
+func runTranscodeFanOut(ctx workflow.Context, taskQueue string, input VodTranscodeInput) error {
+	opts := transcodeActivityOptions(taskQueue)
+	thumbCtx := workflow.WithActivityOptions(ctx, opts)
+	transcodeCtx := workflow.WithActivityOptions(ctx, opts)
+
+	thumbFuture := workflow.ExecuteActivity(thumbCtx, VodThumbnailActivityName, input)
+	transcodeInput := input
+	transcodeInput.SkipThumbnails = true
+	transcodeFuture := workflow.ExecuteActivity(transcodeCtx, VodTranscodeActivityName, transcodeInput)
+
+	thumbErr := thumbFuture.Get(ctx, nil)
+	transcodeErr := transcodeFuture.Get(ctx, nil)
+	if thumbErr != nil {
+		reportTranscodeFailure(ctx, taskQueue, input, thumbErr)
+		return thumbErr
+	}
+	if transcodeErr != nil {
+		reportTranscodeFailure(ctx, taskQueue, input, transcodeErr)
+		return transcodeErr
+	}
+	return nil
+}
+
 // VodTranscodeWorkflow orchestrates the VOD transcode DAG on Temporal.
 func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
-	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
-	if err := workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil); err != nil {
-		reportTranscodeFailure(ctx, VodTranscodeTaskQueue, input, err)
+	if err := runTranscodeFanOut(ctx, VodTranscodeTaskQueue, input); err != nil {
 		return err
 	}
 	return runModerationActivity(ctx, VodTranscodeTaskQueue, input)
@@ -234,9 +273,7 @@ func VodTranscodeWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 // source is already <=720p.
 func VodFastPublishWorkflow(ctx workflow.Context, input VodTranscodeInput) error {
 	input.Tier = "fast"
-	actx := workflow.WithActivityOptions(ctx, transcodeActivityOptions(VodTranscodeTaskQueue))
-	if err := workflow.ExecuteActivity(actx, VodTranscodeActivityName, input).Get(ctx, nil); err != nil {
-		reportTranscodeFailure(ctx, VodTranscodeTaskQueue, input, err)
+	if err := runTranscodeFanOut(ctx, VodTranscodeTaskQueue, input); err != nil {
 		return err
 	}
 	return runModerationActivity(ctx, VodTranscodeTaskQueue, input)

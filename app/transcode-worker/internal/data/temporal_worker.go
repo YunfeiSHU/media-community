@@ -59,6 +59,7 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		registerHeartbeatActivity(w, act, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
 		registerHeartbeatActivity(w, act, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
 		registerHeartbeatActivity(w, act, biz.VodModerationActivityName, "vod-moderation", act.Moderate)
+		registerThumbnailActivity(w, act)
 		registerReportActivities(w, act)
 		registerDistributedActivities(w, distAct)
 		return w
@@ -75,6 +76,22 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		ns:      dialOpts.Namespace,
 		stopCh:  make(chan struct{}),
 	}, nil
+}
+
+func registerThumbnailActivity(w worker.Worker, act *VodTranscodeActivity) {
+	if w == nil {
+		return
+	}
+	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.VodTranscodeInput) (biz.VodThumbnailOutput, error) {
+		stop := startActivityHeartbeat(ctx, "vod-thumbnail")
+		defer stop()
+		if act == nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnail activity is nil")
+		}
+		return act.ExecuteThumbnails(ctx, input)
+	}, activity.RegisterOptions{
+		Name: biz.VodThumbnailActivityName,
+	})
 }
 
 func buildTemporalWorkerClientOptions(addr string) client.Options {

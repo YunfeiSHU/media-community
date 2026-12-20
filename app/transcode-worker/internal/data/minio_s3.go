@@ -1020,6 +1020,8 @@ func detectObjectContentType(path string) string {
 		return "video/mp2t"
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
+	case ".vtt":
+		return "text/vtt; charset=utf-8"
 	default:
 		if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
 			return ct

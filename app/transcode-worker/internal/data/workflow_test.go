@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 	"go.temporal.io/sdk/activity"
@@ -15,9 +16,16 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+func registerThumbnailSuccess(env *testsuite.TestWorkflowEnvironment) {
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) (biz.VodThumbnailOutput, error) {
+		return biz.VodThumbnailOutput{}, nil
+	}, activity.RegisterOptions{Name: biz.VodThumbnailActivityName})
+}
+
 func TestVodFastPublishWorkflow_SetsFastTierAndInvokesTranscodeActivity(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
+	registerThumbnailSuccess(env)
 	env.RegisterWorkflowWithOptions(biz.VodFastPublishWorkflow, workflow.RegisterOptions{
 		Name: biz.VodFastPublishWorkflowName,
 	})
@@ -134,6 +142,7 @@ func TestVodTranscodeWorkflow_TransientFailureRetriesWithoutMarkingFailed(t *tes
 	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
 		Name: biz.VodTranscodeWorkflowName,
 	})
+	registerThumbnailSuccess(env)
 	var mu sync.Mutex
 	attempts := 0
 	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
@@ -191,6 +200,7 @@ func TestVodTranscodeWorkflow_AllAttemptsFailReportsOnce(t *testing.T) {
 	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
 		Name: biz.VodTranscodeWorkflowName,
 	})
+	registerThumbnailSuccess(env)
 	var mu sync.Mutex
 	attempts := 0
 	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
@@ -249,6 +259,7 @@ func TestVodTranscodeWorkflow_NonRetryableFailureAttemptsOnce(t *testing.T) {
 	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
 		Name: biz.VodTranscodeWorkflowName,
 	})
+	registerThumbnailSuccess(env)
 	var mu sync.Mutex
 	attempts := 0
 	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
@@ -386,4 +397,213 @@ func TestVodHeatUpgradeWorkflow_TerminalFailureReportsRelease(t *testing.T) {
 			t.Fatalf("unexpected permanent HQ failure report: %+v", gotInput)
 		}
 	})
+}
+
+func TestVodTranscodeWorkflow_ParallelFanOutConcurrentAndSkipThumbnails(t *testing.T) {
+	workflows := []struct {
+		name           string
+		registerName   string
+		workflowFn     any
+		wantTier       string
+		checkThumbTier bool
+	}{
+		{
+			name:         "standard",
+			registerName: biz.VodTranscodeWorkflowName,
+			workflowFn:   biz.VodTranscodeWorkflow,
+		},
+		{
+			name:           "fast publish",
+			registerName:   biz.VodFastPublishWorkflowName,
+			workflowFn:     biz.VodFastPublishWorkflow,
+			wantTier:       "fast",
+			checkThumbTier: true,
+		},
+	}
+
+	for _, tc := range workflows {
+		t.Run(tc.name, func(t *testing.T) {
+			var suite testsuite.WorkflowTestSuite
+			env := suite.NewTestWorkflowEnvironment()
+			env.RegisterWorkflowWithOptions(tc.workflowFn, workflow.RegisterOptions{Name: tc.registerName})
+
+			var (
+				mu              sync.Mutex
+				thumbCalls      int
+				transcodeCalls  int
+				moderationCalls int
+				thumbInput      biz.VodTranscodeInput
+				transcodeInput  biz.VodTranscodeInput
+				moderationInput biz.VodTranscodeInput
+			)
+			thumbStarted := make(chan struct{})
+			transcodeStarted := make(chan struct{})
+			var thumbOnce, transcodeOnce sync.Once
+			env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeInput) (biz.VodThumbnailOutput, error) {
+				mu.Lock()
+				thumbCalls++
+				thumbInput = input
+				mu.Unlock()
+				thumbOnce.Do(func() { close(thumbStarted) })
+				select {
+				case <-transcodeStarted:
+				case <-time.After(2 * time.Second):
+					return biz.VodThumbnailOutput{}, errors.New("transcode branch did not start concurrently")
+				}
+				return biz.VodThumbnailOutput{
+					CoverPath:   "/vod-media/vid_fanout/cover.jpg",
+					SpritePath:  "/vod-media/vid_fanout/sprites.vtt",
+					SpriteCount: 2,
+				}, nil
+			}, activity.RegisterOptions{Name: biz.VodThumbnailActivityName})
+			env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeInput) error {
+				mu.Lock()
+				transcodeCalls++
+				transcodeInput = input
+				mu.Unlock()
+				transcodeOnce.Do(func() { close(transcodeStarted) })
+				select {
+				case <-thumbStarted:
+				case <-time.After(2 * time.Second):
+					return errors.New("thumbnail branch did not start concurrently")
+				}
+				return nil
+			}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+			env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeInput) error {
+				mu.Lock()
+				moderationCalls++
+				moderationInput = input
+				mu.Unlock()
+				return nil
+			}, activity.RegisterOptions{Name: biz.VodModerationActivityName})
+
+			env.ExecuteWorkflow(tc.registerName, biz.VodTranscodeInput{
+				VideoID:      "vid_fanout",
+				RawObjectKey: "raw/guest/vid_fanout.mp4",
+			})
+			if !env.IsWorkflowCompleted() {
+				t.Fatalf("workflow did not complete")
+			}
+			if err := env.GetWorkflowError(); err != nil {
+				t.Fatalf("parallel fan-out workflow failed: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if thumbCalls != 1 || transcodeCalls != 1 || moderationCalls != 1 {
+				t.Fatalf("calls thumb=%d transcode=%d moderation=%d, want 1 each",
+					thumbCalls, transcodeCalls, moderationCalls)
+			}
+			if thumbInput.SkipThumbnails {
+				t.Fatalf("thumbnail branch must receive SkipThumbnails=false: %+v", thumbInput)
+			}
+			if !transcodeInput.SkipThumbnails {
+				t.Fatalf("transcode branch must receive SkipThumbnails=true: %+v", transcodeInput)
+			}
+			if moderationInput.VideoID != "vid_fanout" {
+				t.Fatalf("unexpected moderation input: %+v", moderationInput)
+			}
+			if tc.checkThumbTier && (thumbInput.Tier != tc.wantTier || transcodeInput.Tier != tc.wantTier) {
+				t.Fatalf("fast workflow tier not propagated: thumb=%+v transcode=%+v", thumbInput, transcodeInput)
+			}
+		})
+	}
+}
+
+func TestVodTranscodeWorkflow_ThumbnailFailureReportsAndSkipsModeration(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(biz.VodTranscodeWorkflow, workflow.RegisterOptions{
+		Name: biz.VodTranscodeWorkflowName,
+	})
+	var mu sync.Mutex
+	thumbAttempts := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) (biz.VodThumbnailOutput, error) {
+		mu.Lock()
+		thumbAttempts++
+		mu.Unlock()
+		return biz.VodThumbnailOutput{}, temporal.NewNonRetryableApplicationError(
+			"thumbnail extraction failed", biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}, activity.RegisterOptions{Name: biz.VodThumbnailActivityName})
+	transcodeCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		transcodeCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodTranscodeActivityName})
+	reportCalls := 0
+	var reportInput biz.VodTranscodeFailureInput
+	env.RegisterActivityWithOptions(func(_ context.Context, input biz.VodTranscodeFailureInput) error {
+		mu.Lock()
+		reportCalls++
+		reportInput = input
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.ReportTranscodeFailedActivityName})
+	moderationCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, _ biz.VodTranscodeInput) error {
+		mu.Lock()
+		moderationCalls++
+		mu.Unlock()
+		return nil
+	}, activity.RegisterOptions{Name: biz.VodModerationActivityName})
+
+	env.ExecuteWorkflow(biz.VodTranscodeWorkflowName, biz.VodTranscodeInput{
+		VideoID:      "vid_thumb_fail",
+		RawObjectKey: "raw/guest/vid_thumb_fail.mp4",
+	})
+	if !env.IsWorkflowCompleted() {
+		t.Fatalf("workflow did not complete")
+	}
+	err := env.GetWorkflowError()
+	if err == nil || !strings.Contains(err.Error(), "thumbnail extraction failed") {
+		t.Fatalf("expected thumbnail branch failure, got %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if thumbAttempts != 1 {
+		t.Fatalf("thumbnail attempts = %d, want 1 (non-retryable)", thumbAttempts)
+	}
+	if transcodeCalls != 1 {
+		t.Fatalf("transcode branch calls = %d, want 1", transcodeCalls)
+	}
+	if reportCalls != 1 {
+		t.Fatalf("ReportTranscodeFailedActivity calls = %d, want 1", reportCalls)
+	}
+	if reportInput.VideoID != "vid_thumb_fail" || !strings.Contains(reportInput.ErrorMessage, "thumbnail extraction failed") {
+		t.Fatalf("unexpected failure report input: %+v", reportInput)
+	}
+	if moderationCalls != 0 {
+		t.Fatalf("moderation activity calls = %d, want 0 after thumbnail failure", moderationCalls)
+	}
+}
+
+func TestVodTranscodeInput_SkipThumbnailsJSONCompatibility(t *testing.T) {
+	encoded, err := json.Marshal(biz.VodTranscodeInput{
+		VideoID:        "vid_skip_json",
+		RawObjectKey:   "raw/x.mp4",
+		SkipThumbnails: true,
+	})
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	text := string(encoded)
+	for _, key := range []string{`"SkipThumbnails":true`, `"skip_thumbnails":true`} {
+		if !strings.Contains(text, key) {
+			t.Fatalf("marshaled input missing %s: %s", key, text)
+		}
+	}
+	for _, raw := range []string{
+		`{"VideoID":"vid_skip_json","RawObjectKey":"raw/x.mp4","SkipThumbnails":true}`,
+		`{"video_id":"vid_skip_json","raw_object_key":"raw/x.mp4","skip_thumbnails":true}`,
+	} {
+		var decoded biz.VodTranscodeInput
+		if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+			t.Fatalf("unmarshal %s failed: %v", raw, err)
+		}
+		if !decoded.SkipThumbnails {
+			t.Fatalf("decoded SkipThumbnails = false for %s", raw)
+		}
+	}
 }

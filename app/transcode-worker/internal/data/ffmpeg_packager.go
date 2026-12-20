@@ -273,6 +273,54 @@ func BuildPackagerArgsWithClearKey(inputMP4s []string, outDir string, enableDRM 
 	}
 
 	args = append(args,
+		"--generate_static_live_mpd",
+		"--segment_duration", "6",
+		"--mpd_output", dashPath,
+		"--hls_master_playlist_output", hlsPath,
+	)
+
+	if enableDRM && keyIDHex != "" && contentKeyHex != "" {
+		protectionSystems := "Widevine,FairPlay"
+		if enableClearKey {
+			protectionSystems = "Widevine,FairPlay,Common"
+		}
+		args = append(args,
+			"--enable_raw_key_encryption",
+			"--protection_scheme", "cbcs",
+			"--clear_lead", "0",
+			"--hls_key_uri", fmt.Sprintf("skd://%s", strings.ToLower(keyIDHex)),
+			"--keys", fmt.Sprintf("label=:key_id=%s:key=%s", strings.ToLower(keyIDHex), strings.ToLower(contentKeyHex)),
+			"--protection_systems", protectionSystems,
+		)
+	}
+	return args, dashPath, hlsPath
+}
+
+// BuildPackagerArgsSeparated builds Shaka Packager arguments where each video
+// rendition is packaged as a video-only stream and at most one dedicated audio
+// rendition is packaged when audioMP4 is non-empty.
+func BuildPackagerArgsSeparated(videoMP4s []string, audioMP4 string, outDir string, enableDRM bool, keyIDHex, contentKeyHex string, enableClearKey bool) ([]string, string, string) {
+	cmafDir := filepath.Join(outDir, "cmaf")
+	dashPath := filepath.Join(cmafDir, "manifest.mpd")
+	hlsPath := filepath.Join(cmafDir, "master.m3u8")
+
+	var args []string
+	for i, mp4 := range videoMP4s {
+		vSeg := filepath.Join(cmafDir, fmt.Sprintf("v%d_$Number$.m4s", i))
+		vInit := filepath.Join(cmafDir, fmt.Sprintf("v%d_init.mp4", i))
+		vPlaylist := fmt.Sprintf("v%d.m3u8", i)
+		args = append(args, fmt.Sprintf("in=%s,stream=video,init_segment=%s,segment_template=%s,playlist_name=%s",
+			mp4, vInit, vSeg, vPlaylist))
+	}
+	if strings.TrimSpace(audioMP4) != "" {
+		aSeg := filepath.Join(cmafDir, "a0_$Number$.m4s")
+		aInit := filepath.Join(cmafDir, "a0_init.mp4")
+		args = append(args, fmt.Sprintf("in=%s,stream=audio,init_segment=%s,segment_template=%s,playlist_name=a0.m3u8,hls_group_id=audio,hls_name=default",
+			audioMP4, aInit, aSeg))
+	}
+
+	args = append(args,
+		"--generate_static_live_mpd",
 		"--segment_duration", "6",
 		"--mpd_output", dashPath,
 		"--hls_master_playlist_output", hlsPath,
@@ -461,6 +509,30 @@ func BuildProductionPackagerArgsWithClearKey(inputMP4s []string, outDir string, 
 		}
 	}
 	args, dashPath, hlsPath := BuildPackagerArgsWithClearKey(inputMP4s, outDir, enableDRM, keyIDHex, contentKeyHex, enableClearKey)
+	return args, dashPath, hlsPath, nil
+}
+
+// BuildProductionPackagerArgsSeparated builds production Shaka Packager
+// arguments for separated video-only renditions plus an optional single audio
+// rendition. DRM key material is derived deterministically when omitted.
+func BuildProductionPackagerArgsSeparated(videoMP4s []string, audioMP4 string, outDir string, enableDRM bool, videoID, keyIDHex, contentKeyHex string, enableClearKey bool) ([]string, string, string, error) {
+	keyIDHex = strings.TrimSpace(keyIDHex)
+	contentKeyHex = strings.TrimSpace(contentKeyHex)
+	if enableDRM {
+		if keyIDHex == "" || contentKeyHex == "" {
+			derivedKeyID, derivedContentKey := DeriveProductionDRMKeys(strings.TrimSpace(videoID))
+			if keyIDHex == "" {
+				keyIDHex = derivedKeyID
+			}
+			if contentKeyHex == "" {
+				contentKeyHex = derivedContentKey
+			}
+		}
+		if !isHex32Bytes(keyIDHex) || !isHex32Bytes(contentKeyHex) {
+			return nil, "", "", fmt.Errorf("shaka packager: drm key_id and content_key must be 16-byte hex strings")
+		}
+	}
+	args, dashPath, hlsPath := BuildPackagerArgsSeparated(videoMP4s, audioMP4, outDir, enableDRM, keyIDHex, contentKeyHex, enableClearKey)
 	return args, dashPath, hlsPath, nil
 }
 

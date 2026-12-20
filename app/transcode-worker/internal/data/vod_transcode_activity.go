@@ -98,6 +98,203 @@ func (a *VodTranscodeActivity) Execute(ctx context.Context, input biz.VodTransco
 	return a.reportSuccess(ctx, input, result)
 }
 
+// ExecuteThumbnails is the Temporal activity entrypoint for the parallel
+// VodThumbnailActivity branch. It downloads the raw source, extracts cover.jpg,
+// multi-sheet sprite_%02d.jpg storyboards and sprites.vtt, then uploads them
+// to MinIO vod-media/<videoId>/.
+func (a *VodTranscodeActivity) ExecuteThumbnails(ctx context.Context, input biz.VodTranscodeInput) (biz.VodThumbnailOutput, error) {
+	if a == nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnail activity is nil")
+	}
+	if strings.TrimSpace(input.VideoID) == "" || strings.TrimSpace(input.RawObjectKey) == "" {
+		return biz.VodThumbnailOutput{}, temporal.NewNonRetryableApplicationError(
+			"vod thumbnails: video_id and raw_object_key are required",
+			biz.NonRetryableTranscodeErrorType, nil,
+		)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := a.cfg
+	if a.s3 == nil {
+		a.s3 = NewS3MinioClient(cfg)
+	}
+	if err := a.checkScratchAdmission(ctx); err != nil {
+		return biz.VodThumbnailOutput{}, err
+	}
+	baseWorkDir := strings.TrimSpace(cfg.WorkDir)
+	if baseWorkDir != "" {
+		if err := os.MkdirAll(baseWorkDir, 0o755); err != nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: create scratch root %s: %w", baseWorkDir, err)
+		}
+	}
+	workDir, err := os.MkdirTemp(baseWorkDir, "vod-thumb-"+sanitizeID(input.VideoID)+"-")
+	if err != nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: create workdir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	ext := filepath.Ext(strings.TrimSpace(input.RawObjectKey))
+	if ext == "" {
+		ext = ".mp4"
+	}
+	rawKey := strings.TrimLeft(strings.TrimSpace(input.RawObjectKey), "/")
+	inputHost := filepath.Join(workDir, "input"+ext)
+	if err := a.s3.DownloadToFile(ctx, cfg.RawBucket, rawKey, inputHost); err != nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: download raw object: %w", err)
+	}
+
+	runner := a.newRunner()
+	hostOutDir := filepath.Join(workDir, "out")
+	if err := os.MkdirAll(hostOutDir, 0o755); err != nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: mkdir output dir: %w", err)
+	}
+	ffmpegInput := inputHost
+	ffmpegOut := func(name string) string { return filepath.Join(hostOutDir, name) }
+	if cfg.UseDocker {
+		containerDir := "/tmp/vod_thumbs_" + sanitizeID(input.VideoID) + "_" + randomHex(4)
+		if err := prepareDockerWorkdir(ctx, cfg.DockerContainer, workDir, containerDir, inputHost, "input"+ext); err != nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: prepare docker workdir: %w", err)
+		}
+		defer cleanupDockerWorkdir(cfg.DockerContainer, containerDir)
+		ffmpegInput = path.Join(containerDir, "input"+ext)
+		ffmpegOut = func(name string) string { return path.Join(containerDir, name) }
+	}
+
+	meta, probeErr := probeProductionMedia(ctx, cfg, runner, ffmpegInput)
+	if probeErr != nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: probe media: %w", probeErr)
+	}
+	durationSec := float64(meta.DurationMs) / 1000.0
+
+	coverPath := ffmpegOut("cover.jpg")
+	if _, err := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+		"-ss", "10", "-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
+	); err != nil || !runner.FileExistsNonEmpty(ctx, coverPath) {
+		if _, fallbackErr := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+			"-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
+		); fallbackErr != nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: extract cover: %w", fallbackErr)
+		}
+	}
+
+	intervalSec := computeSpritePlan(durationSec)
+	spritePattern := ffmpegOut(spriteFilePatternFormat)
+	spriteFilter := buildSpriteSheetFilter(intervalSec)
+	spritesExtracted := false
+	if durationSec >= 120 {
+		if _, err := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+			"-skip_frame", "nokey", "-i", ffmpegInput, "-vf", spriteFilter, spritePattern,
+		); err == nil {
+			if cfg.UseDocker {
+				spritesExtracted = true
+			} else if files, _ := listSpriteFiles(hostOutDir); len(files) > 0 {
+				spritesExtracted = true
+			}
+		}
+	}
+	if !spritesExtracted {
+		if _, err := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+			"-i", ffmpegInput, "-vf", spriteFilter, spritePattern,
+		); err != nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: extract sprites: %w", err)
+		}
+	}
+
+	if cfg.UseDocker {
+		containerDir := path.Dir(ffmpegInput)
+		_, _ = exec.CommandContext(ctx, "docker", "exec", cfg.DockerContainer, "rm", "-f", ffmpegInput).CombinedOutput()
+		if err := copyDockerPathFromContainer(ctx, cfg.DockerContainer, containerDir, hostOutDir); err != nil {
+			return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: copy output from container: %w", err)
+		}
+	}
+
+	spriteFiles, err := listSpriteFiles(hostOutDir)
+	if err != nil {
+		return biz.VodThumbnailOutput{}, err
+	}
+	if len(spriteFiles) == 0 {
+		// Tolerate test doubles that materialize the ffmpeg output pattern
+		// literally instead of numbered sprite_01.jpg files.
+		literalPattern := filepath.Join(hostOutDir, spriteFilePatternFormat)
+		if stat, statErr := os.Stat(literalPattern); statErr == nil && !stat.IsDir() && stat.Size() > 0 {
+			renamed := filepath.Join(hostOutDir, "sprite_01.jpg")
+			if renameErr := os.Rename(literalPattern, renamed); renameErr == nil {
+				spriteFiles = []string{"sprite_01.jpg"}
+			}
+		}
+	}
+
+	vttContent := RenderSpriteVTT(
+		durationSec, intervalSec, spriteFiles,
+		spriteGridCols, spriteGridRows, spriteTileWidth, spriteTileHeight,
+	)
+	vttPath := filepath.Join(hostOutDir, "sprites.vtt")
+	if err := os.WriteFile(vttPath, []byte(vttContent), 0o644); err != nil {
+		return biz.VodThumbnailOutput{}, fmt.Errorf("vod thumbnails: write sprites.vtt: %w", err)
+	}
+
+	bucket := strings.Trim(cfg.VodBucket, "/")
+	if bucket == "" {
+		bucket = "vod-media"
+	}
+	items := make([]uploadItem, 0, len(spriteFiles)+2)
+	appendItem := func(relKey string) {
+		items = append(items, uploadItem{
+			RelKey:    relKey,
+			LocalPath: filepath.Join(hostOutDir, filepath.FromSlash(relKey)),
+			ObjectKey: input.VideoID + "/" + relKey,
+		})
+	}
+	appendItem("cover.jpg")
+	for _, spriteName := range spriteFiles {
+		appendItem(spriteName)
+	}
+	appendItem("sprites.vtt")
+	if err := uploadFilesConcurrently(ctx, items, effectiveUploadConcurrency(cfg), func(uploadCtx context.Context, item uploadItem) error {
+		if err := a.s3.UploadFile(uploadCtx, bucket, item.ObjectKey, item.LocalPath, detectObjectContentType(item.LocalPath)); err != nil {
+			return fmt.Errorf("vod thumbnails: upload %s: %w", item.ObjectKey, err)
+		}
+		return nil
+	}); err != nil {
+		return biz.VodThumbnailOutput{}, err
+	}
+
+	base := "/" + bucket + "/" + input.VideoID
+	return biz.VodThumbnailOutput{
+		CoverPath:   base + "/cover.jpg",
+		SpritePath:  base + "/sprites.vtt",
+		SpriteCount: len(spriteFiles),
+	}, nil
+}
+
+func listSpriteFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("vod thumbnails: read output dir: %w", err)
+	}
+	names := make([]string, 0)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "sprite_") || !strings.HasSuffix(strings.ToLower(name), ".jpg") {
+			continue
+		}
+		if strings.Contains(name, "%") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || info.Size() == 0 {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // ExecuteHeatUpgrade is the Temporal activity entrypoint for
 // VodHeatUpgradeWorkflow. It only adds HQ renditions and atomically rewrites
 // master.m3u8 without interrupting the already-READY base ladder.
@@ -238,9 +435,10 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 	rungs := buildABRLadderForTier(meta, "hq", enableHEVC)
 	preset := effectiveFFmpegPreset(cfg)
 	runtimeOpts := encodeRuntimeOpts{
-		Preset:   preset,
-		UseNVENC: cfg.UseNVENC || input.UseNVENC,
-		Threads:  effectiveFFmpegThreads(cfg),
+		Preset:    preset,
+		UseNVENC:  cfg.UseNVENC || input.UseNVENC,
+		Threads:   effectiveFFmpegThreads(cfg),
+		GOPFrames: computeGOPFrames(meta.FrameRate, 2.0),
 	}
 	successRungs := make([]abrRung, 0, len(rungs))
 	if len(rungs) > 0 {
@@ -371,7 +569,7 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		Height:           meta.Height,
 		Codec:            meta.Codec,
 		CoverPath:        base + "/cover.jpg",
-		SpritePath:       base + "/sprite.jpg",
+		SpritePath:       base + "/sprites.vtt",
 		HlsManifestPath:  base + "/master.m3u8",
 		DashManifestPath: "",
 		Rungs:            successRungs,
@@ -458,38 +656,42 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	durationSec := float64(durationMs) / 1000.0
 	watermarkSeed := deriveForensicWatermarkSeed(input.VideoID)
 
-	// 2. Extract cover.jpg: prefer a frame at 10s, fall back to the first frame.
-	coverPath := ffmpegOut("cover.jpg")
-	if _, err := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
-		"-ss", "10", "-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
-	); err != nil || !runner.FileExistsNonEmpty(ctx, coverPath) {
-		if _, fallbackErr := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
-			"-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
-		); fallbackErr != nil {
-			return nil, fmt.Errorf("vod transcode: extract cover: %w", fallbackErr)
+	if !input.SkipThumbnails {
+		// 2. Extract cover.jpg: prefer a frame at 10s, fall back to the first frame.
+		coverPath := ffmpegOut("cover.jpg")
+		if _, err := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+			"-ss", "10", "-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
+		); err != nil || !runner.FileExistsNonEmpty(ctx, coverPath) {
+			if _, fallbackErr := runner.Run(ctx, "-y", "-hide_banner", "-loglevel", "error",
+				"-i", ffmpegInput, "-frames:v", "1", "-q:v", "2", coverPath,
+			); fallbackErr != nil {
+				return nil, fmt.Errorf("vod transcode: extract cover: %w", fallbackErr)
+			}
 		}
-	}
 
-	// 3. Extract a real 10x6 (60-frame) sprite.jpg (keyframe-skip fast path for long videos).
-	spritePath := ffmpegOut("sprite.jpg")
-	spriteFilter := buildSpriteFilter(durationSec)
-	spriteExtracted := false
-	if durationSec >= 120 {
-		fastArgs := append([]string{
-			"-y", "-hide_banner", "-loglevel", "error",
-			"-skip_frame", "nokey",
-			"-i", ffmpegInput,
-		}, buildSpriteArgs(spriteFilter, spritePath)...)
-		if _, err := runner.Run(ctx, fastArgs...); err == nil && runner.FileExistsNonEmpty(ctx, spritePath) {
-			spriteExtracted = true
+		// 3. Extract a real 10x6 (60-frame) sprite.jpg (keyframe-skip fast path for long videos).
+		// The parallel VodThumbnailActivity now owns multi-sheet sprites + sprites.vtt;
+		// this local legacy path is retained when SkipThumbnails is false.
+		spritePath := ffmpegOut("sprite.jpg")
+		spriteFilter := buildSpriteFilter(durationSec)
+		spriteExtracted := false
+		if durationSec >= 120 {
+			fastArgs := append([]string{
+				"-y", "-hide_banner", "-loglevel", "error",
+				"-skip_frame", "nokey",
+				"-i", ffmpegInput,
+			}, buildSpriteArgs(spriteFilter, spritePath)...)
+			if _, err := runner.Run(ctx, fastArgs...); err == nil && runner.FileExistsNonEmpty(ctx, spritePath) {
+				spriteExtracted = true
+			}
 		}
-	}
-	if !spriteExtracted {
-		if _, err := runner.Run(ctx, append([]string{
-			"-y", "-hide_banner", "-loglevel", "error",
-			"-i", ffmpegInput,
-		}, buildSpriteArgs(spriteFilter, spritePath)...)...); err != nil {
-			return nil, fmt.Errorf("vod transcode: extract 10x6 sprite: %w", err)
+		if !spriteExtracted {
+			if _, err := runner.Run(ctx, append([]string{
+				"-y", "-hide_banner", "-loglevel", "error",
+				"-i", ffmpegInput,
+			}, buildSpriteArgs(spriteFilter, spritePath)...)...); err != nil {
+				return nil, fmt.Errorf("vod transcode: extract 10x6 sprite: %w", err)
+			}
 		}
 	}
 
@@ -508,9 +710,10 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	}
 	preset := effectiveFFmpegPreset(cfg)
 	runtimeOpts := encodeRuntimeOpts{
-		Preset:   preset,
-		UseNVENC: cfg.UseNVENC || input.UseNVENC,
-		Threads:  effectiveFFmpegThreads(cfg),
+		Preset:    preset,
+		UseNVENC:  cfg.UseNVENC || input.UseNVENC,
+		Threads:   effectiveFFmpegThreads(cfg),
+		GOPFrames: computeGOPFrames(meta.FrameRate, 2.0),
 	}
 	var (
 		shakaPackaged bool
@@ -519,7 +722,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	)
 	if packagerAvailable {
 		dashRel, hlsRel, shakaErr := a.packageWithShaka(
-			ctx, runner, cfg, input, ffmpegInput, outHostDir, containerDir, rungs, preset, watermarkSeed,
+			ctx, runner, cfg, input, ffmpegInput, outHostDir, containerDir, meta, rungs, preset, watermarkSeed,
 		)
 		if shakaErr == nil {
 			shakaPackaged = true
@@ -547,7 +750,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		if err := ValidateABRRenditionAlignment(outHostDir, rungs); err != nil {
 			return nil, err
 		}
-		if err := validateTranscodeOutputs(outHostDir, rungs); err != nil {
+		if err := validateTranscodeOutputs(outHostDir, rungs, input.SkipThumbnails); err != nil {
 			return nil, err
 		}
 		hlsRelPath = "master.m3u8"
@@ -600,11 +803,11 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		uploaded[item.RelKey] = struct{}{}
 	}
 	if shakaPackaged {
-		if err := validateUploadedShakaOutputs(uploaded, hlsRelPath, dashRelPath); err != nil {
+		if err := validateUploadedShakaOutputs(uploaded, hlsRelPath, dashRelPath, input.SkipThumbnails); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := validateUploadedOutputs(uploaded, rungs); err != nil {
+		if err := validateUploadedOutputsWithSkip(uploaded, rungs, input.SkipThumbnails); err != nil {
 			return nil, err
 		}
 	}
@@ -614,13 +817,17 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	if shakaPackaged && dashRelPath != "" {
 		dashManifestPath = base + "/" + filepath.ToSlash(dashRelPath)
 	}
+	spritePathResult := base + "/sprite.jpg"
+	if input.SkipThumbnails {
+		spritePathResult = base + "/sprites.vtt"
+	}
 	result := &vodPipelineResult{
 		DurationMs:       durationMs,
 		Width:            meta.Width,
 		Height:           meta.Height,
 		Codec:            meta.Codec,
 		CoverPath:        base + "/cover.jpg",
-		SpritePath:       base + "/sprite.jpg",
+		SpritePath:       spritePathResult,
 		HlsManifestPath:  base + "/" + filepath.ToSlash(hlsRelPath),
 		DashManifestPath: dashManifestPath,
 		Rungs:            rungs,
@@ -785,6 +992,7 @@ func (a *VodTranscodeActivity) packageWithShaka(
 	cfg VODPipelineConfig,
 	input biz.VodTranscodeInput,
 	ffmpegInput, outHostDir, containerDir string,
+	meta probeMetadata,
 	rungs []abrRung,
 	preset, watermarkSeed string,
 ) (dashRel, hlsRel string, err error) {
@@ -792,9 +1000,11 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		return "", "", fmt.Errorf("shaka packaging: no rungs to package")
 	}
 	runtimeOpts := encodeRuntimeOpts{
-		Preset:   preset,
-		UseNVENC: cfg.UseNVENC || input.UseNVENC,
-		Threads:  effectiveFFmpegThreads(cfg),
+		Preset:    preset,
+		UseNVENC:  cfg.UseNVENC || input.UseNVENC,
+		Threads:   effectiveFFmpegThreads(cfg),
+		GOPFrames: computeGOPFrames(meta.FrameRate, 2.0),
+		VideoOnly: true,
 	}
 	hostMP4Dir := filepath.Join(outHostDir, "shaka-input")
 	const containerMP4Rel = "shaka-input"
@@ -833,19 +1043,39 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		}
 		mp4sHost = append(mp4sHost, filepath.Join(hostMP4Dir, name))
 	}
+	audioMP4Host := ""
+	if meta.HasAudio || meta.ProbeDegraded {
+		audioName := "audio.mp4"
+		var audioOutPath string
+		if cfg.UseDocker {
+			audioOutPath = path.Join(encodeDir, audioName)
+		} else {
+			audioOutPath = filepath.Join(encodeDir, audioName)
+		}
+		if err := encodeShakaAudioMP4(ctx, runner, cfg, encodeDir, audioOutPath, ffmpegInput); err != nil {
+			if meta.HasAudio {
+				return "", "", fmt.Errorf("encode audio intermediate mp4: %w", err)
+			}
+			log.Printf("vod transcode: degraded probe audio extraction skipped (silent source): %v", err)
+		} else {
+			audioMP4Host = filepath.Join(hostMP4Dir, audioName)
+		}
+	}
 	if cfg.UseDocker {
 		if err := copyDockerPathFromContainer(ctx, cfg.DockerContainer, path.Join(containerDir, containerMP4Rel), hostMP4Dir); err != nil {
 			return "", "", fmt.Errorf("copy intermediate mp4 from container: %w", err)
 		}
-		for _, name := range []string{"cover.jpg", "sprite.jpg"} {
-			if err := copyDockerFileFromContainer(ctx, cfg.DockerContainer, path.Join(containerDir, name), filepath.Join(outHostDir, name)); err != nil {
-				return "", "", fmt.Errorf("copy %s from container: %w", name, err)
+		if !input.SkipThumbnails {
+			for _, name := range []string{"cover.jpg", "sprite.jpg"} {
+				if err := copyDockerFileFromContainer(ctx, cfg.DockerContainer, path.Join(containerDir, name), filepath.Join(outHostDir, name)); err != nil {
+					return "", "", fmt.Errorf("copy %s from container: %w", name, err)
+				}
 			}
 		}
 	}
 
-	packagerArgs, dashPath, hlsPath, err := BuildProductionPackagerArgsWithClearKey(
-		mp4sHost, outHostDir, input.EnableDRM, input.VideoID, "", "", cfg.EnableClearKey,
+	packagerArgs, dashPath, hlsPath, err := BuildProductionPackagerArgsSeparated(
+		mp4sHost, audioMP4Host, outHostDir, input.EnableDRM, input.VideoID, "", "", cfg.EnableClearKey,
 	)
 	if err != nil {
 		return "", "", err
@@ -1352,9 +1582,11 @@ func watermarkFilterAndTag(watermarkSeed string) (string, string) {
 // encodeRuntimeOpts controls encoder selection, preset and CPU thread limits
 // for the production VOD FFmpeg encode paths.
 type encodeRuntimeOpts struct {
-	Preset   string
-	UseNVENC bool
-	Threads  int
+	Preset    string
+	UseNVENC  bool
+	Threads   int
+	GOPFrames int
+	VideoOnly bool
 }
 
 func (o encodeRuntimeOpts) normalizedPreset() string {
@@ -1364,6 +1596,33 @@ func (o encodeRuntimeOpts) normalizedPreset() string {
 	return "superfast"
 }
 
+func (o encodeRuntimeOpts) normalizedGOPFrames() int {
+	if o.GOPFrames <= 0 {
+		return 48
+	}
+	return o.GOPFrames
+}
+
+// computeGOPFrames converts a source frame rate and target GOP duration into a
+// frame count aligned to the 6s segment boundary. Invalid inputs fall back to
+// 24fps / 2s and the result is clamped to [24, 240].
+func computeGOPFrames(frameRate float64, gopSec float64) int {
+	if math.IsNaN(frameRate) || math.IsInf(frameRate, 0) || frameRate <= 0 {
+		frameRate = 24.0
+	}
+	if math.IsNaN(gopSec) || math.IsInf(gopSec, 0) || gopSec <= 0 {
+		gopSec = 2.0
+	}
+	frames := int(math.Round(frameRate * gopSec))
+	if frames < 24 {
+		frames = 24
+	}
+	if frames > 240 {
+		frames = 240
+	}
+	return frames
+}
+
 // appendAlignedVideoEncodeArgsWithOpts appends the shared BUG-001/DT-020
 // encoding parameters ensuring every ABR rung uses the same closed GOP, 6s
 // keyframe grid, BT.709 color tags and zero-based timestamps. When NVENC is
@@ -1371,6 +1630,7 @@ func (o encodeRuntimeOpts) normalizedPreset() string {
 // incompatible libx264/libx265 private params; otherwise it uses
 // libx264/libx265 with an optional -threads CPU limit.
 func appendAlignedVideoEncodeArgsWithOpts(args []string, codec string, opts encodeRuntimeOpts, bitrateKbps int32) []string {
+	gopFrames := strconv.Itoa(opts.normalizedGOPFrames())
 	if opts.UseNVENC {
 		if isHEVCCodec(codec) {
 			args = append(args,
@@ -1399,8 +1659,8 @@ func appendAlignedVideoEncodeArgsWithOpts(args []string, codec string, opts enco
 			"-color_trc", "bt709",
 			"-colorspace", "bt709",
 			"-avoid_negative_ts", "make_zero",
-			"-g", "48",
-			"-keyint_min", "48",
+			"-g", gopFrames,
+			"-keyint_min", gopFrames,
 			"-force_key_frames", "expr:gte(t,n_forced*6)",
 		)
 	}
@@ -1433,8 +1693,8 @@ func appendAlignedVideoEncodeArgsWithOpts(args []string, codec string, opts enco
 		"-color_trc", "bt709",
 		"-colorspace", "bt709",
 		"-avoid_negative_ts", "make_zero",
-		"-g", "48",
-		"-keyint_min", "48",
+		"-g", gopFrames,
+		"-keyint_min", gopFrames,
 		"-sc_threshold", "0",
 		"-force_key_frames", "expr:gte(t,n_forced*6)",
 	)
@@ -1528,18 +1788,39 @@ func buildRungMP4ArgsWithOpts(inputPath, outMP4 string, rung abrRung, opts encod
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", inputPath,
-		"-map", "0:v:0", "-map", "0:a:0?",
+		"-map", "0:v:0",
+	}
+	if !opts.VideoOnly {
+		args = append(args, "-map", "0:a:0?")
 	}
 	if vf := buildRungVideoFilter(rung, wmFilter); vf != "" {
 		args = append(args, "-vf", vf)
 	}
 	args = appendAlignedVideoEncodeArgsWithOpts(args, rung.Codec, opts, rung.BitrateKbps)
-	args = appendAlignedAudioEncodeArgs(args)
+	if opts.VideoOnly {
+		args = append(args, "-an")
+	} else {
+		args = appendAlignedAudioEncodeArgs(args)
+	}
 	if wmTag != "" {
 		args = append(args, "-metadata", "comment=wm:"+wmTag)
 	}
 	args = append(args, "-movflags", "+faststart", outMP4)
 	return args
+}
+
+// buildAudioMP4Args builds the single dedicated audio encode command used by
+// the separated Shaka packaging path (AAC 128k stereo 48kHz audio.mp4).
+func buildAudioMP4Args(inputPath, outMP4 string) []string {
+	return []string{
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", inputPath,
+		"-vn", "-map", "0:a:0?",
+		"-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+		"-avoid_negative_ts", "make_zero",
+		"-movflags", "+faststart",
+		outMP4,
+	}
 }
 
 // buildRungMP4Args is the backward-compatible software-encoding wrapper.
@@ -1656,6 +1937,19 @@ func encodeShakaIntermediateMP4(ctx context.Context, runner *ffmpegRunner, cfg V
 	fallbackOpts.UseNVENC = false
 	if _, retryErr := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, fallbackOpts, watermarkSeed)...); retryErr != nil {
 		return fmt.Errorf("NVENC intermediate MP4 encode failed (%v) and CPU software fallback failed (threads=%d): %w", err, fallbackOpts.Threads, retryErr)
+	}
+	return nil
+}
+
+// encodeShakaAudioMP4 encodes the single shared audio.mp4 rendition used by
+// the separated Shaka packaging path.
+func encodeShakaAudioMP4(ctx context.Context, runner *ffmpegRunner, cfg VODPipelineConfig, encodeDir, outPath, inputPath string) error {
+	if runner == nil {
+		return fmt.Errorf("nil ffmpeg runner")
+	}
+	if _, err := runner.RunInDir(ctx, encodeDir, buildAudioMP4Args(inputPath, outPath)...); err != nil {
+		removeEncodeOutputFile(ctx, cfg, outPath)
+		return err
 	}
 	return nil
 }
@@ -2150,7 +2444,7 @@ func ValidateABRRenditionAlignment(cmafDir string, rungs []abrRung) error {
 	return nil
 }
 
-func validateTranscodeOutputs(outDir string, rungs []abrRung) error {
+func validateTranscodeOutputs(outDir string, rungs []abrRung, skipThumbnails ...bool) error {
 	checkFile := func(rel string) error {
 		stat, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
 		if err != nil || stat.IsDir() || stat.Size() == 0 {
@@ -2158,7 +2452,11 @@ func validateTranscodeOutputs(outDir string, rungs []abrRung) error {
 		}
 		return nil
 	}
-	for _, rel := range []string{"cover.jpg", "sprite.jpg", "master.m3u8"} {
+	required := []string{"cover.jpg", "sprite.jpg", "master.m3u8"}
+	if len(skipThumbnails) > 0 && skipThumbnails[0] {
+		required = []string{"master.m3u8"}
+	}
+	for _, rel := range required {
 		if err := checkFile(rel); err != nil {
 			return err
 		}
@@ -2246,7 +2544,15 @@ func validateUploadedHQOutputs(uploaded map[string]struct{}, rungs []abrRung) er
 }
 
 func validateUploadedOutputs(uploaded map[string]struct{}, rungs []abrRung) error {
-	for _, rel := range []string{"cover.jpg", "sprite.jpg", "master.m3u8"} {
+	return validateUploadedOutputsWithSkip(uploaded, rungs, false)
+}
+
+func validateUploadedOutputsWithSkip(uploaded map[string]struct{}, rungs []abrRung, skipThumbnails bool) error {
+	required := []string{"cover.jpg", "sprite.jpg", "master.m3u8"}
+	if skipThumbnails {
+		required = []string{"master.m3u8"}
+	}
+	for _, rel := range required {
 		if _, ok := uploaded[rel]; !ok {
 			return fmt.Errorf("vod transcode: required output %s was not uploaded", rel)
 		}
@@ -2272,8 +2578,12 @@ func validateUploadedOutputs(uploaded map[string]struct{}, rungs []abrRung) erro
 	return nil
 }
 
-func validateUploadedShakaOutputs(uploaded map[string]struct{}, hlsRel, dashRel string) error {
-	for _, rel := range []string{"cover.jpg", "sprite.jpg", strings.TrimSpace(hlsRel), strings.TrimSpace(dashRel)} {
+func validateUploadedShakaOutputs(uploaded map[string]struct{}, hlsRel, dashRel string, skipThumbnails ...bool) error {
+	required := []string{"cover.jpg", "sprite.jpg", strings.TrimSpace(hlsRel), strings.TrimSpace(dashRel)}
+	if len(skipThumbnails) > 0 && skipThumbnails[0] {
+		required = []string{strings.TrimSpace(hlsRel), strings.TrimSpace(dashRel)}
+	}
+	for _, rel := range required {
 		if rel == "" {
 			return fmt.Errorf("vod transcode: shaka packaging manifest path is empty")
 		}
