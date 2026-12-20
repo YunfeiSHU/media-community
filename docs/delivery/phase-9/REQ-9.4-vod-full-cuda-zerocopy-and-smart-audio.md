@@ -1,8 +1,8 @@
 # REQ-9.4: 全链路 CUDA 显存零拷贝转码管线（NVDEC + `scale_cuda` + `overlay_cuda` + 智能音频 `-c:a copy`）
 
 - **阶段**: Phase 9 — 点播链路生产级对齐
-- **状态**: In Progress
-- **负责人**: Master (Antigravity) 调研、真机验证与验收 / Worker (DeepSeek Harness) 实现
+- **状态**: Completed (`e7f0b43`)
+- **负责人**: Master (Antigravity) 调研、真机验证与验收 / Worker (DeepSeek Harness `c18252a1-c004-44d5-918d-dfac81d1a4c4`) 实现
 - **涉及服务**: `app/transcode-worker`
 
 ## 1. 背景与实测诊断
