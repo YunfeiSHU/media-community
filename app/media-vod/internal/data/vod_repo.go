@@ -78,6 +78,8 @@ var _ biz.OptionalVideoFingerprintStore = (*MemoryVodRepo)(nil)
 var _ biz.OptionalVideoDeleter = (*MemoryVodRepo)(nil)
 var _ biz.HQUpgradeReleaseStore = (*MemoryVodRepo)(nil)
 var _ biz.StuckVideoReaperStore = (*MemoryVodRepo)(nil)
+var _ biz.OptionalInFlightVideoFinder = (*MemoryVodRepo)(nil)
+var _ biz.OptionalInFlightVideoFinder = (*PostgresVodRepo)(nil)
 
 func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string, sizeBytes int64) (*vodv1.VideoAsset, error) {
 	if sizeBytes <= 0 {
@@ -101,6 +103,36 @@ func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string, sizeByt
 		return proto.Clone(v).(*vodv1.VideoAsset), nil
 	}
 	return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for sha256 and size")
+}
+
+func (r *MemoryVodRepo) FindInFlightByOwnerSHA256(_ context.Context, ownerUID, sha string, sizeBytes int64) (*vodv1.VideoAsset, error) {
+	ownerUID = strings.TrimSpace(ownerUID)
+	sha = strings.TrimSpace(sha)
+	if ownerUID == "" || sha == "" || sizeBytes <= 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no in-flight video for owner, fingerprint and size")
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	candidates := r.shaIndex[sha]
+	if len(candidates) == 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no in-flight video for sha256")
+	}
+	for vid := range candidates {
+		v, exists := r.videos[vid]
+		if !exists || v.GetOwnerUid() != ownerUID {
+			continue
+		}
+		status := v.GetStatus()
+		if status != vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING && status != vodv1.VideoStatus_VIDEO_STATUS_AUDITING {
+			continue
+		}
+		storedSize, hasSize := r.videoSizes[vid]
+		if !hasSize || storedSize <= 0 || storedSize != sizeBytes {
+			continue
+		}
+		return proto.Clone(v).(*vodv1.VideoAsset), nil
+	}
+	return nil, commonv1.ErrorErrorReasonVideoNotFound("no in-flight video for owner, sha256 and size")
 }
 
 func (r *MemoryVodRepo) CreateVideo(_ context.Context, asset *vodv1.VideoAsset) error {

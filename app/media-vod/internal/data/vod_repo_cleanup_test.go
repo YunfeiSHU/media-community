@@ -8,6 +8,7 @@ import (
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
+	"github.com/media-project/media-project/app/media-vod/internal/biz"
 )
 
 func createTestVideo(t *testing.T, repo *MemoryVodRepo, videoID string, status vodv1.VideoStatus) {
@@ -206,5 +207,83 @@ func TestMemoryVodRepo_FindReadyBySHA256RequiresSize(t *testing.T) {
 		if _, err := repo.FindReadyBySHA256(ctx, "s1:abc", size); !commonv1.IsErrorReasonVideoNotFound(err) {
 			t.Fatalf("size=%d must not hit, got %v", size, err)
 		}
+	}
+}
+
+func TestMemoryVodRepo_FindInFlightByOwnerSHA256AndCreateUploadSession(t *testing.T) {
+	t.Setenv("MINIO_INSECURE_DEV_DEFAULTS", "true")
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	signer := NewMinioStorageSigner()
+	wf := NewLocalTemporalClient()
+	uc := biz.NewVodUsecase(repo, signer, wf)
+
+	createTestVideo(t, repo, "vid_inflight_1", vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING)
+	if err := repo.SetVideoFingerprint(ctx, "vid_inflight_1", "s1:deadbeef", 4096); err != nil {
+		t.Fatalf("SetVideoFingerprint failed: %v", err)
+	}
+
+	// Same owner + fingerprint + size in TRANSCODING attaches without creating a new upload.
+	resp, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+		OwnerUid:  "owner_gc",
+		Title:     "EP02",
+		Filename:  "2.mp4",
+		SizeBytes: 4096,
+		Sha256:    "s1:deadbeef",
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession failed: %v", err)
+	}
+	if resp.GetVideoId() != "vid_inflight_1" || !resp.GetInstantHit() || !resp.GetResumed() || resp.GetUploadUrl() != "" {
+		t.Fatalf("expected in-flight attach for same owner, got %+v", resp)
+	}
+
+	// Different owner must NOT attach to another user's in-flight unverified job.
+	otherResp, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+		OwnerUid:  "other_owner",
+		Title:     "EP02",
+		Filename:  "2.mp4",
+		SizeBytes: 4096,
+		Sha256:    "s1:deadbeef",
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession for other owner failed: %v", err)
+	}
+	if otherResp.GetVideoId() == "vid_inflight_1" || otherResp.GetInstantHit() {
+		t.Fatalf("other owner must not attach to in-flight video, got %+v", otherResp)
+	}
+
+	// Same owner with different size must NOT attach.
+	diffSizeResp, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+		OwnerUid:  "owner_gc",
+		Title:     "EP02",
+		Filename:  "2.mp4",
+		SizeBytes: 8192,
+		Sha256:    "s1:deadbeef",
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession with different size failed: %v", err)
+	}
+	if diffSizeResp.GetVideoId() == "vid_inflight_1" || diffSizeResp.GetInstantHit() {
+		t.Fatalf("different size must not attach, got %+v", diffSizeResp)
+	}
+
+	// Fallback fingerprint (fb:) must NEVER attach.
+	createTestVideo(t, repo, "vid_inflight_fb", vodv1.VideoStatus_VIDEO_STATUS_AUDITING)
+	if err := repo.SetVideoFingerprint(ctx, "vid_inflight_fb", "fb:1234", 4096); err != nil {
+		t.Fatalf("SetVideoFingerprint failed: %v", err)
+	}
+	fbResp, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+		OwnerUid:  "owner_gc",
+		Title:     "EP02",
+		Filename:  "2.mp4",
+		SizeBytes: 4096,
+		Sha256:    "fb:1234",
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession with fb: failed: %v", err)
+	}
+	if fbResp.GetVideoId() == "vid_inflight_fb" || fbResp.GetInstantHit() {
+		t.Fatalf("fb: fingerprint must never attach, got %+v", fbResp)
 	}
 }

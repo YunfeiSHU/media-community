@@ -496,11 +496,19 @@ export function VodUploadStudioPage({
         throw new Error('BFF 未返回 videoId');
       }
       if (uploadSession.instantHit) {
-        push({
-          tone: 'success',
-          title: 'SHA256 秒传命中',
-          message: '云端已存在相同分片，跳过重复上传',
-        });
+        if (uploadSession.resumed) {
+          push({
+            tone: 'info',
+            title: '相同视频正在转码/审核中',
+            message: `已复用进行中任务（${uploadSession.videoId}），跳过重复上传与转码`,
+          });
+        } else {
+          push({
+            tone: 'success',
+            title: 'SHA256 秒传命中',
+            message: '云端已存在相同分片，跳过重复上传',
+          });
+        }
       }
     } catch (error) {
       if (!mountedRef.current) {
@@ -553,9 +561,17 @@ export function VodUploadStudioPage({
       : 0;
 
     if (uploadSession.instantHit && uploadSession.uploadUrl === '') {
+      setUploadProgress(100);
+      if (uploadSession.resumed) {
+        // Attached to an existing in-flight TRANSCODING/AUDITING job for the
+        // same owner + fingerprint + size; skip PUT and resume polling status.
+        setPipelineProgress(statusToPipelinePercent('transcoding'));
+        setCurrentVideoStatus('transcoding');
+        setUploadPhase('pipeline');
+        return;
+      }
       // Backend already has a READY asset with this fingerprint; skip PUT and
       // verify via the real list endpoint.
-      setUploadProgress(100);
       setPipelineProgress(statusToPipelinePercent('ready'));
       setCurrentVideoStatus('ready');
       setUploadPhase('pipeline');

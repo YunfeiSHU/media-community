@@ -60,6 +60,14 @@ type OptionalVideoDeleter interface {
 	DeleteUploadingVideo(ctx context.Context, videoID string) error
 }
 
+// OptionalInFlightVideoFinder is an optional extension implemented by durable
+// repos that can locate an in-flight TRANSCODING or AUDITING video belonging to
+// the same owner with the same fingerprint and declared size, preventing
+// duplicate uploads and double transcoding while a job is already running.
+type OptionalInFlightVideoFinder interface {
+	FindInFlightByOwnerSHA256(ctx context.Context, ownerUID, sha256 string, sizeBytes int64) (*vodv1.VideoAsset, error)
+}
+
 // UploadSessionGCStore is an optional extension implemented by durable repos
 // that can purge expired, incomplete upload sessions.
 type UploadSessionGCStore interface {
@@ -202,6 +210,15 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 				VideoId:    existing.GetVideoId(),
 				InstantHit: true,
 			}, nil
+		}
+		if finder, ok := uc.repo.(OptionalInFlightVideoFinder); ok {
+			if inFlight, err := finder.FindInFlightByOwnerSHA256(ctx, req.GetOwnerUid(), sha256Value, req.GetSizeBytes()); err == nil && inFlight != nil {
+				return &vodv1.CreateUploadSessionResponse{
+					VideoId:    inFlight.GetVideoId(),
+					InstantHit: true,
+					Resumed:    true,
+				}, nil
+			}
 		}
 	}
 

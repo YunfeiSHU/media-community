@@ -108,6 +108,42 @@ func (r *PostgresVodRepo) FindReadyBySHA256(ctx context.Context, sha256 string, 
 	return asset, nil
 }
 
+// FindInFlightByOwnerSHA256 locates an existing TRANSCODING or AUDITING video
+// for the same owner, fingerprint and declared file size so duplicate uploads
+// attach to the active pipeline instead of consuming double transcode compute.
+func (r *PostgresVodRepo) FindInFlightByOwnerSHA256(ctx context.Context, ownerUID, sha256 string, sizeBytes int64) (*vodv1.VideoAsset, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("vod: postgres pool is not configured")
+	}
+	ownerUID = strings.TrimSpace(ownerUID)
+	sha256 = strings.TrimSpace(sha256)
+	if ownerUID == "" || sha256 == "" || sizeBytes <= 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no in-flight video for owner, fingerprint and size")
+	}
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+vodVideoColumns+` FROM vod.videos
+		 WHERE owner_uid = $1 AND sha256 = $2 AND size_bytes = $3 AND status IN ($4, $5)
+		 ORDER BY updated_at DESC
+		 LIMIT 1`,
+		ownerUID,
+		sha256,
+		sizeBytes,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_AUDITING),
+	)
+	asset, err := scanVodVideo(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonVideoNotFound("no in-flight video for sha256")
+		}
+		return nil, fmt.Errorf("vod: find in-flight video by sha256: %w", err)
+	}
+	if err := r.loadProfiles(ctx, asset); err != nil {
+		return nil, err
+	}
+	return asset, nil
+}
+
 func (r *PostgresVodRepo) CreateVideo(ctx context.Context, asset *vodv1.VideoAsset) error {
 	if r == nil || r.pool == nil {
 		return errors.New("vod: postgres pool is not configured")
