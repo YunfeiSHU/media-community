@@ -4,6 +4,7 @@ import {
   VOD_MAX_BUFFER_LENGTH_SEC,
   VOD_MAX_MAX_BUFFER_LENGTH_SEC,
   applyHlsQualitySwitch,
+  buildClearKeyLicenseUrl,
   buildHlsPlayerConfig,
 } from '../utils/hlsQualitySwitch.ts';
 
@@ -82,4 +83,59 @@ test('hls player config adds VOD buffer limits and preserves live low latency', 
   assert.equal(live.lowLatencyMode, true);
   assert.equal(live.backBufferLength, 90);
   assert.equal(live.maxBufferLength, undefined);
+  assert.equal(vod.emeEnabled, false);
+  assert.equal(live.emeEnabled, false);
+  assert.equal(vod.drmSystems, undefined);
+});
+
+test('ClearKey license URL defaults to /drm/v1/clearkey with encoded credentials', () => {
+  assert.equal(
+    buildClearKeyLicenseUrl('vid 1', 'pt_+token'),
+    '/drm/v1/clearkey?video_id=vid%201&play_token=pt_%2Btoken',
+  );
+  assert.equal(
+    buildClearKeyLicenseUrl('vid-2', 'pt-2', '/custom/drm?mode=local'),
+    '/custom/drm?mode=local&video_id=vid-2&play_token=pt-2',
+  );
+});
+
+test('VOD HLS config enables ClearKey EME when DRM and playToken are present', () => {
+  const config = buildHlsPlayerConfig('vod', {
+    enabled: true,
+    videoId: 'vid_clearkey',
+    playToken: 'pt_abc',
+  });
+  assert.equal(config.emeEnabled, true);
+  assert.deepEqual(config.drmSystems, {
+    'org.w3.clearkey': {
+      licenseUrl: '/drm/v1/clearkey?video_id=vid_clearkey&play_token=pt_abc',
+    },
+  });
+  assert.equal(config.lowLatencyMode, false);
+  assert.equal(config.maxBufferLength, VOD_MAX_BUFFER_LENGTH_SEC);
+});
+
+test('VOD HLS config keeps EME disabled without DRM, token, or videoId', () => {
+  for (const drm of [
+    undefined,
+    { enabled: false, videoId: 'vid_clearkey', playToken: 'pt_abc' },
+    { enabled: true, videoId: 'vid_clearkey' },
+    { enabled: true, videoId: 'vid_clearkey', playToken: '   ' },
+    { enabled: true, videoId: '', playToken: 'pt_abc' },
+  ]) {
+    const config = buildHlsPlayerConfig('vod', drm);
+    assert.equal(config.emeEnabled, false);
+    assert.equal(config.drmSystems, undefined);
+  }
+});
+
+test('live HLS config never enables ClearKey EME even when DRM options are passed', () => {
+  const config = buildHlsPlayerConfig('live', {
+    enabled: true,
+    videoId: 'vid_clearkey',
+    playToken: 'pt_abc',
+  });
+  assert.equal(config.emeEnabled, false);
+  assert.equal(config.drmSystems, undefined);
+  assert.equal(config.lowLatencyMode, true);
 });

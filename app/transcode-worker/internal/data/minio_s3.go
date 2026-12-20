@@ -57,6 +57,9 @@ type VODPipelineConfig struct {
 	MapMaxConcurrency          int
 	FFprobeBin                 string
 	PackagerBin                string
+	// EnableClearKey controls whether Shaka Packager embeds the W3C Common
+	// System PSSH and emits ClearKey HLS key tags for local EME playback.
+	EnableClearKey bool
 }
 
 const (
@@ -75,6 +78,7 @@ const (
 	defaultFFprobeBin                        = "ffprobe"
 	defaultPackagerBin                       = "packager"
 	defaultUploadConcurrency                 = 8
+	defaultEnableClearKey                    = true
 )
 
 const (
@@ -217,6 +221,7 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		MapMaxConcurrency:          envPositiveIntOrDefault("VOD_MAP_MAX_CONCURRENCY", defaultMapMaxConcurrency),
 		FFprobeBin:                 envOrDefault("VOD_FFPROBE_BIN", defaultFFprobeBin),
 		PackagerBin:                envOrDefault("VOD_PACKAGER_BIN", defaultPackagerBin),
+		EnableClearKey:             envBoolOrDefault("VOD_DRM_ENABLE_CLEARKEY", defaultEnableClearKey),
 	}
 }
 

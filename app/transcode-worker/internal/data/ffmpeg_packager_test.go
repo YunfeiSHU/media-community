@@ -3,6 +3,8 @@ package data
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -129,5 +131,144 @@ func TestBuildPackagerArgs_SegmentDurationAlignedWith6sKeyframes(t *testing.T) {
 	}
 	if !strings.HasSuffix(dashPath, "manifest.mpd") || !strings.HasSuffix(hlsPath, "master.m3u8") {
 		t.Fatalf("unexpected manifest paths: dash=%q hls=%q", dashPath, hlsPath)
+	}
+}
+
+func TestBuildProductionPackagerArgs_ClearKeyProtectionSystemsToggle(t *testing.T) {
+	const videoID = "vid_clearkey_toggle"
+	outDir := t.TempDir()
+
+	clearArgs, _, _, err := BuildProductionPackagerArgsWithClearKey(
+		[]string{"720p.mp4"}, outDir, true, videoID, "", "", true,
+	)
+	if err != nil {
+		t.Fatalf("BuildProductionPackagerArgsWithClearKey(clear=true) failed: %v", err)
+	}
+	joinedClear := strings.Join(clearArgs, " ")
+	if !strings.Contains(joinedClear, "--protection_systems Widevine,FairPlay,Common") {
+		t.Fatalf("ClearKey-enabled args must include Common protection system: %s", joinedClear)
+	}
+
+	noClearArgs, _, _, err := BuildProductionPackagerArgsWithClearKey(
+		[]string{"720p.mp4"}, outDir, true, videoID, "", "", false,
+	)
+	if err != nil {
+		t.Fatalf("BuildProductionPackagerArgsWithClearKey(clear=false) failed: %v", err)
+	}
+	joinedNoClear := strings.Join(noClearArgs, " ")
+	if !strings.Contains(joinedNoClear, "--protection_systems Widevine,FairPlay") ||
+		strings.Contains(joinedNoClear, "--protection_systems Widevine,FairPlay,Common") {
+		t.Fatalf("ClearKey-disabled args must keep Widevine,FairPlay only: %s", joinedNoClear)
+	}
+
+	legacyArgs, _, _, err := BuildProductionPackagerArgs(
+		[]string{"720p.mp4"}, outDir, true, videoID, "", "",
+	)
+	if err != nil {
+		t.Fatalf("BuildProductionPackagerArgs failed: %v", err)
+	}
+	joinedLegacy := strings.Join(legacyArgs, " ")
+	if !strings.Contains(joinedLegacy, "--protection_systems Widevine,FairPlay") ||
+		strings.Contains(joinedLegacy, "Common") {
+		t.Fatalf("legacy BuildProductionPackagerArgs must stay backward compatible: %s", joinedLegacy)
+	}
+
+	nonDRMArgs, _, _, err := BuildProductionPackagerArgsWithClearKey(
+		[]string{"720p.mp4"}, outDir, false, videoID, "", "", true,
+	)
+	if err != nil {
+		t.Fatalf("BuildProductionPackagerArgsWithClearKey(non-DRM) failed: %v", err)
+	}
+	if strings.Contains(strings.Join(nonDRMArgs, " "), "--protection_systems") {
+		t.Fatalf("non-DRM args must not set protection systems: %v", nonDRMArgs)
+	}
+}
+
+func TestInjectClearKeyHLSKeyTags_IdempotentAndSkipsMaster(t *testing.T) {
+	cmafDir := t.TempDir()
+	keyIDHex, _ := DeriveProductionDRMKeys("vid_inject_req86")
+	const masterContent = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\nv0.m3u8\n"
+	videoPlaylist := "#EXTM3U\n#EXT-X-VERSION:7\n" +
+		"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://video\",KEYID=0x" + keyIDHex + ",IV=0x01\n" +
+		"#EXTINF:6.000,\nv0_00001.m4s\n"
+	audioPlaylist := "#EXTM3U\r\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://audio\",KEYID=0x" + keyIDHex + ",IV=0x02\r\n#EXTINF:6.000,\r\na0_00001.m4s\r\n"
+	const plainPlaylist = "#EXTM3U\n#EXTINF:6.000,\nv1_00001.m4s\n"
+
+	for name, content := range map[string]string{
+		"master.m3u8": masterContent,
+		"v0.m3u8":     videoPlaylist,
+		"a0.m3u8":     audioPlaylist,
+		"v1.m3u8":     plainPlaylist,
+	} {
+		if err := os.WriteFile(filepath.Join(cmafDir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	if err := InjectClearKeyHLSKeyTags(cmafDir, strings.ToUpper(keyIDHex)); err != nil {
+		t.Fatalf("InjectClearKeyHLSKeyTags first call failed: %v", err)
+	}
+	wantTag := "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"clearkey://" + keyIDHex +
+		"\",KEYID=0x" + keyIDHex + ",KEYFORMAT=\"org.w3.clearkey\",KEYFORMATVERSIONS=\"1\""
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(cmafDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return string(data)
+	}
+	videoAfter := read("v0.m3u8")
+	if strings.Count(videoAfter, wantTag) != 1 {
+		t.Fatalf("expected exactly one ClearKey tag in v0.m3u8, got: %q", videoAfter)
+	}
+	keyLineIdx := strings.Index(videoAfter, "#EXT-X-KEY:METHOD=SAMPLE-AES")
+	tagIdx := strings.Index(videoAfter, wantTag)
+	if tagIdx <= keyLineIdx {
+		t.Fatalf("ClearKey tag must be inserted after the existing #EXT-X-KEY line: %q", videoAfter)
+	}
+	audioAfter := read("a0.m3u8")
+	if strings.Count(audioAfter, wantTag) != 1 || !strings.Contains(audioAfter, wantTag+"\r\n") {
+		t.Fatalf("expected one ClearKey tag preserving CRLF in a0.m3u8: %q", audioAfter)
+	}
+	if gotMaster := read("master.m3u8"); gotMaster != masterContent {
+		t.Fatalf("master.m3u8 must not be modified: %q", gotMaster)
+	}
+	if gotPlain := read("v1.m3u8"); gotPlain != plainPlaylist {
+		t.Fatalf("plaintext playlist must not be modified: %q", gotPlain)
+	}
+
+	// Re-running the injector must be a no-op (idempotent).
+	beforeV := read("v0.m3u8")
+	beforeA := read("a0.m3u8")
+	if err := InjectClearKeyHLSKeyTags(cmafDir, keyIDHex); err != nil {
+		t.Fatalf("InjectClearKeyHLSKeyTags second call failed: %v", err)
+	}
+	if read("v0.m3u8") != beforeV || read("a0.m3u8") != beforeA {
+		t.Fatalf("InjectClearKeyHLSKeyTags must be idempotent on repeated calls")
+	}
+
+	if err := InjectClearKeyHLSKeyTags(cmafDir, "not-a-key"); err == nil {
+		t.Fatalf("expected invalid key_id error")
+	}
+	if err := InjectClearKeyHLSKeyTags("", keyIDHex); err == nil {
+		t.Fatalf("expected empty cmaf dir error")
+	}
+}
+
+func TestLoadVODPipelineConfigFromEnv_ClearKeyDefault(t *testing.T) {
+	t.Setenv("VOD_DRM_ENABLE_CLEARKEY", "")
+	if cfg := LoadVODPipelineConfigFromEnv(); !cfg.EnableClearKey {
+		t.Fatalf("VOD_DRM_ENABLE_CLEARKEY must default to true")
+	}
+	for _, raw := range []string{"false", "0"} {
+		t.Setenv("VOD_DRM_ENABLE_CLEARKEY", raw)
+		if cfg := LoadVODPipelineConfigFromEnv(); cfg.EnableClearKey {
+			t.Fatalf("VOD_DRM_ENABLE_CLEARKEY=%q must disable ClearKey", raw)
+		}
+	}
+	t.Setenv("VOD_DRM_ENABLE_CLEARKEY", "true")
+	if cfg := LoadVODPipelineConfigFromEnv(); !cfg.EnableClearKey {
+		t.Fatalf("VOD_DRM_ENABLE_CLEARKEY=true must enable ClearKey")
 	}
 }

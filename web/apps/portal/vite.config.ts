@@ -81,6 +81,10 @@ export default defineConfig({
         target: process.env.VITE_QOE_TARGET || 'http://127.0.0.1:8003',
         changeOrigin: true,
       },
+      '/drm': {
+        target: process.env.VITE_DRM_TARGET || 'http://127.0.0.1:8002',
+        changeOrigin: true,
+      },
       '/srs-live': srsLiveProxy,
       '^/live/[^?#]+\\.(flv|m3u8|ts)(\\?.*)?$': srsRootLiveProxy,
       '/srs-api': srsApiProxy,
@@ -99,6 +103,10 @@ export default defineConfig({
       },
       '/qoe': {
         target: process.env.VITE_QOE_TARGET || 'http://127.0.0.1:8003',
+        changeOrigin: true,
+      },
+      '/drm': {
+        target: process.env.VITE_DRM_TARGET || 'http://127.0.0.1:8002',
         changeOrigin: true,
       },
       '/srs-live': srsLiveProxy,

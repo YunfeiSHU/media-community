@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -245,6 +246,13 @@ func (r *ExecMediaRunner) ExtractCoverAndSprite(ctx context.Context, inputPath, 
 
 // BuildPackagerArgs builds Shaka Packager arguments generating unified CMAF (.m4s) for both DASH and HLS.
 func BuildPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, keyIDHex, contentKeyHex string) ([]string, string, string) {
+	return BuildPackagerArgsWithClearKey(inputMP4s, outDir, enableDRM, keyIDHex, contentKeyHex, false)
+}
+
+// BuildPackagerArgsWithClearKey builds Shaka Packager arguments generating
+// unified CMAF for DASH and HLS, optionally adding the W3C Common System
+// protection system (required for local EME ClearKey playback).
+func BuildPackagerArgsWithClearKey(inputMP4s []string, outDir string, enableDRM bool, keyIDHex, contentKeyHex string, enableClearKey bool) ([]string, string, string) {
 	cmafDir := filepath.Join(outDir, "cmaf")
 	dashPath := filepath.Join(cmafDir, "manifest.mpd")
 	hlsPath := filepath.Join(cmafDir, "master.m3u8")
@@ -271,16 +279,99 @@ func BuildPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, keyIDH
 	)
 
 	if enableDRM && keyIDHex != "" && contentKeyHex != "" {
+		protectionSystems := "Widevine,FairPlay"
+		if enableClearKey {
+			protectionSystems = "Widevine,FairPlay,Common"
+		}
 		args = append(args,
 			"--enable_raw_key_encryption",
 			"--protection_scheme", "cbcs",
 			"--clear_lead", "0",
 			"--hls_key_uri", fmt.Sprintf("skd://%s", strings.ToLower(keyIDHex)),
 			"--keys", fmt.Sprintf("label=:key_id=%s:key=%s", strings.ToLower(keyIDHex), strings.ToLower(contentKeyHex)),
-			"--protection_systems", "Widevine,FairPlay",
+			"--protection_systems", protectionSystems,
 		)
 	}
 	return args, dashPath, hlsPath
+}
+
+// InjectClearKeyHLSKeyTags scans the Shaka-generated CMAF media playlists
+// (excluding master.m3u8) and idempotently adds a standard W3C ClearKey
+// #EXT-X-KEY tag after every SAMPLE-AES key line.
+func InjectClearKeyHLSKeyTags(cmafDir, keyIDHex string) error {
+	cmafDir = strings.TrimSpace(cmafDir)
+	if cmafDir == "" {
+		return fmt.Errorf("clearkey hls injection: cmaf dir is required")
+	}
+	keyIDHex = strings.TrimSpace(keyIDHex)
+	keyIDHex = strings.TrimPrefix(strings.TrimPrefix(keyIDHex, "0x"), "0X")
+	keyIDHex = strings.ToLower(keyIDHex)
+	if !isHex32Bytes(keyIDHex) {
+		return fmt.Errorf("clearkey hls injection: key_id must be a 16-byte hex string")
+	}
+	info, err := os.Stat(cmafDir)
+	if err != nil {
+		return fmt.Errorf("clearkey hls injection: stat cmaf dir: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("clearkey hls injection: %s is not a directory", cmafDir)
+	}
+	clearKeyTag := fmt.Sprintf(
+		`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="clearkey://%s",KEYID=0x%s,KEYFORMAT="org.w3.clearkey",KEYFORMATVERSIONS="1"`,
+		keyIDHex, keyIDHex,
+	)
+	return filepath.WalkDir(cmafDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".m3u8") {
+			return nil
+		}
+		if strings.EqualFold(entry.Name(), "master.m3u8") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("clearkey hls injection: read %s: %w", path, err)
+		}
+		content := string(data)
+		if !strings.Contains(content, "#EXT-X-KEY:METHOD=SAMPLE-AES") {
+			return nil
+		}
+		if strings.Contains(content, `KEYFORMAT="org.w3.clearkey"`) {
+			return nil
+		}
+		lines := strings.Split(content, "\n")
+		injected := make([]string, 0, len(lines)+1)
+		changed := false
+		for _, line := range lines {
+			injected = append(injected, line)
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && strings.Contains(trimmed, "METHOD=SAMPLE-AES") {
+				// Preserve the original line ending style for CRLF playlists.
+				if strings.HasSuffix(line, "\r") {
+					injected = append(injected, clearKeyTag+"\r")
+				} else {
+					injected = append(injected, clearKeyTag)
+				}
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		perm := fs.FileMode(0o644)
+		if stat, statErr := entry.Info(); statErr == nil {
+			perm = stat.Mode().Perm()
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(injected, "\n")), perm); err != nil {
+			return fmt.Errorf("clearkey hls injection: write %s: %w", path, err)
+		}
+		return nil
+	})
 }
 
 // DeriveProductionDRMKeys deterministically derives 16-byte hex key material
@@ -324,6 +415,31 @@ func BuildProductionPackagerArgs(inputMP4s []string, outDir string, enableDRM bo
 		}
 	}
 	args, dashPath, hlsPath := BuildPackagerArgs(inputMP4s, outDir, enableDRM, keyIDHex, contentKeyHex)
+	return args, dashPath, hlsPath, nil
+}
+
+// BuildProductionPackagerArgsWithClearKey builds production Shaka Packager
+// arguments with an explicit ClearKey switch. When enableClearKey is true the
+// W3C Common protection system is added so init.mp4/manifest.mpd carry the
+// standard Common System v1 PSSH.
+func BuildProductionPackagerArgsWithClearKey(inputMP4s []string, outDir string, enableDRM bool, videoID, keyIDHex, contentKeyHex string, enableClearKey bool) ([]string, string, string, error) {
+	keyIDHex = strings.TrimSpace(keyIDHex)
+	contentKeyHex = strings.TrimSpace(contentKeyHex)
+	if enableDRM {
+		if keyIDHex == "" || contentKeyHex == "" {
+			derivedKeyID, derivedContentKey := DeriveProductionDRMKeys(strings.TrimSpace(videoID))
+			if keyIDHex == "" {
+				keyIDHex = derivedKeyID
+			}
+			if contentKeyHex == "" {
+				contentKeyHex = derivedContentKey
+			}
+		}
+		if !isHex32Bytes(keyIDHex) || !isHex32Bytes(contentKeyHex) {
+			return nil, "", "", fmt.Errorf("shaka packager: drm key_id and content_key must be 16-byte hex strings")
+		}
+	}
+	args, dashPath, hlsPath := BuildPackagerArgsWithClearKey(inputMP4s, outDir, enableDRM, keyIDHex, contentKeyHex, enableClearKey)
 	return args, dashPath, hlsPath, nil
 }
 

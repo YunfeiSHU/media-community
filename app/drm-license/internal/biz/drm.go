@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +26,7 @@ const (
 	defaultWatermarkOpacity         = 0.2
 	defaultWatermarkFontSizePx      = 24
 	defaultWatermarkDriftIntervalMs = 5000
+	clearKeyEnabledEnv              = "DRM_CLEARKEY_ENABLED"
 )
 
 // PlayTokenStore persists and atomically burns one-time PlayTokens.
@@ -31,6 +35,13 @@ type PlayTokenStore interface {
 	// ConsumeOneTimeToken must return true for the first valid unexpired
 	// consumption only, and false for missing, expired, or already-consumed tokens.
 	ConsumeOneTimeToken(ctx context.Context, token string) (bool, error)
+}
+
+// BoundPlayTokenStore is an optional PlayTokenStore extension that binds each
+// one-time token to the video_id it was issued for.
+type BoundPlayTokenStore interface {
+	SaveBoundPlayToken(ctx context.Context, token, videoID string, ttl time.Duration) error
+	ConsumeBoundPlayToken(ctx context.Context, token, videoID string) (bool, error)
 }
 
 // KMSClient abstracts Multi-DRM license issuance and content key lookup.
@@ -46,16 +57,19 @@ type DrmUsecase struct {
 	logger   *slog.Logger
 	nowFn    func() time.Time
 	tokenTTL time.Duration
+	// clearKeyEnabled controls the local W3C EME ClearKey license endpoint.
+	clearKeyEnabled bool
 }
 
 // NewDrmUsecase constructs a DrmUsecase with a 60-second one-time token TTL.
 func NewDrmUsecase(tokens PlayTokenStore, kms KMSClient) *DrmUsecase {
 	return &DrmUsecase{
-		tokens:   tokens,
-		kms:      kms,
-		logger:   slog.Default(),
-		nowFn:    time.Now,
-		tokenTTL: DefaultPlayTokenTTL,
+		tokens:          tokens,
+		kms:             kms,
+		logger:          slog.Default(),
+		nowFn:           time.Now,
+		tokenTTL:        DefaultPlayTokenTTL,
+		clearKeyEnabled: clearKeyEnabledFromEnv(),
 	}
 }
 
@@ -73,6 +87,27 @@ func (uc *DrmUsecase) WithClock(nowFn func() time.Time) *DrmUsecase {
 		uc.nowFn = nowFn
 	}
 	return uc
+}
+
+// WithClearKeyEnabled explicitly enables or disables the ClearKey license endpoint.
+func (uc *DrmUsecase) WithClearKeyEnabled(enabled bool) *DrmUsecase {
+	uc.clearKeyEnabled = enabled
+	return uc
+}
+
+func clearKeyEnabledFromEnv() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(clearKeyEnabledEnv)))
+	switch raw {
+	case "", "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			return parsed
+		}
+		return true
+	}
 }
 
 // IssuePlayToken validates playback eligibility and issues a short-lived one-time token.
@@ -106,7 +141,13 @@ func (uc *DrmUsecase) IssuePlayToken(ctx context.Context, req *drmv1.IssuePlayTo
 		nowFn = time.Now
 	}
 	now := nowFn()
-	if err := uc.tokens.SaveOneTimeToken(ctx, token, ttl); err != nil {
+	var saveErr error
+	if bound, ok := uc.tokens.(BoundPlayTokenStore); ok {
+		saveErr = bound.SaveBoundPlayToken(ctx, token, req.GetVideoId(), ttl)
+	} else {
+		saveErr = uc.tokens.SaveOneTimeToken(ctx, token, ttl)
+	}
+	if saveErr != nil {
 		return nil, commonv1.ErrorErrorReasonUnspecified("failed to persist play token")
 	}
 
@@ -139,7 +180,7 @@ func (uc *DrmUsecase) AcquireLicense(ctx context.Context, req *drmv1.AcquireLice
 		"scheme":     req.GetScheme().String(),
 		"play_token": req.GetPlayToken(),
 	}
-	consumed, err := uc.tokens.ConsumeOneTimeToken(ctx, req.GetPlayToken())
+	consumed, err := uc.consumePlayToken(ctx, req.GetPlayToken(), req.GetVideoId())
 	if err != nil || !consumed {
 		fields["result"] = "denied"
 		fields["reason"] = "invalid_or_replayed_play_token"
@@ -164,6 +205,93 @@ func (uc *DrmUsecase) AcquireLicense(ctx context.Context, req *drmv1.AcquireLice
 		License: license,
 		KeyId:   keyID,
 	}, nil
+}
+
+func (uc *DrmUsecase) consumePlayToken(ctx context.Context, token, videoID string) (bool, error) {
+	if bound, ok := uc.tokens.(BoundPlayTokenStore); ok {
+		return bound.ConsumeBoundPlayToken(ctx, token, videoID)
+	}
+	return uc.tokens.ConsumeOneTimeToken(ctx, token)
+}
+
+// AcquireClearKeyLicense consumes a video-bound one-time PlayToken and returns
+// a standard W3C ClearKey JWK JSON response for the video's derived content key.
+func (uc *DrmUsecase) AcquireClearKeyLicense(ctx context.Context, videoID, playToken string, requestedKIDs []string) ([]byte, error) {
+	videoID = strings.TrimSpace(videoID)
+	playToken = strings.TrimSpace(playToken)
+	if !uc.clearKeyEnabled {
+		return nil, commonv1.ErrorErrorReasonDrmForbidden("clearkey license endpoint is disabled")
+	}
+	if videoID == "" || playToken == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and play_token are required")
+	}
+
+	fields := map[string]string{
+		"video_id":   videoID,
+		"play_token": playToken,
+	}
+	consumed, err := uc.consumePlayToken(ctx, playToken, videoID)
+	if err != nil || !consumed {
+		fields["result"] = "denied"
+		fields["reason"] = "invalid_or_replayed_or_mismatched_play_token"
+		uc.audit("drm.acquire_clearkey_license", fields)
+		return nil, commonv1.ErrorErrorReasonDrmForbidden("invalid, expired, already consumed, or mismatched play token")
+	}
+
+	keyIDHex, contentKeyHex, err := uc.kms.GetContentKey(ctx, videoID)
+	if err != nil {
+		fields["result"] = "denied"
+		fields["reason"] = "kms_key_lookup_failed"
+		uc.audit("drm.acquire_clearkey_license", fields)
+		return nil, commonv1.ErrorErrorReasonUnspecified("clearkey license acquisition failed")
+	}
+	keyIDBytes, keyIDErr := hex.DecodeString(strings.TrimSpace(keyIDHex))
+	contentKeyBytes, contentKeyErr := hex.DecodeString(strings.TrimSpace(contentKeyHex))
+	if keyIDErr != nil || contentKeyErr != nil || len(keyIDBytes) != 16 || len(contentKeyBytes) != 16 {
+		fields["result"] = "denied"
+		fields["reason"] = "invalid_kms_key_material"
+		uc.audit("drm.acquire_clearkey_license", fields)
+		return nil, commonv1.ErrorErrorReasonUnspecified("clearkey license acquisition failed")
+	}
+	kid := base64.RawURLEncoding.EncodeToString(keyIDBytes)
+	key := base64.RawURLEncoding.EncodeToString(contentKeyBytes)
+	for _, requested := range requestedKIDs {
+		if strings.TrimSpace(requested) != kid {
+			fields["result"] = "denied"
+			fields["reason"] = "requested_kid_mismatch"
+			fields["key_id"] = keyIDHex
+			uc.audit("drm.acquire_clearkey_license", fields)
+			return nil, commonv1.ErrorErrorReasonDrmForbidden("requested key id does not match content key")
+		}
+	}
+
+	license, err := json.Marshal(clearKeyLicenseResponse{
+		Keys: []clearKeyJWK{{Kty: "oct", Kid: kid, K: key}},
+		Type: "temporary",
+	})
+	if err != nil {
+		fields["result"] = "denied"
+		fields["reason"] = "clearkey_response_encode_failed"
+		uc.audit("drm.acquire_clearkey_license", fields)
+		return nil, commonv1.ErrorErrorReasonUnspecified("clearkey license acquisition failed")
+	}
+
+	fields["result"] = "issued"
+	fields["key_id"] = keyIDHex
+	fields["license_bytes"] = strconv.Itoa(len(license))
+	uc.audit("drm.acquire_clearkey_license", fields)
+	return license, nil
+}
+
+type clearKeyJWK struct {
+	Kty string `json:"kty"`
+	Kid string `json:"kid"`
+	K   string `json:"k"`
+}
+
+type clearKeyLicenseResponse struct {
+	Keys []clearKeyJWK `json:"keys"`
+	Type string        `json:"type"`
 }
 
 func (uc *DrmUsecase) audit(event string, fields map[string]string) {

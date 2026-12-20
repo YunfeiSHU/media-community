@@ -3,7 +3,10 @@ package biz_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -382,6 +385,171 @@ func TestMemoryPlayTokenStore_AtomicConsumeAndTTL(t *testing.T) {
 	}
 	if err := store.SaveOneTimeToken(ctx, "tok-zero", 0); err == nil {
 		t.Fatalf("non-positive ttl must be rejected")
+	}
+}
+
+func TestMemoryPlayTokenStore_BoundTokenVideoIDMismatch(t *testing.T) {
+	clk := &testClock{now: time.Unix(1700000000, 0)}
+	store := data.NewMemoryPlayTokenStore().WithClock(clk.Now)
+	ctx := context.Background()
+
+	if err := store.SaveBoundPlayToken(ctx, "tok-bound", "vid_a", time.Minute); err != nil {
+		t.Fatalf("SaveBoundPlayToken failed: %v", err)
+	}
+	ok, err := store.ConsumeBoundPlayToken(ctx, "tok-bound", "vid_b")
+	if err != nil || ok {
+		t.Fatalf("cross-video bound consume must fail: ok=%v err=%v", ok, err)
+	}
+	ok, err = store.ConsumeBoundPlayToken(ctx, "tok-bound", "vid_a")
+	if err != nil || !ok {
+		t.Fatalf("matching video bound consume must succeed: ok=%v err=%v", ok, err)
+	}
+	ok, err = store.ConsumeBoundPlayToken(ctx, "tok-bound", "vid_a")
+	if err != nil || ok {
+		t.Fatalf("replayed bound token must fail: ok=%v err=%v", ok, err)
+	}
+	if err := store.SaveBoundPlayToken(ctx, "tok-novid", "", time.Minute); err == nil {
+		t.Fatalf("empty video_id must be rejected for bound tokens")
+	}
+	if err := store.SaveBoundPlayToken(ctx, "tok-exp", "vid_a", 5*time.Second); err != nil {
+		t.Fatalf("SaveBoundPlayToken failed: %v", err)
+	}
+	clk.Advance(6 * time.Second)
+	ok, err = store.ConsumeBoundPlayToken(ctx, "tok-exp", "vid_a")
+	if err != nil || ok {
+		t.Fatalf("expired bound token must not be consumable: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestAcquireClearKeyLicense_JWKMatchesDerivedKeysAndSecurityChecks(t *testing.T) {
+	uc, store, kms, clk := newTestUsecase(t)
+	uc.WithClearKeyEnabled(true)
+	ctx := context.Background()
+	const videoID = "vid_clearkey_jwk"
+
+	issued, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
+		VideoId: videoID,
+		UserUid: "u-clear-1",
+	})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+
+	keyIDHex, contentKeyHex, err := kms.GetContentKey(ctx, videoID)
+	if err != nil {
+		t.Fatalf("GetContentKey failed: %v", err)
+	}
+	expectedKeyID := sha256.Sum256([]byte("drm-key-id:" + videoID))
+	expectedContentKey := sha256.Sum256([]byte("drm-content-key:" + videoID))
+	if keyIDHex != hex.EncodeToString(expectedKeyID[:16]) ||
+		contentKeyHex != hex.EncodeToString(expectedContentKey[:16]) {
+		t.Fatalf("KMS derivation drifted from agreed formula: key_id=%s content_key=%s", keyIDHex, contentKeyHex)
+	}
+	expectedKidB64 := base64.RawURLEncoding.EncodeToString(expectedKeyID[:16])
+	expectedKeyB64 := base64.RawURLEncoding.EncodeToString(expectedContentKey[:16])
+
+	license, err := uc.AcquireClearKeyLicense(ctx, videoID, issued.GetPlayToken(), []string{expectedKidB64})
+	if err != nil {
+		t.Fatalf("AcquireClearKeyLicense failed: %v", err)
+	}
+	var parsed struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Kid string `json:"kid"`
+			K   string `json:"k"`
+		} `json:"keys"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(license, &parsed); err != nil {
+		t.Fatalf("ClearKey JWK JSON invalid: %v body=%s", err, string(license))
+	}
+	if parsed.Type != "temporary" || len(parsed.Keys) != 1 {
+		t.Fatalf("unexpected ClearKey license shape: %+v body=%s", parsed, string(license))
+	}
+	jwk := parsed.Keys[0]
+	if jwk.Kty != "oct" || jwk.Kid != expectedKidB64 || jwk.K != expectedKeyB64 {
+		t.Fatalf("unexpected ClearKey JWK: %+v want kid=%s k=%s", jwk, expectedKidB64, expectedKeyB64)
+	}
+	decodedKid, err := base64.RawURLEncoding.DecodeString(jwk.Kid)
+	if err != nil || len(decodedKid) != 16 || hex.EncodeToString(decodedKid) != keyIDHex {
+		t.Fatalf("decoded JWK kid mismatch: %x err=%v want %s", decodedKid, err, keyIDHex)
+	}
+	decodedKey, err := base64.RawURLEncoding.DecodeString(jwk.K)
+	if err != nil || len(decodedKey) != 16 || hex.EncodeToString(decodedKey) != contentKeyHex {
+		t.Fatalf("decoded JWK k mismatch: %x err=%v want %s", decodedKey, err, contentKeyHex)
+	}
+
+	// Replaying the consumed token must be rejected with DRM_FORBIDDEN (403).
+	_, err = uc.AcquireClearKeyLicense(ctx, videoID, issued.GetPlayToken(), nil)
+	assertDrmForbidden(t, err)
+
+	// A mismatched requested KID is rejected even for a valid token.
+	mismatch, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{VideoId: videoID, UserUid: "u-clear-2"})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+	_, err = uc.AcquireClearKeyLicense(ctx, videoID, mismatch.GetPlayToken(), []string{"wrong-kid"})
+	assertDrmForbidden(t, err)
+
+	// A token bound to another video_id must be rejected (DT-016 hardening).
+	crossToken, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{VideoId: videoID, UserUid: "u-clear-3"})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+	_, err = uc.AcquireClearKeyLicense(ctx, "vid_someone_else", crossToken.GetPlayToken(), nil)
+	assertDrmForbidden(t, err)
+
+	// The legacy AcquireLicense path is also bound to video_id.
+	crossLegacyToken, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{VideoId: videoID, UserUid: "u-clear-4"})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+	_, err = uc.AcquireLicense(ctx, &drmv1.AcquireLicenseRequest{
+		Scheme:    drmv1.DrmScheme_DRM_SCHEME_WIDEVINE,
+		VideoId:   "vid_someone_else",
+		PlayToken: crossLegacyToken.GetPlayToken(),
+		Challenge: []byte("challenge"),
+	})
+	assertDrmForbidden(t, err)
+
+	// Explicitly disabled ClearKey endpoint must return DRM_FORBIDDEN.
+	disabledUC := biz.NewDrmUsecase(store, kms).WithClock(clk.Now).WithClearKeyEnabled(false)
+	disabledToken, err := disabledUC.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{VideoId: videoID, UserUid: "u-clear-5"})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+	_, err = disabledUC.AcquireClearKeyLicense(ctx, videoID, disabledToken.GetPlayToken(), nil)
+	assertDrmForbidden(t, err)
+	if !strings.Contains(strings.ToLower(err.Error()), "disabled") {
+		t.Fatalf("expected disabled error message, got %v", err)
+	}
+}
+
+func TestDrmUsecase_ClearKeyEnabledEnvDefaultAndOverride(t *testing.T) {
+	store := data.NewMemoryPlayTokenStore()
+	kms := data.NewLocalKMSClientWithProxy("", nil)
+	ctx := context.Background()
+
+	issueAndAcquire := func(t *testing.T, uc *biz.DrmUsecase) ([]byte, error) {
+		t.Helper()
+		issued, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{VideoId: "vid_clearkey_env", UserUid: "u-env"})
+		if err != nil {
+			t.Fatalf("IssuePlayToken failed: %v", err)
+		}
+		return uc.AcquireClearKeyLicense(ctx, "vid_clearkey_env", issued.GetPlayToken(), nil)
+	}
+
+	t.Setenv("DRM_CLEARKEY_ENABLED", "")
+	if _, err := issueAndAcquire(t, biz.NewDrmUsecase(store, kms)); err != nil {
+		t.Fatalf("ClearKey must be enabled by default: %v", err)
+	}
+	t.Setenv("DRM_CLEARKEY_ENABLED", "0")
+	if _, err := issueAndAcquire(t, biz.NewDrmUsecase(store, kms)); !commonv1.IsErrorReasonDrmForbidden(err) {
+		t.Fatalf("DRM_CLEARKEY_ENABLED=0 must disable ClearKey, got %v", err)
+	}
+	t.Setenv("DRM_CLEARKEY_ENABLED", "false")
+	if _, err := issueAndAcquire(t, biz.NewDrmUsecase(store, kms)); !commonv1.IsErrorReasonDrmForbidden(err) {
+		t.Fatalf("DRM_CLEARKEY_ENABLED=false must disable ClearKey, got %v", err)
 	}
 }
 

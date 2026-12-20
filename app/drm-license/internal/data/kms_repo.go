@@ -23,18 +23,24 @@ const (
 )
 
 // MemoryPlayTokenStore is a concurrency-safe in-memory PlayTokenStore.
+type playTokenEntry struct {
+	expiresAt time.Time
+	videoID   string
+}
+
 type MemoryPlayTokenStore struct {
 	mu     sync.Mutex
-	tokens map[string]time.Time
+	tokens map[string]playTokenEntry
 	nowFn  func() time.Time
 }
 
 var _ biz.PlayTokenStore = (*MemoryPlayTokenStore)(nil)
+var _ biz.BoundPlayTokenStore = (*MemoryPlayTokenStore)(nil)
 
 // NewMemoryPlayTokenStore constructs an empty MemoryPlayTokenStore.
 func NewMemoryPlayTokenStore() *MemoryPlayTokenStore {
 	return &MemoryPlayTokenStore{
-		tokens: make(map[string]time.Time),
+		tokens: make(map[string]playTokenEntry),
 		nowFn:  time.Now,
 	}
 }
@@ -66,7 +72,26 @@ func (s *MemoryPlayTokenStore) SaveOneTimeToken(_ context.Context, token string,
 	defer s.mu.Unlock()
 	now := s.now()
 	s.purgeExpiredLocked(now)
-	s.tokens[token] = now.Add(ttl)
+	s.tokens[token] = playTokenEntry{expiresAt: now.Add(ttl)}
+	return nil
+}
+
+// SaveBoundPlayToken stores a token bound to the video_id that issued it.
+func (s *MemoryPlayTokenStore) SaveBoundPlayToken(_ context.Context, token, videoID string, ttl time.Duration) error {
+	if token == "" {
+		return fmt.Errorf("drm: play token is required")
+	}
+	if strings.TrimSpace(videoID) == "" {
+		return fmt.Errorf("drm: video_id is required to bind play token")
+	}
+	if ttl <= 0 {
+		return fmt.Errorf("drm: play token ttl must be positive")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.purgeExpiredLocked(now)
+	s.tokens[token] = playTokenEntry{expiresAt: now.Add(ttl), videoID: videoID}
 	return nil
 }
 
@@ -86,9 +111,28 @@ func (s *MemoryPlayTokenStore) ConsumeOneTimeToken(_ context.Context, token stri
 	return true, nil
 }
 
+// ConsumeBoundPlayToken atomically validates TTL and video_id binding and burns
+// the token only when both match. A mismatched video_id leaves the token intact
+// and returns false.
+func (s *MemoryPlayTokenStore) ConsumeBoundPlayToken(_ context.Context, token, videoID string) (bool, error) {
+	if token == "" || strings.TrimSpace(videoID) == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.purgeExpiredLocked(now)
+	entry, ok := s.tokens[token]
+	if !ok || entry.videoID == "" || entry.videoID != videoID {
+		return false, nil
+	}
+	delete(s.tokens, token)
+	return true, nil
+}
+
 func (s *MemoryPlayTokenStore) purgeExpiredLocked(now time.Time) {
-	for token, exp := range s.tokens {
-		if !now.Before(exp) {
+	for token, entry := range s.tokens {
+		if !now.Before(entry.expiresAt) {
 			delete(s.tokens, token)
 		}
 	}

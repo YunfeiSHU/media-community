@@ -35,6 +35,7 @@ import { Spinner } from './ui.tsx';
 import { giftIconForKey } from './giftIcons.ts';
 import { formatCompactK } from '../utils/misc.ts';
 import { applyHlsQualitySwitch, buildHlsPlayerConfig } from '../utils/hlsQualitySwitch.ts';
+import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import type { ActiveHlsLevel, HlsLevelInfo, QualityOption } from '../lib/qualityControl.ts';
 import { isAutoQualityId, resolveHlsLevelIndex } from '../lib/qualityControl.ts';
 
@@ -88,6 +89,8 @@ export interface PlayerStageProps {
   watermarkConfig?: WatermarkConfig | null;
   onWatermarkTamper?: (reason: string) => void;
   drmLabel?: string;
+  /** Local W3C EME ClearKey DRM playback configuration. */
+  drmConfig?: HlsClearKeyDrmConfig | null;
   /** Live playback quality status tag shown in the top-right badge area. */
   qualityStatusLabel?: string;
   pk?: PkOverlayData | null;
@@ -171,6 +174,7 @@ export function PlayerStage(props: PlayerStageProps) {
     watermarkConfig,
     onWatermarkTamper,
     drmLabel,
+    drmConfig,
     qualityStatusLabel,
     pk,
     giftBanners = [],
@@ -212,6 +216,7 @@ export function PlayerStage(props: PlayerStageProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [policyMuted, setPolicyMuted] = useState(false);
+  const [streamErrorMessage, setStreamErrorMessage] = useState<string | null>(null);
   const onStreamErrorRef = useRef(onStreamError);
   onStreamErrorRef.current = onStreamError;
   const onHlsLevelsChangeRef = useRef(onHlsLevelsChange);
@@ -274,6 +279,10 @@ export function PlayerStage(props: PlayerStageProps) {
   const activeQuality = qualities.find((item) => item.id === activeQualityId) ?? qualities[0];
   const activeLine = lines.find((item) => item.id === activeLineId) ?? lines[0];
   const anyLoading = qualityLoading || lineLoading;
+  const drmEnabled = drmConfig?.enabled === true;
+  const drmVideoId = drmConfig?.videoId ?? '';
+  const drmPlayToken = drmConfig?.playToken ?? '';
+  const drmLicenseEndpoint = drmConfig?.licenseEndpoint;
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -408,12 +417,14 @@ export function PlayerStage(props: PlayerStageProps) {
     if (!video || src === '' || resolvedStreamType === null) {
       return undefined;
     }
+    setStreamErrorMessage(null);
     let cancelled = false;
     let mpegtsPlayer: ReturnType<typeof mpegts.createPlayer> | null = null;
     let hlsInstance: Hls | null = null;
     let managedSource = false;
     const reportError = (message: string): void => {
       if (!cancelled) {
+        setStreamErrorMessage(message);
         onStreamErrorRef.current?.(message);
       }
     };
@@ -506,9 +517,20 @@ export function PlayerStage(props: PlayerStageProps) {
         }
       }
     } else if (resolvedStreamType === 'hls') {
-      if (Hls.isSupported()) {
+      if (drmEnabled && drmPlayToken.trim() === '') {
+        reportError(
+          '该视频已启用 DRM 加密，但未获取到播放授权 PlayToken，无法完成 ClearKey 解密播放。请刷新页面或重新获取播放许可。',
+        );
+      } else if (Hls.isSupported()) {
         try {
-          const instance = new Hls(buildHlsPlayerConfig(mode));
+          const instance = new Hls(
+            buildHlsPlayerConfig(mode, {
+              enabled: drmEnabled,
+              videoId: drmVideoId,
+              playToken: drmPlayToken,
+              licenseEndpoint: drmLicenseEndpoint,
+            }),
+          );
           hlsInstance = instance;
           hlsInstanceRef.current = instance;
           hlsLevelsRef.current = [];
@@ -569,6 +591,23 @@ export function PlayerStage(props: PlayerStageProps) {
           });
           let hlsRecoveryAttempts = 0;
           instance.on(Hls.Events.ERROR, (_event, data) => {
+            const errorType = String(data.type ?? '');
+            const errorDetails = String(data.details ?? '');
+            const isKeySystemError =
+              errorType === 'keySystemError' || errorType === Hls.ErrorTypes.KEY_SYSTEM_ERROR;
+            const isKeyLoadError =
+              errorDetails === 'keyLoadError' || errorDetails === 'keyLoadTimeOut';
+            if (isKeySystemError || isKeyLoadError) {
+              if (!data.fatal && !isKeyLoadError) {
+                return;
+              }
+              reportError(
+                isKeyLoadError
+                  ? `DRM 密钥加载失败（${errorDetails}）：请检查播放清单是否包含 ClearKey 标签，以及 /drm 代理是否指向 drm-license 服务。`
+                  : `DRM 解密/许可获取失败（${errorType} / ${errorDetails}）：请确认 PlayToken 未过期且未被使用，并检查 drm-license 的 /drm/v1/clearkey 服务是否可用。`,
+              );
+              return;
+            }
             if (!data.fatal) {
               return;
             }
@@ -683,7 +722,18 @@ export function PlayerStage(props: PlayerStageProps) {
         }
       }
     };
-  }, [normalizedVideoSrc, resolvedStreamType, mode, videoRef, restorePendingTime, applyInitialPosition]);
+  }, [
+    normalizedVideoSrc,
+    resolvedStreamType,
+    mode,
+    videoRef,
+    restorePendingTime,
+    applyInitialPosition,
+    drmEnabled,
+    drmVideoId,
+    drmPlayToken,
+    drmLicenseEndpoint,
+  ]);
 
   // Apply quality changes directly onto the active hls.js instance without
   // recreating the player or resetting playback position.
@@ -997,6 +1047,7 @@ export function PlayerStage(props: PlayerStageProps) {
           }}
           onPlaying={() => {
             bufferingRef.current = false;
+            setStreamErrorMessage(null);
           }}
           onCanPlay={() => {
             bufferingRef.current = false;
@@ -1056,6 +1107,14 @@ export function PlayerStage(props: PlayerStageProps) {
               <span>{offlineActionLabel}</span>
             </button>
           ) : null}
+        </div>
+      ) : null}
+
+      {streamErrorMessage && !offlineMessage ? (
+        <div className="player-offline-mask z-20" role="alert" aria-live="assertive">
+          <Lock size={36} aria-hidden="true" />
+          <p className="player-offline-title">无法解密播放</p>
+          <p className="player-offline-message">{streamErrorMessage}</p>
         </div>
       ) : null}
 

@@ -91,4 +91,4 @@
 | **REQ-8.3** | `e6a0819a-7371-4f36-a2c2-908458c31746` | `6b804a4` | `BUG-001`, `DT-020`, `DT-009`, `O-3` | ✅ `go test` 全通过 + 前端 122/122 + `tsc --noEmit`（`BUG-001` 代码根因已修，待实机素材切换复验） |
 | **REQ-8.4** | `4771b71d-4809-4add-9abc-e67dda582bc0` | `c7cdb9b` | `DT-018`, `O-14`, `DT-019` | ✅ `go test ./...` 全仓通过（含 KEDA 语义一致性与 `<20ms` GOP 边界漂移单测） |
 | **REQ-8.5** | `ac61ea0a-d2ea-4c03-b917-b2d33921ccc4` | `15793ae` | 实机联调 4 项性能/体验问题（NVENC+线程限流、Shaka 6s+并发上传、孤儿回滚、前端非DRM文案） | ✅ Go 回归全通过 + 前端 126/126 + `tsc --noEmit` |
-| **REQ-8.6** | 待派发 | 待提交 | 本地 W3C EME ClearKey 真加密真解密闭环（Shaka Common PSSH + `drm-license` ClearKey JWK + Token 绑定 `video_id` + `hls.js` EME） | 🚧 进行中 |
+| **REQ-8.6** | `6bb8ba08-7a92-430f-a0be-df787797ddce` | `feat(req-8.6)` | 本地 W3C EME ClearKey 真加密真解密闭环（Shaka Common PSSH + `drm-license` ClearKey JWK + Token 绑定 `video_id` + `hls.js` EME） | ✅ Go 回归全通过 + 前端 130/130 + `tsc --noEmit` |

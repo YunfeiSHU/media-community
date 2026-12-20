@@ -619,6 +619,90 @@ func TestRunPipeline_DRMShakaUsesCBCS(t *testing.T) {
 	}
 }
 
+func TestRunPipeline_DRMShakaClearKeyInjectsHLSTags(t *testing.T) {
+	var capturedMu sync.Mutex
+	var capturedArgs []string
+	act, s3, _, _ := runPipelineHarness(t, "vid_drm_clearkey", true,
+		func(string) (string, error) { return "fake-packager", nil },
+		func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			capturedMu.Lock()
+			capturedArgs = append([]string(nil), args...)
+			capturedMu.Unlock()
+			var dashPath, hlsPath string
+			for i := 0; i < len(args)-1; i++ {
+				switch args[i] {
+				case "--mpd_output":
+					dashPath = args[i+1]
+				case "--hls_master_playlist_output":
+					hlsPath = args[i+1]
+				}
+			}
+			cmafDir := filepath.Dir(dashPath)
+			if err := os.MkdirAll(cmafDir, 0o755); err != nil {
+				return nil, err
+			}
+			keyIDHex, _ := DeriveProductionDRMKeys("vid_drm_clearkey")
+			for name, content := range map[string]string{
+				filepath.Base(dashPath): "<MPD/>",
+				filepath.Base(hlsPath):  "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\nv0.m3u8\n",
+				"v0_init.mp4":           "init",
+				"v0_00001.m4s":          "segment",
+				"v0.m3u8": "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://" +
+					keyIDHex + "\",KEYID=0x" + keyIDHex + ",IV=0x01\n#EXTINF:6.000,\nv0_00001.m4s\n",
+				"a0.m3u8": "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://" +
+					keyIDHex + "\",KEYID=0x" + keyIDHex + ",IV=0x02\n#EXTINF:6.000,\na0_00001.m4s\n",
+			} {
+				if err := os.WriteFile(filepath.Join(cmafDir, name), []byte(content), 0o644); err != nil {
+					return nil, err
+				}
+			}
+			return []byte("ok"), nil
+		},
+	)
+	act.cfg.EnableClearKey = true
+	result, err := act.runPipeline(context.Background(), biz.VodTranscodeInput{
+		VideoID:      "vid_drm_clearkey",
+		RawObjectKey: "raw/guest/vid_drm_clearkey.mp4",
+		EnableDRM:    true,
+	})
+	if err != nil {
+		t.Fatalf("ClearKey DRM pipeline failed: %v", err)
+	}
+	if !result.ShakaPackaged {
+		t.Fatalf("expected Shaka packaging path")
+	}
+
+	capturedMu.Lock()
+	joinedArgs := strings.Join(capturedArgs, " ")
+	capturedMu.Unlock()
+	if !strings.Contains(joinedArgs, "--protection_systems Widevine,FairPlay,Common") {
+		t.Fatalf("ClearKey pipeline args missing Common protection system: %s", joinedArgs)
+	}
+
+	keyIDHex, _ := DeriveProductionDRMKeys("vid_drm_clearkey")
+	wantTag := "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"clearkey://" + keyIDHex +
+		"\",KEYID=0x" + keyIDHex + ",KEYFORMAT=\"org.w3.clearkey\",KEYFORMATVERSIONS=\"1\""
+	for _, key := range []string{
+		"/vod-media/vid_drm_clearkey/cmaf/v0.m3u8",
+		"/vod-media/vid_drm_clearkey/cmaf/a0.m3u8",
+	} {
+		data, ok := s3.object(key)
+		if !ok {
+			t.Fatalf("missing uploaded playlist %s; keys=%v", key, s3.keys())
+		}
+		if strings.Count(string(data), wantTag) != 1 {
+			t.Fatalf("uploaded playlist %s missing single ClearKey tag: %q", key, string(data))
+		}
+	}
+	master, ok := s3.object("/vod-media/vid_drm_clearkey/cmaf/master.m3u8")
+	if !ok {
+		t.Fatalf("missing uploaded master.m3u8")
+	}
+	if strings.Contains(string(master), "org.w3.clearkey") {
+		t.Fatalf("master.m3u8 must not receive ClearKey key tags: %q", string(master))
+	}
+}
+
 func TestRunPipeline_DRMPackagerFailureFailsClosed(t *testing.T) {
 	act, _, _, _ := runPipelineHarness(t, "vid_drm_packager_fail", true,
 		func(string) (string, error) { return "fake-packager", nil },

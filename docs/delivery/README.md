@@ -92,4 +92,4 @@
 | **REQ-8.3** | ABR 切档对齐修复、Shaka/CBCS/暗水印/ffprobe 生产迁移与遗留退役 | ✅ 已验收 | [REQ-8.3](phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) | `app/transcode-worker`、`web/apps/portal` | `6b804a4` (`feat(req-8.3)`) |
 | **REQ-8.4** | KEDA 队列/命名空间语义对齐与分布式 GOP 拼接边界验证 | ✅ 已验收 | [REQ-8.4](phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) | `pkg/media/temporalcfg`、`deploy/k8s/`、`pkg/deploy`、`app/media-vod`、`app/transcode-worker` | `c7cdb9b` (`feat(req-8.4)`) |
 | **REQ-8.5** | 单机主路径 NVENC 硬编与线程限流、Shaka 6 秒切片并发上传、孤儿回滚与前端进度修正 | ✅ 已验收 | [REQ-8.5](phase-8/REQ-8.5-vod-nvenc-segment6s-upload-pool-and-ux.md) | `app/transcode-worker`、`app/media-vod`、`web/apps/portal` | `15793ae` (`feat(req-8.5)`) |
-| **REQ-8.6** | 本地 W3C EME ClearKey 真加密真解密闭环（Shaka + `drm-license` + `PlayerStage`） | 🚧 开发中 | [REQ-8.6](phase-8/REQ-8.6-vod-clearkey-eme-drm-playback.md) | `app/transcode-worker`、`app/drm-license`、`web/apps/portal` | 待提交 |
+| **REQ-8.6** | 本地 W3C EME ClearKey 真加密真解密闭环（Shaka + `drm-license` + `PlayerStage`） | ✅ 已验收 | [REQ-8.6](phase-8/REQ-8.6-vod-clearkey-eme-drm-playback.md) | `app/transcode-worker`、`app/drm-license`、`web/apps/portal` | `feat(req-8.6)` |

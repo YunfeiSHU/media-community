@@ -844,14 +844,20 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		}
 	}
 
-	packagerArgs, dashPath, hlsPath, err := BuildProductionPackagerArgs(
-		mp4sHost, outHostDir, input.EnableDRM, input.VideoID, "", "",
+	packagerArgs, dashPath, hlsPath, err := BuildProductionPackagerArgsWithClearKey(
+		mp4sHost, outHostDir, input.EnableDRM, input.VideoID, "", "", cfg.EnableClearKey,
 	)
 	if err != nil {
 		return "", "", err
 	}
 	if err := a.runPackagerCommand(ctx, resolvePackagerBin(cfg), packagerArgs...); err != nil {
 		return "", "", err
+	}
+	if input.EnableDRM && cfg.EnableClearKey {
+		keyIDHex, _ := DeriveProductionDRMKeys(strings.TrimSpace(input.VideoID))
+		if err := InjectClearKeyHLSKeyTags(filepath.Dir(dashPath), keyIDHex); err != nil {
+			return "", "", fmt.Errorf("clearkey HLS key tag injection failed: %w", err)
+		}
 	}
 	if err := verifyNonEmptyFile(dashPath); err != nil {
 		return "", "", fmt.Errorf("shaka DASH manifest validation failed: %w", err)

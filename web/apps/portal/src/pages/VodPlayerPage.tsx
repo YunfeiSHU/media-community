@@ -53,6 +53,7 @@ import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, sleep } from '../utils/misc.ts';
+import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import {
   mergeWatchHistory,
   readLocalWatchHistory,
@@ -541,6 +542,15 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       : activeQualityStatus
     : undefined;
 
+  const drmConfig = useMemo<HlsClearKeyDrmConfig>(
+    () => ({
+      enabled: display?.drm === true,
+      videoId: display?.videoId ?? videoId,
+      playToken: session?.drmPlayToken ?? undefined,
+    }),
+    [display?.drm, display?.videoId, session?.drmPlayToken, videoId],
+  );
+
   const related = useMemo(() => getRelatedVodIds(videoId, 4), [videoId]);
 
   const handleTogglePlay = (): void => {
@@ -817,6 +827,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                 });
               }}
               drmLabel={drmLabel}
+              drmConfig={drmConfig}
               reducedMotion={reducedMotion}
               showSpritePreview
               spriteUrl={spriteUrl}

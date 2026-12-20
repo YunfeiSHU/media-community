@@ -27,3 +27,8 @@ func (s *DrmService) IssuePlayToken(ctx context.Context, req *drmv1.IssuePlayTok
 func (s *DrmService) AcquireLicense(ctx context.Context, req *drmv1.AcquireLicenseRequest) (*drmv1.AcquireLicenseResponse, error) {
 	return s.uc.AcquireLicense(ctx, req)
 }
+
+// AcquireClearKeyLicense returns a W3C ClearKey JWK license for a video.
+func (s *DrmService) AcquireClearKeyLicense(ctx context.Context, videoID, playToken string, requestedKIDs []string) ([]byte, error) {
+	return s.uc.AcquireClearKeyLicense(ctx, videoID, playToken, requestedKIDs)
+}
