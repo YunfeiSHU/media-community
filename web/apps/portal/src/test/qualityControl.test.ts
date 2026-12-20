@@ -11,6 +11,7 @@ import {
   formatCodecLabel,
   formatResolution,
   isAutoQualityId,
+  normalizeDisplayHeight,
   pickDefaultQualityId,
   qualityLabelForHeight,
   resolveHlsLevelIndex,
@@ -98,6 +99,139 @@ test('quality labels format real resolution, codec and bitrate values', () => {
   assert.equal(formatCodecLabel('avc1.640028'), 'H.264');
   assert.equal(formatCodecLabel('hvc1.1.6.L93.B0'), 'H.265');
   assert.equal(formatCodecLabel('h265'), 'H.265');
+});
+
+test('normalizeDisplayHeight maps CUDA 1088 macroblock height to 1080', () => {
+  assert.equal(normalizeDisplayHeight(1088), 1080);
+  assert.equal(normalizeDisplayHeight(1080), 1080);
+  assert.equal(normalizeDisplayHeight(720), 720);
+  assert.equal(normalizeDisplayHeight(720.4), 720);
+  assert.equal(normalizeDisplayHeight(720.6), 721);
+  assert.equal(normalizeDisplayHeight(0), 0);
+  assert.equal(normalizeDisplayHeight(-5), 0);
+  assert.equal(normalizeDisplayHeight(Number.NaN), 0);
+  assert.equal(normalizeDisplayHeight(Number.POSITIVE_INFINITY), 0);
+  assert.equal(qualityLabelForHeight(1088), '1080P');
+  assert.equal(formatResolution(1920, 1088), '1920×1080');
+  assert.equal(formatResolution(0, 1088), '1080p');
+});
+
+test('1088 macroblock-aligned HLS levels display and resolve as 1080p', () => {
+  const levels: HlsLevelInfo[] = [
+    {
+      levelIndex: 0,
+      trackId: 11,
+      height: 1088,
+      width: 1920,
+      bitrate: 5_000_000,
+      videoCodec: 'avc1.640028',
+      name: '1080p',
+    },
+    {
+      levelIndex: 1,
+      trackId: 12,
+      height: 1088,
+      width: 1920,
+      bitrate: 3_500_000,
+      videoCodec: 'hvc1.1.6.L120.90',
+      name: '1080p_hevc',
+    },
+    {
+      levelIndex: 2,
+      trackId: 13,
+      height: 720,
+      width: 1280,
+      bitrate: 2_500_000,
+      videoCodec: 'avc1.64001f',
+      name: '720p',
+    },
+  ];
+  const options = buildQualityOptionsFromHlsLevels(levels);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '1080p_hevc', '720p'],
+  );
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[1]?.detail, '1920×1080 · H.264 · 5 Mbps');
+  assert.equal(options[2]?.label, '1080P HEVC');
+  assert.equal(options[2]?.detail, '1920×1080 · H.265 · 3.5 Mbps');
+  assert.equal(resolveHlsLevelIndex(levels, '1080p'), 0);
+  assert.equal(resolveHlsLevelIndex(levels, '1080p_hevc'), 1);
+  assert.equal(resolveHlsLevelIndex(levels, '1920x1080'), 0);
+  assert.equal(resolveHlsLevelIndex(levels, '1088p'), 0);
+  assert.equal(levels[resolveHlsLevelIndex(levels, '1080p_hevc')]?.trackId, 12);
+});
+
+test('1088 macroblock-aligned profiles display and resolve as 1080p', () => {
+  const profiles: MediaProfileLike[] = [
+    {
+      quality: '1080p_hevc',
+      width: 1920,
+      height: 1088,
+      bitrateKbps: 3500,
+      codec: 'h265',
+    },
+    {
+      quality: '1080p',
+      width: 1920,
+      height: 1088,
+      bitrateKbps: 5000,
+      codec: 'h264',
+    },
+    {
+      quality: '720p',
+      width: 1280,
+      height: 720,
+      bitrateKbps: 2500,
+      codec: 'h264',
+    },
+  ];
+  const options = buildQualityOptionsFromProfiles(profiles);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '1080p_hevc', '720p'],
+  );
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[1]?.detail, '1920×1080 · H.264 · 5 Mbps');
+  assert.equal(options[2]?.label, '1080P HEVC');
+  assert.equal(options[2]?.detail, '1920×1080 · H.265 · 3.5 Mbps');
+  assert.equal(resolveProfileForQuality(profiles, '1080p')?.codec, 'h264');
+  assert.equal(resolveProfileForQuality(profiles, '1080p_hevc')?.codec, 'h265');
+  assert.equal(resolveProfileForQuality(profiles, '1920x1080')?.codec, 'h264');
+});
+
+test('formatActiveQualityStatus normalizes 1088 active heights to 1080P', () => {
+  const options = buildQualityOptionsFromHlsLevels([
+    { levelIndex: 0, height: 1088, width: 1920, bitrate: 5_000_000, videoCodec: 'avc1' },
+    { levelIndex: 1, height: 720, width: 1280, bitrate: 2_500_000, videoCodec: 'avc1' },
+  ]);
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: 'auto',
+      activeLevel: { auto: true, levelIndex: 0, height: 1088, bitrate: 5_000_000 },
+      options,
+    }),
+    '自适应 ABR · 1080P',
+  );
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: '1080p',
+      activeLevel: { auto: false, levelIndex: 0, height: 1088, bitrate: 5_000_000 },
+      options,
+    }),
+    '1080P · 5 Mbps',
+  );
+  const profiles: MediaProfileLike[] = [
+    { quality: '1080p', width: 1920, height: 1088, bitrateKbps: 5000, codec: 'h264' },
+  ];
+  assert.equal(
+    formatActiveQualityStatus({
+      activeQualityId: '1080p',
+      activeLevel: null,
+      profiles,
+    }),
+    '1080P · 5 Mbps',
+  );
 });
 
 test('buildQualityOptionsFromHlsLevels prepends auto ABR and sorts real rungs high-to-low', () => {

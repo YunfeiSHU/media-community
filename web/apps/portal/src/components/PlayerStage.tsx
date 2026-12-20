@@ -40,6 +40,7 @@ import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import {
   buildShakaClearKeyConfig,
   mapShakaVariantTracksToLevels,
+  resolveShakaStartTime,
 } from '../utils/vodPlaybackProtocol.ts';
 import type { ActiveHlsLevel, HlsLevelInfo, QualityOption } from '../lib/qualityControl.ts';
 import { isAutoQualityId, resolveHlsLevelIndex } from '../lib/qualityControl.ts';
@@ -581,6 +582,11 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     prevSourceRef.current = { src, resumeKey: currentResumeKey };
     const handleLoadedMetadata = (): void => {
+      // Shaka DASH applies its start position inside player.load(); touching
+      // currentTime here would race with Shaka's Playhead initialization.
+      if (resolvedStreamType === 'dash') {
+        return;
+      }
       const restored = restorePendingTime(video);
       if (!restored) {
         applyInitialPosition(video);
@@ -873,9 +879,52 @@ export function PlayerStage(props: PlayerStageProps) {
             player.addEventListener('adaptation', notifyActive);
             player.addEventListener('variantchanged', notifyActive);
 
-            await player.load(src);
+            let pendingResumeTime: number | null = null;
+            const pendingResume = pendingResumeRef.current;
+            if (pendingResume && pendingResume.key === currentResumeKey) {
+              pendingResumeRef.current = null;
+              pendingResumeTime = pendingResume.time;
+            }
+            const { startTime, source } = resolveShakaStartTime({
+              pendingResumeTime,
+              initialPositionSec: initialPositionRef.current,
+              initialSeekApplied: initialSeekKeyRef.current === currentResumeKey,
+            });
+            if (startTime !== undefined) {
+              await player.load(src, startTime);
+            } else {
+              await player.load(src);
+            }
             if (cancelled || shakaPlayer !== player) {
               return;
+            }
+            if (startTime !== undefined && startTime > 0) {
+              const mediaDuration = video.duration;
+              const maxTime =
+                Number.isFinite(mediaDuration) && mediaDuration > 0
+                  ? Math.max(0, mediaDuration - 0.25)
+                  : startTime;
+              const clampedTarget = Math.min(startTime, maxTime);
+              const currentTime = Number.isFinite(video.currentTime)
+                ? video.currentTime
+                : 0;
+              if (clampedTarget > 0 && Math.abs(currentTime - clampedTarget) > 2) {
+                try {
+                  video.currentTime = clampedTarget;
+                } catch {
+                  // Ignore seek errors right after Shaka finishes loading.
+                }
+              }
+              const applied =
+                Number.isFinite(video.currentTime) && video.currentTime > 0
+                  ? video.currentTime
+                  : clampedTarget;
+              lastTimeRef.current = applied;
+              onVideoTimeUpdateRef.current?.(applied);
+              if (source === 'initial') {
+                initialSeekKeyRef.current = currentResumeKey;
+                onInitialPositionAppliedRef.current?.(applied);
+              }
             }
             const tracks = player.getVariantTracks();
             const levels = mapShakaVariantTracksToLevels(tracks);

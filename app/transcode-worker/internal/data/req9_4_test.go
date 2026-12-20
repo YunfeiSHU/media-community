@@ -29,7 +29,7 @@ func TestBuildRungMP4CUDAArgs(t *testing.T) {
 		"-hwaccel cuda -hwaccel_output_format cuda",
 		"-i input.mp4",
 		"-i watermark.png",
-		"-filter_complex [0:v]scale_cuda=format=yuv420p[src];[1:v]format=yuva420p,hwupload_cuda[wm];[src][wm]overlay_cuda=x=8:y=8:eof_action=repeat[wmed];[wmed]scale_cuda=w=1280:h=720:format=yuv420p[vout]",
+		"-filter_complex [0:v]scale_cuda=format=yuv420p[src];[1:v]format=yuva420p,hwupload_cuda[wm];[src][wm]overlay_cuda=x=8:y=8:eof_action=repeat[wmed];[wmed]scale_cuda=w=1280:h=720:format=yuv420p:passthrough=0[vout]",
 		"-map [vout]",
 		"-c:v h264_nvenc -preset p4 -rc vbr -no-scenecut 1 -forced-idr 1",
 		"-g 60 -keyint_min 60",
@@ -69,6 +69,25 @@ func TestBuildRungMP4CUDAArgs(t *testing.T) {
 			t.Fatalf("CUDA no-watermark args must not contain %q:\n%s", forbidden, joinedNoWM)
 		}
 	}
+	if strings.Contains(joinedNoWM, "passthrough=0") {
+		t.Fatalf("CUDA no-watermark args must keep default scale_cuda passthrough:\n%s", joinedNoWM)
+	}
+
+	// Watermarked 1080p H.264 must disable scale_cuda passthrough so the
+	// overlay_cuda 32px-aligned 1920x1088 frames are scaled back to 1080.
+	hdRung := abrRung{Quality: "1080p", Width: 1920, Height: 1080, BitrateKbps: 5000, Codec: "h264"}
+	joinedHD := strings.Join(buildRungMP4CUDAArgs("input.mp4", "out_1080p.mp4", hdRung, opts, seed), " ")
+	for _, needle := range []string{
+		"[wmed]scale_cuda=w=1920:h=1080:format=yuv420p:passthrough=0[vout]",
+		"-c:v h264_nvenc",
+	} {
+		if !strings.Contains(joinedHD, needle) {
+			t.Fatalf("CUDA watermarked 1080p args missing %q:\n%s", needle, joinedHD)
+		}
+	}
+	if !strings.Contains(joined, "w=1280:h=720:format=yuv420p:passthrough=0") {
+		t.Fatalf("CUDA watermarked 720p args must disable passthrough:\n%s", joined)
+	}
 
 	// HEVC: hevc_nvenc + hvc1 tag + hevc_metadata BT.709 BSF.
 	hevcRung := abrRung{Quality: "1080p_hevc", Width: 1920, Height: 1080, BitrateKbps: 3500, Codec: "h265"}
@@ -77,7 +96,7 @@ func TestBuildRungMP4CUDAArgs(t *testing.T) {
 	for _, needle := range []string{
 		"-c:v hevc_nvenc -preset p4 -rc vbr -no-scenecut 1 -forced-idr 1 -tag:v hvc1",
 		"-bsf:v hevc_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
-		"scale_cuda=w=1920:h=1080:format=yuv420p[vout]",
+		"scale_cuda=w=1920:h=1080:format=yuv420p:passthrough=0[vout]",
 	} {
 		if !strings.Contains(joinedHEVC, needle) {
 			t.Fatalf("CUDA HEVC args missing %q:\n%s", needle, joinedHEVC)
@@ -99,6 +118,12 @@ func TestBuildRungMP4CUDAArgs(t *testing.T) {
 	}, ""), " ")
 	if !strings.Contains(joinedHeightOnly, "-vf scale_cuda=w=-2:h=720:format=yuv420p") {
 		t.Fatalf("height-only CUDA args must use w=-2:h=720:\n%s", joinedHeightOnly)
+	}
+
+	// Watermarked height-only rung also disables passthrough on trailing scale.
+	joinedHeightOnlyWM := strings.Join(buildRungMP4CUDAArgs("input.mp4", "out.mp4", heightOnly, opts, seed), " ")
+	if !strings.Contains(joinedHeightOnlyWM, "[wmed]scale_cuda=w=-2:h=720:format=yuv420p:passthrough=0[vout]") {
+		t.Fatalf("watermarked height-only CUDA args must disable passthrough:\n%s", joinedHeightOnlyWM)
 	}
 
 	noDims := abrRung{Quality: "src", BitrateKbps: 1200, Codec: "h264"}

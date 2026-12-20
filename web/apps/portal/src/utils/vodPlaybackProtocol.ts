@@ -10,6 +10,7 @@
 import { buildClearKeyLicenseUrl } from './hlsQualitySwitch.ts';
 import type { HlsClearKeyDrmConfig } from './hlsQualitySwitch.ts';
 import type { HlsLevelInfo } from '../lib/qualityControl.ts';
+import { normalizeDisplayHeight } from '../lib/qualityControl.ts';
 
 export type VodPlaybackStreamType = 'dash' | 'hls';
 
@@ -147,7 +148,7 @@ export function mapShakaVariantTracksToLevels(
     .map((track, sourceIndex) => ({ track, sourceIndex }))
     .filter(({ track }) => Boolean(track))
     .map(({ track, sourceIndex }) => {
-      const height = Math.round(finitePositive(track.height));
+      const height = normalizeDisplayHeight(track.height ?? 0);
       const width = Math.round(finitePositive(track.width));
       const bitrate = trackBandwidth(track);
       const rawId = track.id;
@@ -194,4 +195,42 @@ export function mapShakaVariantTracksToLevels(
     });
   }
   return levels;
+}
+
+export interface ShakaStartTimeInput {
+  pendingResumeTime?: number | null;
+  initialPositionSec?: number | null;
+  initialSeekApplied?: boolean;
+}
+
+export interface ShakaStartTimeResolution {
+  startTime?: number;
+  source: 'pending' | 'initial' | 'none';
+}
+
+function positiveFiniteNumber(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+/**
+ * Resolves the initial playback position to pass to `Shaka Player.load(src,
+ * startTime)`. Pending resume (e.g. CDN line switch while remembering the
+ * current position) takes priority over the one-shot initial resume position.
+ */
+export function resolveShakaStartTime(
+  input: ShakaStartTimeInput,
+): ShakaStartTimeResolution {
+  const pending = positiveFiniteNumber(input?.pendingResumeTime);
+  if (pending !== null) {
+    return { startTime: pending, source: 'pending' };
+  }
+  if (input?.initialSeekApplied !== true) {
+    const initial = positiveFiniteNumber(input?.initialPositionSec);
+    if (initial !== null) {
+      return { startTime: initial, source: 'initial' };
+    }
+  }
+  return { startTime: undefined, source: 'none' };
 }

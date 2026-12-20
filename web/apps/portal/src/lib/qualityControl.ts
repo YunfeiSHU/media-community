@@ -90,6 +90,24 @@ function finitePositive(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/**
+ * Normalizes a raw stream height for display and matching.
+ *
+ * H.264/CUDA hardware frames are often 16px/32px macroblock aligned, so a
+ * nominal 1080p stream can report `1088`. Treat that height as `1080`, round
+ * all other positive heights, and return `0` for missing/invalid values.
+ */
+export function normalizeDisplayHeight(height: number): number {
+  if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
+    return 0;
+  }
+  const rounded = Math.round(height);
+  if (rounded <= 0) {
+    return 0;
+  }
+  return rounded === 1088 ? 1080 : rounded;
+}
+
 function trimNumber(value: number): string {
   if (!Number.isFinite(value) || value <= 0) {
     return '';
@@ -117,12 +135,12 @@ export function formatBitrateFromBps(bps: number): string {
 
 export function formatResolution(width: number, height: number): string {
   const safeWidth = finitePositive(width);
-  const safeHeight = finitePositive(height);
+  const safeHeight = normalizeDisplayHeight(height);
   if (safeWidth > 0 && safeHeight > 0) {
-    return `${Math.round(safeWidth)}×${Math.round(safeHeight)}`;
+    return `${Math.round(safeWidth)}×${safeHeight}`;
   }
   if (safeHeight > 0) {
-    return `${Math.round(safeHeight)}p`;
+    return `${safeHeight}p`;
   }
   if (safeWidth > 0) {
     return `${Math.round(safeWidth)}w`;
@@ -132,7 +150,7 @@ export function formatResolution(width: number, height: number): string {
 
 /** Returns the display label for a vertical resolution (`1080` -> `1080P`). */
 export function qualityLabelForHeight(height: number): string {
-  const safe = Math.round(finitePositive(height));
+  const safe = normalizeDisplayHeight(height);
   if (safe <= 0) {
     return '';
   }
@@ -278,7 +296,7 @@ export function isAutoQualityId(qualityId: string | null | undefined): boolean {
 }
 
 function hlsLevelQualityId(level: HlsLevelInfo): string {
-  const height = Math.round(finitePositive(level.height));
+  const height = normalizeDisplayHeight(level.height);
   if (height > 0) {
     return `${height}p`;
   }
@@ -298,7 +316,7 @@ function profileQualityId(profile: MediaProfileLike): string {
   if (quality !== '' && hasQualityCodecSuffix(quality)) {
     return quality;
   }
-  const height = Math.round(finitePositive(profile.height));
+  const height = normalizeDisplayHeight(profile.height);
   if (height > 0) {
     return `${height}p`;
   }
@@ -341,7 +359,7 @@ export function buildQualityOptionsFromHlsLevels(
     .slice()
     .sort(
       (left, right) =>
-        finitePositive(right.height) - finitePositive(left.height) ||
+        normalizeDisplayHeight(right.height) - normalizeDisplayHeight(left.height) ||
         finitePositive(right.bitrate) - finitePositive(left.bitrate) ||
         left.levelIndex - right.levelIndex,
     );
@@ -351,7 +369,7 @@ export function buildQualityOptionsFromHlsLevels(
 
   const familiesByHeight = new Map<number, Set<CodecFamily>>();
   for (const level of sorted) {
-    const height = Math.round(finitePositive(level.height));
+    const height = normalizeDisplayHeight(level.height);
     const family = hlsLevelCodecFamily(level);
     if (height > 0 && family !== '') {
       const families = familiesByHeight.get(height) ?? new Set<CodecFamily>();
@@ -362,7 +380,7 @@ export function buildQualityOptionsFromHlsLevels(
 
   const usedIds = new Set<string>();
   const rungs: QualityOption[] = sorted.map((level) => {
-    const height = Math.round(finitePositive(level.height));
+    const height = normalizeDisplayHeight(level.height);
     const family = hlsLevelCodecFamily(level);
     const collision = height > 0 && (familiesByHeight.get(height)?.size ?? 0) > 1;
     const baseId = hlsLevelQualityId(level);
@@ -377,7 +395,7 @@ export function buildQualityOptionsFromHlsLevels(
     }
     usedIds.add(id);
     const baseLabel =
-      qualityLabelForHeight(level.height) ||
+      qualityLabelForHeight(height) ||
       (level.name ?? '').trim() ||
       `档位 ${level.levelIndex + 1}`;
     const displaySuffix = codecDisplaySuffix(family);
@@ -428,7 +446,7 @@ export function buildQualityOptionsFromProfiles(
   );
   const sorted = valid.slice().sort(
     (left, right) =>
-      finitePositive(right.height) - finitePositive(left.height) ||
+      normalizeDisplayHeight(right.height) - normalizeDisplayHeight(left.height) ||
       finitePositive(right.bitrateKbps) - finitePositive(left.bitrateKbps),
   );
   if (sorted.length === 0) {
@@ -437,7 +455,7 @@ export function buildQualityOptionsFromProfiles(
 
   const familiesByHeight = new Map<number, Set<CodecFamily>>();
   for (const profile of sorted) {
-    const height = Math.round(finitePositive(profile.height));
+    const height = normalizeDisplayHeight(profile.height);
     const family = profileCodecFamily(profile);
     if (height > 0 && family !== '') {
       const families = familiesByHeight.get(height) ?? new Set<CodecFamily>();
@@ -448,7 +466,7 @@ export function buildQualityOptionsFromProfiles(
 
   const usedIds = new Set<string>();
   const rungs: QualityOption[] = sorted.map((profile, index) => {
-    const height = Math.round(finitePositive(profile.height));
+    const height = normalizeDisplayHeight(profile.height);
     const family = profileCodecFamily(profile);
     const collision = height > 0 && (familiesByHeight.get(height)?.size ?? 0) > 1;
     const plainHeightId = height > 0 ? `${height}p` : '';
@@ -468,7 +486,7 @@ export function buildQualityOptionsFromProfiles(
     }
     usedIds.add(id);
     const baseLabel =
-      qualityLabelForHeight(profile.height) ||
+      qualityLabelForHeight(height) ||
       (profile.quality ?? '').trim() ||
       `档位 ${index + 1}`;
     const displaySuffix = codecDisplaySuffix(family);
@@ -565,8 +583,9 @@ export function resolveHlsLevelIndex(
     return match ? match.levelIndex : -1;
   };
   const byHeight = (height: number): number => {
+    const target = normalizeDisplayHeight(height);
     const matches = list
-      .filter((level) => Math.round(finitePositive(level.height)) === height)
+      .filter((level) => normalizeDisplayHeight(level.height) === target)
       .sort(
         (left, right) =>
           finitePositive(right.bitrate) - finitePositive(left.bitrate),
@@ -598,10 +617,11 @@ export function resolveHlsLevelIndex(
   }
   const codecToken = parseQualityCodecToken(raw);
   if (codecToken) {
+    const targetHeight = normalizeDisplayHeight(codecToken.height);
     const matches = list
       .filter(
         (level) =>
-          Math.round(finitePositive(level.height)) === codecToken.height &&
+          normalizeDisplayHeight(level.height) === targetHeight &&
           hlsLevelCodecFamily(level) === codecToken.family,
       )
       .sort(
@@ -620,14 +640,17 @@ export function resolveHlsLevelIndex(
   const dimensionToken = /^(\d{2,5})[x×](\d{2,5})$/.exec(raw);
   if (dimensionToken) {
     const width = Number(dimensionToken[1]);
-    const height = Number(dimensionToken[2]);
-    const exact = list.find(
+    const height = normalizeDisplayHeight(Number(dimensionToken[2]));
+    const exactMatches = list.filter(
       (level) =>
         Math.round(finitePositive(level.width)) === width &&
-        Math.round(finitePositive(level.height)) === height,
+        normalizeDisplayHeight(level.height) === height,
     );
-    if (exact) {
-      return exact.levelIndex;
+    if (exactMatches.length > 0) {
+      const h264Match = exactMatches.find(
+        (level) => hlsLevelCodecFamily(level) === 'h264',
+      );
+      return (h264Match ?? exactMatches[0]!).levelIndex;
     }
     return byHeight(height);
   }
@@ -665,12 +688,13 @@ export function resolveProfileForQuality(
       .slice()
       .sort(
         (left, right) =>
-          finitePositive(right.height) - finitePositive(left.height) ||
+          normalizeDisplayHeight(right.height) - normalizeDisplayHeight(left.height) ||
           finitePositive(right.bitrateKbps) - finitePositive(left.bitrateKbps),
       )[0] ?? null;
 
   const codecToken = parseQualityCodecToken(raw);
   if (codecToken) {
+    const targetHeight = normalizeDisplayHeight(codecToken.height);
     const matches = list.filter((profile) => {
       if (
         (profile.quality ?? '').trim().toLowerCase() === raw &&
@@ -680,7 +704,7 @@ export function resolveProfileForQuality(
         return true;
       }
       return (
-        Math.round(finitePositive(profile.height)) === codecToken.height &&
+        normalizeDisplayHeight(profile.height) === targetHeight &&
         profileCodecFamily(profile) === codecToken.family
       );
     });
@@ -704,17 +728,17 @@ export function resolveProfileForQuality(
   }
   const heightToken = /^(\d{3,4})p(?:-p\d+)?$/.exec(raw);
   if (heightToken) {
-    const height = Number(heightToken[1]);
+    const height = normalizeDisplayHeight(Number(heightToken[1]));
     const exactQuality = list.filter(
       (profile) =>
         (profile.quality ?? '').trim().toLowerCase() === raw &&
-        Math.round(finitePositive(profile.height)) === height,
+        normalizeDisplayHeight(profile.height) === height,
     );
     if (exactQuality.length > 0) {
       return best(exactQuality);
     }
     const matches = list.filter(
-      (profile) => Math.round(finitePositive(profile.height)) === height,
+      (profile) => normalizeDisplayHeight(profile.height) === height,
     );
     if (matches.length > 0) {
       const h264Matches = matches.filter(
@@ -734,17 +758,20 @@ export function resolveProfileForQuality(
   const dimensionToken = /^(\d{2,5})[x×](\d{2,5})$/.exec(raw);
   if (dimensionToken) {
     const width = Number(dimensionToken[1]);
-    const height = Number(dimensionToken[2]);
-    const exact = list.find(
+    const height = normalizeDisplayHeight(Number(dimensionToken[2]));
+    const exactMatches = list.filter(
       (profile) =>
         Math.round(finitePositive(profile.width)) === width &&
-        Math.round(finitePositive(profile.height)) === height,
+        normalizeDisplayHeight(profile.height) === height,
     );
-    if (exact) {
-      return exact;
+    if (exactMatches.length > 0) {
+      const h264Match = exactMatches.find(
+        (profile) => profileCodecFamily(profile) === 'h264',
+      );
+      return h264Match ?? exactMatches[0]!;
     }
     const matches = list.filter(
-      (profile) => Math.round(finitePositive(profile.height)) === height,
+      (profile) => normalizeDisplayHeight(profile.height) === height,
     );
     if (matches.length > 0) {
       return best(matches);
@@ -818,8 +845,9 @@ export function formatActiveQualityStatus(input: ActiveQualityStatusInput): stri
     (finitePositive(input.activeLevel.height) > 0 ||
       finitePositive(input.activeLevel.bitrate) > 0)
   ) {
+    const activeHeight = normalizeDisplayHeight(input.activeLevel.height);
     const heightLabel =
-      qualityLabelForHeight(input.activeLevel.height) ||
+      qualityLabelForHeight(activeHeight) ||
       activeOption?.label ||
       '';
     const bitrateLabel = formatBitrateFromBps(input.activeLevel.bitrate);
@@ -841,8 +869,9 @@ export function formatActiveQualityStatus(input: ActiveQualityStatusInput): stri
   }
   const profile = resolveProfileForQuality(input.profiles ?? [], rawId);
   if (profile) {
+    const profileHeight = normalizeDisplayHeight(profile.height);
     const heightLabel =
-      qualityLabelForHeight(profile.height) ||
+      qualityLabelForHeight(profileHeight) ||
       (profile.quality ?? '').trim() ||
       activeOption?.label ||
       '';

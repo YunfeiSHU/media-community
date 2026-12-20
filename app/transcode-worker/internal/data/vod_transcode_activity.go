@@ -1855,9 +1855,12 @@ func buildRungMP4CUDAArgs(inputPath, outMP4 string, rung abrRung, opts encodeRun
 	useOverlay := strings.TrimSpace(opts.WatermarkPNGPath) != "" && seed != ""
 	if useOverlay {
 		args = append(args, "-i", opts.WatermarkPNGPath)
-		trailingScale := "scale_cuda=format=yuv420p"
+		// overlay_cuda outputs 32px-aligned CUDA frames (e.g. 1920x1088), so
+		// explicitly disable scale_cuda passthrough to force down to the
+		// intended rung height even when metadata reports the same target size.
+		trailingScale := "scale_cuda=format=yuv420p:passthrough=0"
 		if scaleTarget != "" {
-			trailingScale = "scale_cuda=" + scaleTarget + ":format=yuv420p"
+			trailingScale = "scale_cuda=" + scaleTarget + ":format=yuv420p:passthrough=0"
 		}
 		filter := fmt.Sprintf(
 			"[0:v]scale_cuda=format=yuv420p[src];[1:v]format=yuva420p,hwupload_cuda[wm];[src][wm]overlay_cuda=x=8:y=8:eof_action=repeat[wmed];[wmed]%s[vout]",

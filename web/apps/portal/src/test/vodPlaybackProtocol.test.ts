@@ -2,8 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveVodDashUrl } from '../lib/streamUrl.ts';
 import {
+  buildQualityOptionsFromHlsLevels,
+  resolveHlsLevelIndex,
+} from '../lib/qualityControl.ts';
+import {
   buildShakaClearKeyConfig,
   mapShakaVariantTracksToLevels,
+  resolveShakaStartTime,
   selectVodPlaybackSource,
 } from '../utils/vodPlaybackProtocol.ts';
 
@@ -275,4 +280,119 @@ test('mapShakaVariantTracksToLevels sorts, deduplicates and keeps stable track i
     ],
   );
   assert.deepEqual(mapShakaVariantTracksToLevels(null), []);
+});
+
+test('mapShakaVariantTracksToLevels normalizes 1088 heights to 1080 while preserving track ids', () => {
+  const tracks = [
+    {
+      id: 7,
+      height: 1088,
+      width: 1920,
+      bandwidth: 4_500_000,
+      videoCodec: 'avc1.640028',
+      label: '1080p',
+    },
+    {
+      // Same normalized height/bandwidth as track 7 -> deduplicated.
+      id: 8,
+      height: 1080,
+      width: 1920,
+      bandwidth: 4_500_000,
+      videoCodec: 'avc1.640028',
+      label: '1080p',
+    },
+    {
+      id: 9,
+      height: 1088,
+      width: 1920,
+      bandwidth: 3_500_000,
+      videoCodec: 'hvc1.1.6.L120.90',
+      label: '1080p_hevc',
+    },
+    {
+      id: 10,
+      height: 720,
+      width: 1280,
+      bandwidth: 2_500_000,
+      videoCodec: 'avc1.64001f',
+    },
+  ];
+
+  const levels = mapShakaVariantTracksToLevels(tracks);
+  assert.deepEqual(
+    levels.map((level) => [level.levelIndex, level.trackId, level.height, level.width]),
+    [
+      [0, 7, 1080, 1920],
+      [1, 9, 1080, 1920],
+      [2, 10, 720, 1280],
+    ],
+  );
+  const options = buildQualityOptionsFromHlsLevels(levels);
+  assert.deepEqual(
+    options.map((option) => option.id),
+    ['auto', '1080p', '1080p_hevc', '720p'],
+  );
+  assert.equal(options[1]?.label, '1080P');
+  assert.equal(options[1]?.detail, '1920×1080 · H.264 · 4.5 Mbps');
+  assert.equal(resolveHlsLevelIndex(levels, '1080p'), 0);
+  assert.equal(levels[resolveHlsLevelIndex(levels, '1080p')]?.trackId, 7);
+  assert.equal(resolveHlsLevelIndex(levels, '1080p_hevc'), 1);
+  assert.equal(levels[resolveHlsLevelIndex(levels, '1080p_hevc')]?.trackId, 9);
+  assert.equal(resolveHlsLevelIndex(levels, '1920x1080'), 0);
+  assert.equal(levels[resolveHlsLevelIndex(levels, '1920x1080')]?.trackId, 7);
+});
+
+test('resolveShakaStartTime prioritizes pending resume, then initial position, and rejects invalid values', () => {
+  assert.deepEqual(resolveShakaStartTime({ pendingResumeTime: 625 }), {
+    startTime: 625,
+    source: 'pending',
+  });
+  // Pending resume (e.g. CDN line switch) wins over the initial resume position.
+  assert.deepEqual(
+    resolveShakaStartTime({ pendingResumeTime: 300, initialPositionSec: 625 }),
+    { startTime: 300, source: 'pending' },
+  );
+  assert.deepEqual(resolveShakaStartTime({ initialPositionSec: 625 }), {
+    startTime: 625,
+    source: 'initial',
+  });
+  assert.deepEqual(
+    resolveShakaStartTime({ initialPositionSec: 625, initialSeekApplied: false }),
+    { startTime: 625, source: 'initial' },
+  );
+  // Initial resume is applied only once per resume key.
+  assert.deepEqual(
+    resolveShakaStartTime({ initialPositionSec: 625, initialSeekApplied: true }),
+    { startTime: undefined, source: 'none' },
+  );
+  assert.deepEqual(
+    resolveShakaStartTime({
+      pendingResumeTime: 300,
+      initialPositionSec: 625,
+      initialSeekApplied: true,
+    }),
+    { startTime: 300, source: 'pending' },
+  );
+  for (const invalid of [
+    0,
+    -5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    undefined,
+  ]) {
+    assert.deepEqual(
+      resolveShakaStartTime({
+        pendingResumeTime: invalid,
+        initialPositionSec: invalid,
+      }),
+      { startTime: undefined, source: 'none' },
+    );
+  }
+  // Invalid pending resume falls through to the initial resume position.
+  assert.deepEqual(
+    resolveShakaStartTime({ pendingResumeTime: 0, initialPositionSec: 625 }),
+    { startTime: 625, source: 'initial' },
+  );
 });
