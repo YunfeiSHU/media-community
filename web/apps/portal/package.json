@@ -17,7 +17,8 @@
     "lucide-react": "^0.544.0",
     "mpegts.js": "^1.8.2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "shaka-player": "^5.3.9"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
