@@ -1,6 +1,6 @@
 # 研发交付追踪与工程治理看板
 
-本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 与追加演进需求拆解为阶段 5 的 **5 个小需求**，将 [09. 直播实时 ABR 架构调研、方案设计与优化评审](../09-live-abr-research-and-architecture.md) 拆解为阶段 6 的 **3 个小需求**，将 [10. 点播大文件分片并发直传、断点续传与架构优化评审](../10-vod-multipart-upload-and-architecture-review.md) 拆解为阶段 7 的 **3 个小需求**，并将 [19. 点播全链路核实、方案调研与阶段 8 优化加固规划](../19-vod-pipeline-hardening-and-optimization-plan.md) 拆解为阶段 8 的 **4 个加固小需求（共 32 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
+本目录严格遵循 **“需求评审 → 方案设计 → 开发实现 → 测试与验收 → Git 提交”** 的标准研发闭环，将 [06. 本地开发方案与研发路线图](../06-local-dev-and-roadmap.md) 中的 4 个阶段拆解为 **17 个基础小需求**，将 [08. 工业界生产架构调研与后续阶段优化演进方案](../08-production-evolution-and-benchmarking.md) 与追加演进需求拆解为阶段 5 的 **5 个小需求**，将 [09. 直播实时 ABR 架构调研、方案设计与优化评审](../09-live-abr-research-and-architecture.md) 拆解为阶段 6 的 **3 个小需求**，将 [10. 点播大文件分片并发直传、断点续传与架构优化评审](../10-vod-multipart-upload-and-architecture-review.md) 拆解为阶段 7 的 **3 个小需求**，并将 [19. 点播全链路核实、方案调研与阶段 8 优化加固规划](../19-vod-pipeline-hardening-and-optimization-plan.md) 拆解为阶段 8 的 **5 个加固小需求（共 33 个）**，确保全流程有文档可溯、有测试佐证、有 Git 记录可查。
 
 ---
 
@@ -91,3 +91,4 @@
 | **REQ-8.2** | 内容审核生产接线、Temporal 终态重试语义与 HQ 状态机闭环 | ✅ 已验收 | [REQ-8.2](phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md) | `api/vod/v1`、`app/media-vod`、`app/transcode-worker` | `0b23425` (`feat(req-8.2)`) |
 | **REQ-8.3** | ABR 切档对齐修复、Shaka/CBCS/暗水印/ffprobe 生产迁移与遗留退役 | ✅ 已验收 | [REQ-8.3](phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) | `app/transcode-worker`、`web/apps/portal` | `6b804a4` (`feat(req-8.3)`) |
 | **REQ-8.4** | KEDA 队列/命名空间语义对齐与分布式 GOP 拼接边界验证 | ✅ 已验收 | [REQ-8.4](phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) | `pkg/media/temporalcfg`、`deploy/k8s/`、`pkg/deploy`、`app/media-vod`、`app/transcode-worker` | `c7cdb9b` (`feat(req-8.4)`) |
+| **REQ-8.5** | 单机主路径 NVENC 硬编与线程限流、Shaka 6 秒切片并发上传、孤儿回滚与前端进度修正 | 🚧 开发中 | [REQ-8.5](phase-8/REQ-8.5-vod-nvenc-segment6s-upload-pool-and-ux.md) | `app/transcode-worker`、`app/media-vod`、`web/apps/portal` | 待提交 |
