@@ -1,8 +1,8 @@
 # REQ-9.3: Web 端 Shaka Player（DASH `.mpd` + ClearKey EME）协议分支与 WebVTT 多雪碧图预览
 
 - **阶段**: Phase 9 — 点播链路生产级对齐
-- **状态**: In Progress
-- **负责人**: Master (Antigravity) 规划与验收 / Worker (DeepSeek Harness) 实现
+- **状态**: Completed (`a4f62fc`)
+- **负责人**: Master (Antigravity) 规划与验收 / Worker (DeepSeek Harness `13276d5b-cb6a-44d2-86f4-c06e51277161`) 实现
 - **涉及服务**: `web/apps/portal`
 
 ## 1. 背景与差距
