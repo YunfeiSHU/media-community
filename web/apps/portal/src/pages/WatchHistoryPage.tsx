@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { Filter, History, Play, RotateCcw, SearchX, Trash2 } from 'lucide-react';
+import { CircleAlert, Filter, History, Play, RefreshCw, RotateCcw, SearchX, Trash2 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildVodPath } from '../lib/routes.ts';
 import type { CoverSpec } from '../lib/catalog.ts';
@@ -9,13 +9,10 @@ import { clamp, formatDuration, hashString } from '../lib/format.ts';
 import { api } from '../lib/api.ts';
 import { normalizeListWatchHistoryResponse } from '../lib/adapters.ts';
 import {
-  clearLocalWatchHistory,
   formatRelativeWatchTime,
   groupWatchHistoryByDate,
-  mergeWatchHistory,
-  readLocalWatchHistory,
-  removeLocalWatchHistory,
 } from '../lib/watchHistory.ts';
+import { errorText } from '../utils/misc.ts';
 import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { Modal } from '../components/Modal.tsx';
@@ -78,8 +75,9 @@ function formatHistoryMeta(item: WatchHistoryItem): string {
 
 export function WatchHistoryPage({ navigate, reducedMotion }: WatchHistoryPageProps) {
   const { toasts, push, dismiss } = useToast();
-  const [items, setItems] = useState<WatchHistoryItem[]>(() => readLocalWatchHistory());
+  const [items, setItems] = useState<WatchHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [onlyUnfinished, setOnlyUnfinished] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -93,18 +91,19 @@ export function WatchHistoryPage({ navigate, reducedMotion }: WatchHistoryPagePr
   }, []);
 
   const loadHistory = useCallback(async () => {
-    setItems(readLocalWatchHistory());
     setLoading(true);
+    setLoadError(null);
     try {
       const raw = await api.listVodWatchHistory({ page: 1, pageSize: 100 });
       if (!mountedRef.current) {
         return;
       }
       const remote = normalizeListWatchHistoryResponse(raw).items;
-      setItems(mergeWatchHistory(remote, readLocalWatchHistory()));
-    } catch {
+      setItems(remote);
+    } catch (error) {
       if (mountedRef.current) {
-        setItems(readLocalWatchHistory());
+        setItems([]);
+        setLoadError(errorText(error, '获取后端观看历史失败'));
       }
     } finally {
       if (mountedRef.current) {
@@ -131,27 +130,53 @@ export function WatchHistoryPage({ navigate, reducedMotion }: WatchHistoryPagePr
   };
 
   const handleDeleteItem = useCallback(
-    (item: WatchHistoryItem) => (event: MouseEvent<HTMLButtonElement>) => {
+    (item: WatchHistoryItem) => async (event: MouseEvent<HTMLButtonElement>) => {
       event.preventDefault();
       event.stopPropagation();
-      setItems((previous) => previous.filter((entry) => entry.videoId !== item.videoId));
-      removeLocalWatchHistory(item.videoId);
-      void api.deleteVodWatchHistory(item.videoId).catch(() => undefined);
-      push({
-        tone: 'success',
-        title: '已删除观看记录',
-        message: item.title.trim() !== '' ? `《${item.title.trim()}》` : undefined,
-      });
+      try {
+        await api.deleteVodWatchHistory(item.videoId);
+        if (!mountedRef.current) {
+          return;
+        }
+        setItems((previous) => previous.filter((entry) => entry.videoId !== item.videoId));
+        push({
+          tone: 'success',
+          title: '已删除观看记录',
+          message: item.title.trim() !== '' ? `《${item.title.trim()}》` : undefined,
+        });
+      } catch (error) {
+        if (!mountedRef.current) {
+          return;
+        }
+        push({
+          tone: 'error',
+          title: '删除观看记录失败',
+          message: errorText(error, '后端接口返回错误'),
+        });
+      }
     },
     [push],
   );
 
-  const handleConfirmClear = useCallback(() => {
+  const handleConfirmClear = useCallback(async () => {
     setClearConfirmOpen(false);
-    clearLocalWatchHistory();
-    setItems([]);
-    void api.clearVodWatchHistory().catch(() => undefined);
-    push({ tone: 'success', title: '观影历史已清空' });
+    try {
+      await api.clearVodWatchHistory();
+      if (!mountedRef.current) {
+        return;
+      }
+      setItems([]);
+      push({ tone: 'success', title: '观影历史已清空' });
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      push({
+        tone: 'error',
+        title: '清空历史失败',
+        message: errorText(error, '后端接口返回错误'),
+      });
+    }
   }, [push]);
 
   const trimmedQuery = query.trim().toLowerCase();
@@ -223,6 +248,20 @@ export function WatchHistoryPage({ navigate, reducedMotion }: WatchHistoryPagePr
             </button>
           </div>
         </header>
+
+        {loadError ? (
+          <div className="inline-alert inline-alert-error" role="alert">
+            <CircleAlert size={18} aria-hidden="true" />
+            <div className="inline-alert-text">
+              <strong>无法从后端读取观看历史</strong>
+              <span>{loadError}</span>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadHistory()}>
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>重试</span>
+            </button>
+          </div>
+        ) : null}
 
         {loading && items.length === 0 ? (
           <div className="loading-inline history-loading" role="status">
@@ -355,7 +394,7 @@ export function WatchHistoryPage({ navigate, reducedMotion }: WatchHistoryPagePr
             >
               取消
             </button>
-            <button type="button" className="btn btn-danger" onClick={handleConfirmClear}>
+            <button type="button" className="btn btn-danger" onClick={() => void handleConfirmClear()}>
               <Trash2 size={14} aria-hidden="true" />
               <span>清空历史</span>
             </button>

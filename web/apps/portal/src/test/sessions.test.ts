@@ -352,6 +352,40 @@ test('resolveVodSession returns backend data and falls back gracefully', async (
   assert.equal(calls.length, 4);
 });
 
+test('resolveVodSession with allowFallback:false propagates errors and never injects mock lines', async () => {
+  const playbackClient = {
+    async getVodPlayback(videoId: string): Promise<RawGetVodPlaybackResponse> {
+      if (videoId === 'vod_no_lines') {
+        return { video: { videoId, title: 'Processing', status: 'VIDEO_STATUS_TRANSCODING' } };
+      }
+      if (videoId === 'vod_empty_video') {
+        return {};
+      }
+      throw new ApiError('video is blocked', { status: 403, reason: 'VIDEO_BLOCKED' });
+    },
+  };
+
+  await assert.rejects(
+    () => resolveVodSession(playbackClient, '  ', { allowFallback: false }),
+    /缺少点播视频 ID/,
+  );
+
+  await assert.rejects(
+    () => resolveVodSession(playbackClient, 'vod_blocked', { allowFallback: false }),
+    /video is blocked/,
+  );
+
+  await assert.rejects(
+    () => resolveVodSession(playbackClient, 'vod_empty_video', { allowFallback: false }),
+    /后端未返回有效的点播媒资信息/,
+  );
+
+  const noLines = await resolveVodSession(playbackClient, 'vod_no_lines', { allowFallback: false });
+  assert.equal(noLines.source, 'backend');
+  assert.equal(noLines.dashLines.length, 0);
+  assert.equal(noLines.hlsLines.length, 0);
+});
+
 test('resolveVodDisplay supports curated demos, backend videos and synthesized ids', () => {
   const demoSession = {
     video: null,

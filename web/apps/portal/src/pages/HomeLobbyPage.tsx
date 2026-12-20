@@ -24,11 +24,7 @@ import {
 import { clamp, formatCount, formatDuration, hashString } from '../lib/format.ts';
 import { api } from '../lib/api.ts';
 import { normalizeListVodVideos, normalizeListWatchHistoryResponse } from '../lib/adapters.ts';
-import {
-  formatRelativeWatchTime,
-  mergeWatchHistory,
-  readLocalWatchHistory,
-} from '../lib/watchHistory.ts';
+import { formatRelativeWatchTime } from '../lib/watchHistory.ts';
 import {
   fetchSrsActiveStreams,
   formatSrsStreamMeta,
@@ -114,9 +110,7 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   const searchQuery = (route.query.q ?? '').trim();
   const [category, setCategory] = useState<CategoryId>('all');
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
-  const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>(() =>
-    readLocalWatchHistory(),
-  );
+  const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>([]);
   const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
   const [roomTitles, setRoomTitles] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -163,9 +157,9 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
     }
     if (historyResult.status === 'fulfilled') {
       const remoteHistory = normalizeListWatchHistoryResponse(historyResult.value).items;
-      setHistoryItems(mergeWatchHistory(remoteHistory, readLocalWatchHistory()));
+      setHistoryItems(remoteHistory);
     } else {
-      setHistoryItems(readLocalWatchHistory());
+      setHistoryItems([]);
     }
     if (srsResult.status === 'fulfilled') {
       const streams = srsResult.value;

@@ -19,7 +19,8 @@ import {
   resolveVodDisplay,
   resolveVodSession,
 } from '../lib/sessions.ts';
-import { getEpisodeTitle, getRelatedVodIds } from '../lib/catalog.ts';
+import { getEpisodeTitle, mergeVodCards } from '../lib/catalog.ts';
+import type { VodCardModel } from '../lib/catalog.ts';
 import { api } from '../lib/api.ts';
 import {
   normalizeListVodVideos,
@@ -47,19 +48,13 @@ import type { HevcProbeResult } from '@media/player-sdk';
 import Hls from 'hls.js';
 import { PlayerStage } from '../components/PlayerStage.tsx';
 import type { LineOption, QualityOption } from '../components/PlayerStage.tsx';
-import type { DanmakuItem } from '../components/DanmakuLayer.tsx';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, sleep } from '../utils/misc.ts';
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
-import {
-  mergeWatchHistory,
-  readLocalWatchHistory,
-  resolveResumePosition,
-  upsertLocalWatchHistory,
-} from '../lib/watchHistory.ts';
+import { resolveResumePosition } from '../lib/watchHistory.ts';
 
 export interface VodPlayerPageProps {
   route: RouteMatch;
@@ -67,19 +62,7 @@ export interface VodPlayerPageProps {
   reducedMotion: boolean;
 }
 
-const VOD_QUALITIES: readonly QualityOption[] = [
-  { id: 'uhd-hevc', label: '4K H.265', detail: '3840×2160 · HDR10 · HEVC 硬解' },
-  { id: '1080p', label: '1080P', detail: '1920×1080 · H.264 · 6 Mbps' },
-  { id: '720p', label: '720P', detail: '1280×720 · H.264 · 2.5 Mbps' },
-];
-
 const SUBTITLES = ['中/英', '中', '英', '关闭'] as const;
-
-const DEMO_DANMAKU: readonly DanmakuItem[] = [
-  { id: 'vod-dm-1', text: '名场面打卡！', color: '#F8FAFC' },
-  { id: 'vod-dm-2', text: '这段配乐太震撼了', color: '#22D3EE' },
-  { id: 'vod-dm-3', text: '4K HDR 画质绝了', color: '#FDE047' },
-];
 
 interface PlaybackSnapshot {
   videoId: string;
@@ -91,14 +74,13 @@ interface PlaybackSnapshot {
   ready: boolean;
 }
 
-async function loadMergedWatchHistoryItem(videoId: string): Promise<WatchHistoryItem | null> {
-  const local = readLocalWatchHistory();
+async function loadBackendWatchHistoryItem(videoId: string): Promise<WatchHistoryItem | null> {
   try {
     const raw = await api.listVodWatchHistory({ page: 1, pageSize: 100 });
     const remote = normalizeListWatchHistoryResponse(raw).items;
-    return mergeWatchHistory(remote, local).find((item) => item.videoId === videoId) ?? null;
+    return remote.find((item) => item.videoId === videoId) ?? null;
   } catch {
-    return local.find((item) => item.videoId === videoId) ?? null;
+    return null;
   }
 }
 
@@ -109,6 +91,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const [videoId, setVideoId] = useState(routeVideoId);
   const [session, setSession] = useState<VodPlaybackSession | null>(null);
   const [display, setDisplay] = useState<VodDisplayModel | null>(null);
+  const [relatedVideos, setRelatedVideos] = useState<VodCardModel[]>([]);
   const [loading, setLoading] = useState(true);
   const [noVodData, setNoVodData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -172,14 +155,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       if (positionSec <= 0) {
         return;
       }
-      upsertLocalWatchHistory({
-        videoId: snapshot.videoId,
-        episode: snapshot.episode,
-        positionSec,
-        durationSec,
-        title: snapshot.title,
-        coverPath: snapshot.coverPath,
-      });
       void api
         .recordVodWatchHistory(snapshot.videoId, {
           episode: snapshot.episode,
@@ -238,23 +213,30 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
 
     void (async () => {
       let targetVideoId = routeVideoId;
-      if (targetVideoId === '') {
-        try {
-          const rawList = await api.listVodVideos({
-            page: 1,
-            pageSize: 100,
-            onlyReady: true,
-          });
-          if (cancelled) {
-            return;
-          }
-          const videos = normalizeListVodVideos(rawList).videos;
+      let readyCatalog: VodCardModel[] = [];
+      try {
+        const rawList = await api.listVodVideos({
+          page: 1,
+          pageSize: 100,
+          onlyReady: true,
+        });
+        if (cancelled) {
+          return;
+        }
+        const videos = normalizeListVodVideos(rawList).videos;
+        readyCatalog = mergeVodCards(
+          videos.filter((video) => video.status === 'ready'),
+          [],
+        );
+        if (targetVideoId === '') {
           const selected = selectFirstReadyVodVideo(videos);
           targetVideoId = selected?.videoId.trim() ?? '';
-        } catch (error) {
-          if (cancelled) {
-            return;
-          }
+        }
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        if (targetVideoId === '') {
           setNoVodData(true);
           setLoadError(errorText(error, 'BFF 点播媒资接口不可用'));
           setLoading(false);
@@ -272,6 +254,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         return;
       }
       setVideoId(targetVideoId);
+      setRelatedVideos(readyCatalog.filter((item) => item.id !== targetVideoId).slice(0, 4));
 
       let hevcSupported = false;
       try {
@@ -283,15 +266,26 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       } catch {
         // Silently fall back to H.264 when MediaCapabilities probing is unavailable.
       }
-      const [nextSession, historyItem] = await Promise.all([
-        resolveVodSession(api, targetVideoId, {
-          region: 'east',
-          isp: 'telecom',
-          hevcSupported,
-          fallbackDisplayText: `UID ${maskUidLabel('882941')}`,
-        }),
-        loadMergedWatchHistoryItem(targetVideoId),
-      ]);
+      let nextSession: VodPlaybackSession;
+      let historyItem: WatchHistoryItem | null;
+      try {
+        [nextSession, historyItem] = await Promise.all([
+          resolveVodSession(api, targetVideoId, {
+            region: 'east',
+            isp: 'telecom',
+            hevcSupported,
+            allowFallback: false,
+          }),
+          loadBackendWatchHistoryItem(targetVideoId),
+        ]);
+      } catch (error) {
+        if (!cancelled) {
+          setNoVodData(true);
+          setLoadError(errorText(error, '后端点播播放接口返回错误'));
+          setLoading(false);
+        }
+        return;
+      }
       if (cancelled) {
         return;
       }
@@ -477,8 +471,8 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     return buildVodQualityOptions({
       hlsLevels,
       profiles: session.video?.profiles ?? [],
-      offlineDemo: !videoSrc,
-      offlineFallback: VOD_QUALITIES,
+      offlineDemo: false,
+      offlineFallback: [],
     });
   }, [session, hlsLevels, videoSrc]);
 
@@ -551,7 +545,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     [display?.drm, display?.videoId, session?.drmPlayToken, videoId],
   );
 
-  const related = useMemo(() => getRelatedVodIds(videoId, 4), [videoId]);
+  const related = relatedVideos;
 
   const handleTogglePlay = (): void => {
     if (!playing && currentTime >= duration - 0.5) {
@@ -747,10 +741,10 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       <div className="page vod-page">
         <div className="empty-state vod-empty-state">
           <Film size={40} aria-hidden="true" />
-          <h1>暂无 MinIO 点播媒资</h1>
+          <h1>{routeVideoId ? '无法加载该点播媒资' : '暂无 MinIO 点播媒资'}</h1>
           <p>
             {loadError
-              ? `BFF 媒资接口不可用：${loadError}`
+              ? `后端接口返回错误：${loadError}`
               : '后端 GET /api/v1/vod/videos?onlyReady=true 暂未返回 READY 视频，请先在上传工作台直传视频并等待 FFmpeg 打包完成。'}
           </p>
           <div className="not-found-actions">
@@ -815,7 +809,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               onSelectLine={(id) => void handleSelectLine(id)}
               danmakuEnabled={danmakuEnabled}
               onToggleDanmaku={() => setDanmakuEnabled((prev) => !prev)}
-              danmakuItems={DEMO_DANMAKU}
+              danmakuItems={[]}
               watermarkText={watermarkText}
               watermarkConfig={watermarkConfig}
               onWatermarkTamper={(reason) => {
@@ -948,27 +942,38 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
           </section>
 
           <section className="vod-related" aria-label="相关推荐">
-            <h2 className="side-section-title">相关推荐</h2>
-            <ul className="related-list">
-              {related.map((asset) => (
-                <li key={asset.id}>
-                  <a
-                    href={buildVodPath(asset.id)}
-                    className="related-card"
-                    onClick={goRelated(asset.id)}
-                  >
-                    <div className="related-cover-wrap">
-                      <MediaCover cover={asset.cover} className="related-cover" />
-                      <span className="related-duration tabular-nums">{formatDuration(asset.durationSec)}</span>
-                    </div>
-                    <div className="related-info">
-                      <span className="related-title">{asset.title}</span>
-                      <span className="related-meta tabular-nums">{formatViews(asset.views)}</span>
-                    </div>
-                  </a>
-                </li>
-              ))}
-            </ul>
+            <h2 className="side-section-title">片库其他影片</h2>
+            {related.length === 0 ? (
+              <p className="related-empty">暂无其他已上架影片</p>
+            ) : (
+              <ul className="related-list">
+                {related.map((asset) => (
+                  <li key={asset.id}>
+                    <a
+                      href={buildVodPath(asset.id)}
+                      className="related-card"
+                      onClick={goRelated(asset.id)}
+                    >
+                      <div className="related-cover-wrap">
+                        <MediaCover
+                          cover={asset.cover}
+                          className="related-cover"
+                          imageUrl={resolveMinioAssetUrl(asset.coverImageUrl)}
+                          label={asset.title}
+                        />
+                        <span className="related-duration tabular-nums">{formatDuration(asset.durationSec)}</span>
+                      </div>
+                      <div className="related-info">
+                        <span className="related-title">{asset.title}</span>
+                        <span className="related-meta tabular-nums">
+                          {asset.drm ? 'DRM 加密' : asset.resolution || '点播'}
+                        </span>
+                      </div>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <div className="vod-side-cta">

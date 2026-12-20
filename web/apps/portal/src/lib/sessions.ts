@@ -270,6 +270,8 @@ export interface VodSessionApiLike {
 
 export interface ResolveVodSessionOptions extends StreamParams {
   fallbackDisplayText?: string;
+  /** When false, never fall back to demo/mock playback lines or sessions. */
+  allowFallback?: boolean;
 }
 
 export async function resolveVodSession(
@@ -277,7 +279,14 @@ export async function resolveVodSession(
   videoId: string,
   options: ResolveVodSessionOptions = {},
 ): Promise<VodPlaybackSession> {
+  const allowFallback = options.allowFallback !== false;
   if (!videoId.trim()) {
+    if (!allowFallback) {
+      throw new ApiError('缺少点播视频 ID', {
+        status: 400,
+        reason: 'INVALID_ARGUMENT',
+      });
+    }
     return buildFallbackVodSession('unknown', options.fallbackDisplayText);
   }
   try {
@@ -288,10 +297,16 @@ export async function resolveVodSession(
     });
     const session = normalizeVodPlayback(raw);
     if (!session.video || session.video.videoId === '') {
+      if (!allowFallback) {
+        throw new ApiError('后端未返回有效的点播媒资信息', {
+          status: 404,
+          reason: 'VIDEO_NOT_FOUND',
+        });
+      }
       return buildFallbackVodSession(videoId, options.fallbackDisplayText);
     }
     // Freshly uploaded assets may still be transcoding and have no manifest lines.
-    if (session.dashLines.length === 0 && session.hlsLines.length === 0) {
+    if (allowFallback && session.dashLines.length === 0 && session.hlsLines.length === 0) {
       const fallback = buildFallbackVodSession(videoId, options.fallbackDisplayText);
       session.dashLines = fallback.dashLines;
       session.hlsLines = fallback.hlsLines;
@@ -300,7 +315,10 @@ export async function resolveVodSession(
       }
     }
     return session;
-  } catch {
+  } catch (error) {
+    if (!allowFallback) {
+      throw error;
+    }
     return buildFallbackVodSession(videoId, options.fallbackDisplayText);
   }
 }

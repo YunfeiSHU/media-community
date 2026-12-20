@@ -18,17 +18,10 @@ import {
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildVodPath } from '../lib/routes.ts';
-import type { UploadedVideoRecord } from '../utils/uploadStore.ts';
-import {
-  readUploadedVideos,
-  reconcileUploadedVideos,
-  uploadedRecordToVideoAsset,
-  upsertUploadedVideo,
-} from '../utils/uploadStore.ts';
 import type { UploadedPart, VideoAsset, VideoStatus, VodUploadMode } from '../lib/types.ts';
 import type { VodCardModel } from '../lib/catalog.ts';
 import { mergeVodCards } from '../lib/catalog.ts';
-import { UPLOAD_DRAFT_KEY, getSafeStorage } from '../lib/sessions.ts';
+import { getSafeStorage } from '../lib/sessions.ts';
 import { api } from '../lib/api.ts';
 import {
   normalizeCompleteUpload,
@@ -101,7 +94,6 @@ export function VodUploadStudioPage({
   const { toasts, push, dismiss } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
-  const activeVideoIdRef = useRef('');
   const abortControllerRef = useRef<AbortController | null>(null);
   const uploadContextRef = useRef<{
     videoId: string;
@@ -111,11 +103,10 @@ export function VodUploadStudioPage({
   } | null>(null);
   const uploadStartedAtRef = useRef(0);
 
-  const [title, setTitle] = useState(SAMPLE_SOURCE.title);
+  const [title, setTitle] = useState('');
   const [enableDrm, setEnableDrm] = useState(true);
   const [enableDualWatermark, setEnableDualWatermark] = useState(true);
   const [enableHevc, setEnableHevc] = useState(true);
-  const [hydrated, setHydrated] = useState(false);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedName, setSelectedName] = useState('');
@@ -143,15 +134,10 @@ export function VodUploadStudioPage({
   const [uploadSpeedBps, setUploadSpeedBps] = useState(0);
   const [cancelling, setCancelling] = useState(false);
 
-  const [uploadedRecords, setUploadedRecords] = useState<UploadedVideoRecord[]>(() => readUploadedVideos());
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(true);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
-
-  useEffect(() => {
-    activeVideoIdRef.current = activeVideoId;
-  }, [activeVideoId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -159,57 +145,6 @@ export function VodUploadStudioPage({
       mountedRef.current = false;
     };
   }, []);
-
-  // Restore draft configuration.
-  useEffect(() => {
-    const storage = getSafeStorage();
-    if (storage) {
-      try {
-        const raw = storage.getItem(UPLOAD_DRAFT_KEY);
-        if (raw) {
-          const draft = JSON.parse(raw) as {
-            title?: unknown;
-            enableDrm?: unknown;
-            enableDualWatermark?: unknown;
-            enableHevc?: unknown;
-          };
-          if (typeof draft.title === 'string' && draft.title.trim() !== '') {
-            setTitle(draft.title);
-          }
-          if (typeof draft.enableDrm === 'boolean') {
-            setEnableDrm(draft.enableDrm);
-          }
-          if (typeof draft.enableDualWatermark === 'boolean') {
-            setEnableDualWatermark(draft.enableDualWatermark);
-          }
-          if (typeof draft.enableHevc === 'boolean') {
-            setEnableHevc(draft.enableHevc);
-          }
-        }
-      } catch {
-        // Ignore corrupt drafts.
-      }
-    }
-    setHydrated(true);
-  }, []);
-
-  useEffect(() => {
-    if (!hydrated) {
-      return;
-    }
-    const storage = getSafeStorage();
-    if (!storage) {
-      return;
-    }
-    try {
-      storage.setItem(
-        UPLOAD_DRAFT_KEY,
-        JSON.stringify({ title, enableDrm, enableDualWatermark, enableHevc }),
-      );
-    } catch {
-      // Ignore storage errors.
-    }
-  }, [hydrated, title, enableDrm, enableDualWatermark, enableHevc]);
 
   const refreshLibrary = useCallback(async () => {
     setLibraryLoading(true);
@@ -220,12 +155,6 @@ export function VodUploadStudioPage({
       }
       const listResult = normalizeListVodVideos(raw);
       setBackendVideos(listResult.videos);
-      setUploadedRecords(
-        reconcileUploadedVideos(listResult.videos, {
-          preserveVideoId: activeVideoIdRef.current,
-          isCompleteList: listResult.page.total <= listResult.videos.length,
-        }),
-      );
       setLibraryError(null);
     } catch (error) {
       if (!mountedRef.current) {
@@ -245,10 +174,8 @@ export function VodUploadStudioPage({
   }, [refreshLibrary]);
 
   const cards = useMemo(() => {
-    const uploadedAssets = uploadedRecords.map(uploadedRecordToVideoAsset);
-    // Backend MinIO records win over local cache so real coverUrl/duration/status show.
-    return mergeVodCards([...backendVideos, ...uploadedAssets], []);
-  }, [uploadedRecords, backendVideos]);
+    return mergeVodCards(backendVideos, []);
+  }, [backendVideos]);
 
   const busy =
     uploadPhase === 'requesting' ||
@@ -273,6 +200,7 @@ export function VodUploadStudioPage({
       }
       setSelectedFile(file);
       setSelectedName(file.name);
+      setTitle((prev) => (prev.trim() === '' ? file.name.replace(/\.[^.]+$/, '') : prev));
       setSizeBytes(file.size);
       setSha256('');
       setInstantHit(false);
@@ -373,12 +301,6 @@ export function VodUploadStudioPage({
         const listResult = normalizeListVodVideos(raw);
         const videos = listResult.videos;
         setBackendVideos(videos);
-        setUploadedRecords(
-          reconcileUploadedVideos(videos, {
-            preserveVideoId: activeVideoId,
-            isCompleteList: listResult.page.total <= videos.length,
-          }),
-        );
         setLibraryError(null);
         const target = videos.find((video) => video.videoId === activeVideoId);
         if (target) {
@@ -481,7 +403,6 @@ export function VodUploadStudioPage({
     setUploadProgress(0);
     setPipelineProgress(0);
     setWorkflowId('');
-    activeVideoIdRef.current = '';
     setActiveVideoId('');
     setInstantHit(false);
     setUploadMode(null);
@@ -543,21 +464,8 @@ export function VodUploadStudioPage({
       return;
     }
     setInstantHit(uploadSession.instantHit);
-    activeVideoIdRef.current = uploadSession.videoId;
     setActiveVideoId(uploadSession.videoId);
-    const record: UploadedVideoRecord = {
-      videoId: uploadSession.videoId,
-      title: trimmedTitle,
-      filename,
-      sizeBytes: size,
-      sha256: digest,
-      drmEnabled: enableDrm,
-      hevcEnabled: enableHevc,
-      workflowId: '',
-      status: 'uploading',
-      createdAtUnix: Math.floor(Date.now() / 1000),
-    };
-    setUploadedRecords(upsertUploadedVideo(record));
+    void refreshLibrary();
 
     const multipartUploadId = uploadSession.uploadId ?? '';
     const multipartPartSizeBytes = uploadSession.partSizeBytes ?? 0;
@@ -752,7 +660,7 @@ export function VodUploadStudioPage({
       completedStatus === 'unknown' || completedStatus === 'uploading'
         ? 'transcoding'
         : completedStatus;
-    setUploadedRecords(upsertUploadedVideo({ ...record, workflowId: wfId, status: nextStatus }));
+    void refreshLibrary();
     setPipelineProgress(statusToPipelinePercent(nextStatus));
     setCurrentVideoStatus(nextStatus);
     setUploadPhase('pipeline');
@@ -790,6 +698,7 @@ export function VodUploadStudioPage({
     if (mountedRef.current) {
       setCancelling(false);
     }
+    void refreshLibrary();
     push({
       tone: 'info',
       title: '已取消上传',
@@ -798,7 +707,7 @@ export function VodUploadStudioPage({
           ? '已中止在途分片并清理 MinIO 临时碎片与本地断点'
           : '已中止在途 MinIO 直传请求',
     });
-  }, [push]);
+  }, [push, refreshLibrary]);
 
   const handleFileInput = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
