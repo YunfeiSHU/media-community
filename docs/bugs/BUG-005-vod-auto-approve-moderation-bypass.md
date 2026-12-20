@@ -1,6 +1,6 @@
 # BUG-005：生产转码回调无条件自动过审，内容审核引擎从未接入生产链路
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`0b23425` / [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)）
 - **严重级别**：P1（内容安全闸门缺失；与 BUG-002 叠加后任何人可将任意内容自动上架）
 - **模块**：`transcode-worker`（`reportSuccess`）、`media-vod`（`SubmitForModeration` / `ApplyModerationResult`）、`pkg/moderation`
 - **发现日期**：2026-12-20
@@ -81,3 +81,4 @@ if _, err := vodClient.ApplyModerationResult(callCtx, &vodv1.ApplyModerationResu
 | 日期 | 事项 |
 | :--- | :--- |
 | 2026-12-20 | 点播链路复审发现并登记；同步修正 16 附录中「fail-closed」的失真表述 |
+| 2026-12-20 | 已随 [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)（`0b23425`）修复：删除 `reportSuccess` 自动过审硬编码，`media-vod` 默认装配 `RuleContentAuditor` 并暴露 `SubmitModeration` RPC，Temporal 拆出独立 `VodModerationActivity`，异常 fail-closed 停留在 `AUDITING` |

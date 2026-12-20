@@ -1,6 +1,6 @@
 # BUG-008：HQ 升档回调对非 READY 视频走通用分支，覆写审核状态并清空重建 profiles
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`0b23425` / [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)）
 - **严重级别**：P3（边缘竞态：认领后、完成前视频被置 BLOCKED 时，审核结论被转码回调抹掉）
 - **模块**：`media-vod`（`PostgresVodRepo.UpdateTranscodeResult`）、`transcode-worker`（`reportHeatUpgradeSuccess`）
 - **发现日期**：2026-12-20
@@ -73,3 +73,4 @@ DELETE FROM vod.video_profiles WHERE video_id = $1
 | 日期 | 事项 |
 | :--- | :--- |
 | 2026-12-20 | 点播链路复审发现并登记 |
+| 2026-12-20 | 已随 [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)（`0b23425`）修复：`UpdateTranscodeResultRequest` 增 `stage` 字段，HQ 回调对非 `READY` 视频 no-op，一阶段成功通用分支加 `status IN (TRANSCODING, AUDITING)` 守卫 |

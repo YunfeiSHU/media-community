@@ -1,6 +1,6 @@
 # BUG-007：HQ 升档 Activity 永久失败后 `HQ_QUEUED` 无对账回滚，视频永久失去升档资格
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`0b23425` / [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)）
 - **严重级别**：P2（状态机悬挂：热门视频永远停留在低清晰度梯队，且不会重试）
 - **模块**：`media-vod`（`heat_escalation.go` / `ClaimHQUpgrade`）、`transcode-worker`（`ExecuteHeatUpgrade`）
 - **发现日期**：2026-12-20
@@ -91,3 +91,4 @@ return err
 | 日期 | 事项 |
 | :--- | :--- |
 | 2026-12-20 | 点播链路复审发现并登记 |
+| 2026-12-20 | 已随 [REQ-8.2](../delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md)（`0b23425`）修复：新增 `ReleaseHQUpgrade` RPC、`ReportHeatUpgradeFailedActivity`（raw 缺失标 `TranscodeStageHQUnavailable=4` 且 NonRetryable）及 `ReconcileStuckHQUpgrades` 周期对账任务 |

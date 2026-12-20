@@ -1,6 +1,6 @@
 # BUG-001：点播切换画质后卡顿一段时间才恢复，时间轴未随卡顿停止，导致提前结束
 
-- **状态**：待复现确认 / 待修复
+- **状态**：代码已修复（`6b804a4` / [REQ-8.3](../delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md)），待实机素材切换复验关闭
 - **严重级别**：P2（影响核心播放体验，有内容被跳过的风险）
 - **模块**：Web Portal 点播播放器（hls.js）、转码产物（多码率 CMAF HLS）
 - **发现日期**：2026-12-18
@@ -79,3 +79,4 @@ hls.js 里 `currentLevel` 是立即切换：丢弃已缓冲的旧档位数据并
 | :--- | :--- |
 | 2026-12-18 | 用户反馈并登记缺陷，整理代码线索与根因假设，尚未修复 |
 | 2026-12-20 | 复审佐证 §4.2：`buildRungCMAFArgs` 的 copy 分支仅 `-c:v copy`（无 `-force_key_frames`），转码档统一 `-g 48` + 6s 强制关键帧 + `-hls_time 6`，两类档位分片网格确实不对齐；另各档音频各自 mux 进 rendition（无独立 audio group），切档同时切音频。根因假设维持待复现，修复时与 DT-020 的能力迁移一并处理 |
+| 2026-12-20 | 已随 [REQ-8.3](../delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md)（`6b804a4`）修复代码根因：后端取消最高档 `-c:v copy`、全档统一 Closed GOP / `-force_key_frames` / BT.709 / 48kHz 音频并新增 `ValidateABRRenditionAlignment`；前端点播切档改用 `nextLevel` 平滑切换并增加缓冲态时间轴保护与单测（122/122 通过）。保留实机多档素材手工复验后最终关闭 |

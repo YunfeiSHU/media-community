@@ -1,6 +1,6 @@
 # BUG-006：秒传键为大文件采样指纹且服务端命中不比对 size，存在误命中导致内容被静默替换的风险
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`8f33c09` / [REQ-8.1](../delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md)）
 - **严重级别**：P2（内容完整性：用户上传 B 却拿到 A 的 videoId；触发依赖首尾 4MB 恰好一致）
 - **模块**：`media-vod`（`CreateUploadSession` / `FindReadyBySHA256`）、`web/apps/portal`（`fileFingerprint.ts`）
 - **发现日期**：2026-12-20
@@ -89,3 +89,4 @@ CompleteUpload / 转码 Activity 均不对 raw 对象计算全量 SHA256 回填 
 | 日期 | 事项 |
 | :--- | :--- |
 | 2026-12-20 | 点播链路复审发现并登记；与 DT-005（归属权衡）区分定性 |
+| 2026-12-20 | 已随 [REQ-8.1](../delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md)（`8f33c09`）修复：新增迁移 `000008` 扩 `sha256` 至 `VARCHAR(96)` 并增 `size_bytes` 列，前端大文件采样加 `s1:`、兜底加 `fb:`，服务端 `FindReadyBySHA256` 强制比对 `size_bytes` 并拦截 `fb:` 秒传 |

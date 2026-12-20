@@ -78,3 +78,15 @@
 
 1. 每完成一个切片，主控必须独立运行 `buf lint`（若改 proto）、`go test`、`npm test` / `npm run typecheck`（若改前端）并人工核查 `git diff`；
 2. 验收通过后由主控执行单需求 `git commit`，同步更新对应 `REQ-8.x` 的“开发实现记录 / 测试与验收”、更新 [docs/bugs/README.md](bugs/README.md)、[11 技术债台账](11-design-tradeoffs-and-tech-debt.md) 与 [docs/delivery/README.md](delivery/README.md) 状态。
+
+---
+
+## 五、执行留痕与验收总表（2026-12-20）
+
+| 切片 | DS Harness 会话 ID | 主控提交 | 覆盖缺陷 / 技术债 | 验收结果 |
+| :--- | :--- | :--- | :--- | :--- |
+| 基线留痕 | — | `09c8944` | 阶段评审、`BUG-002~008`、阶段 8 规划 | 文档基线落库 |
+| **REQ-8.1** | `94e2a492-6e88-47c9-a2ac-91eca1943aab` | `8f33c09` | `BUG-002`, `DT-004`, `BUG-006`, `DT-010`, `DT-021` | ✅ `buf lint` + 全量 Go 回归（含主控补齐 `live-ctrl` DVR `OwnerUid`）+ 前端 117/117 + `tsc --noEmit` |
+| **REQ-8.2** | `0da18a64-e3ad-4617-adc2-99ec017ddafa` | `0b23425` | `BUG-005`, `DT-008`, `BUG-007`, `BUG-008` | ✅ `buf lint` + `go test ./...` 全仓通过 |
+| **REQ-8.3** | `e6a0819a-7371-4f36-a2c2-908458c31746` | `6b804a4` | `BUG-001`, `DT-020`, `DT-009`, `O-3` | ✅ `go test` 全通过 + 前端 122/122 + `tsc --noEmit`（`BUG-001` 代码根因已修，待实机素材切换复验） |
+| **REQ-8.4** | `4771b71d-4809-4add-9abc-e67dda582bc0` | `c7cdb9b` | `DT-018`, `O-14`, `DT-019` | ✅ `go test ./...` 全仓通过（含 KEDA 语义一致性与 `<20ms` GOP 边界漂移单测） |

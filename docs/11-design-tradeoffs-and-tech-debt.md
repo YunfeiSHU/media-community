@@ -21,13 +21,13 @@
 | **DT-001** | 前端 TS 契约类型手写维护，未纳入 buf 生成链 | 文档与实现偏差 / 契约漂移风险 | 前后端契约一致性 | Plan（补生成或补校验） | 待评审 |
 | **DT-002** | Raw 类型保留 snake_case / camelCase 双写字段 | 历史兼容冗余（已被测试锁定） | 前端类型层可维护性 | Accept → 条件满足后 Plan | 待评审 |
 | **DT-003** | `region` / `isp` / `hevc_supported` 由客户端声明，服务端未二次校验 | 信任边界划分辨证 | CDN 调度准确性 / QoE / 成本 | Accept（HEVC）+ Plan（region/isp） | 待评审 |
-| **DT-004** | multipart 归属检查 `ownerUID != "" &&` 为 fail-open | 校验语义瑕疵（当前不可利用） | 上传会话归属校验 | Fix（改为 fail-closed） | 待评审 |
+| **DT-004** | multipart 归属检查 `ownerUID != "" &&` 为 fail-open | 校验语义瑕疵（当前不可利用） | 上传会话归属校验 | Fix（改为 fail-closed） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) |
 | **DT-005** | 秒传命中跨 owner 复用，不区分归属 | 去重收益 vs 归属/隐私 | 存储成本 / 未来私密内容 | Accept + 记录触发条件 | 待评审 |
 | **DT-006** | 服务端 Prometheus / OTel 实现缺失，部署侧抓取与告警悬空 | 实现缺口（部署配置先行） | 生产 SLO 告警 / 容灾闭环可观测性 | Plan | 待评审 → [17](17-stage-8-qoe-review.md) |
 | **DT-007** | sqlc 生成物存在但零服务引用，与 `02` 选型声明不符 | 文档与实现偏差 | 数据访问层规范 | Accept（修正文档）或 Plan | 待评审 |
-| **DT-008** | 转码失败上报与 Temporal 重试语义冲突（FAILED 抖动、回调丢失无补偿） | 状态机 / 重试语义 | 媒资状态准确性 / 算力浪费 | Plan | 待评审 → [13](13-stage-4-vod-pipeline-review.md) |
-| **DT-009** | 转码编排三套实现并存，遗留 `WorkerServer` 仍默认启动 | 历史实现累积 | 维护成本 / 行为漂移 | Plan（收敛为单一实现） | 待评审 → [13](13-stage-4-vod-pipeline-review.md) |
-| **DT-010** | MinIO 凭据缺省值为可用的管理员账号 | 配置 fail-open | 存储安全 | Fix（缺省即启动失败） | 待评审 → [13](13-stage-4-vod-pipeline-review.md) |
+| **DT-008** | 转码失败上报与 Temporal 重试语义冲突（FAILED 抖动、回调丢失无补偿） | 状态机 / 重试语义 | 媒资状态准确性 / 算力浪费 | Plan | 已关闭(Closed) · [REQ-8.2](delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md) (`0b23425`) → [13](13-stage-4-vod-pipeline-review.md) |
+| **DT-009** | 转码编排三套实现并存，遗留 `WorkerServer` 仍默认启动 | 历史实现累积 | 维护成本 / 行为漂移 | Plan（收敛为单一实现） | 已关闭(Closed) · [REQ-8.3](delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) (`6b804a4`) → [13](13-stage-4-vod-pipeline-review.md) |
+| **DT-010** | MinIO 凭据缺省值为可用的管理员账号 | 配置 fail-open | 存储安全 | Fix（缺省即启动失败） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) → [13](13-stage-4-vod-pipeline-review.md) |
 | **DT-011** | 连麦麦位 check-then-act 无原子性，`SaveRoom` 全量覆盖 | 并发竞态 | 麦位超卖 / 状态丢失更新 | Fix（CAS 或行锁） | 待评审 → [14](14-stage-5-live-review.md) |
 | **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | 直播间状态一致性 | Accept + 补偿任务 | 待评审 → [14](14-stage-5-live-review.md) |
 | **DT-013** | 扣款成功后 Kafka / 广播失败无补偿，且重试被幂等键掩盖 | 分布式事务边界 | 账务完整性 | Fix（outbox 或补偿） | 待评审 → [15](15-stage-6-interact-review.md) |
@@ -35,10 +35,10 @@
 | **DT-015** | 进程内状态在多副本下语义退化（聚合器 / QoE 评估器 / GSLB 健康表 / DRM Token 表） | 水平扩展假设 | 10 万并发目标下的正确性 | Plan | 待评审 → [15](15-stage-6-interact-review.md) |
 | **DT-016** | DRM 全链路为模拟实现（内存 Token、确定性密钥、`vip` 字符串判定），无生产闸门 | 范围边界（已知） | 版权保护 | Plan（装配闸门） | 待评审 → [16](16-stage-7-drm-gslb-review.md) |
 | **DT-017** | GSLB 健康状态单样本即时翻转，无滞回与恢复 TTL | 降级策略 | CDN 切流稳定性 | Plan | 待评审 → [16](16-stage-7-drm-gslb-review.md) |
-| **DT-018** | KEDA 触发器引用的 Temporal 队列 / Kafka 主题与代码不一致 | 部署与实现偏差 | GPU 弹性扩缩 | Fix | 待评审 → [18](18-stage-9-evolution-deploy-review.md) |
-| **DT-019** | GOP 分片独立编码 + concat 流拷贝拼接，与「QP 连贯 / 边界 <20ms」NFR 的达成手段不匹配 | 实现策略 vs NFR | 长视频画质连续性 | Plan（补边界验证） | 待评审 → [18](18-stage-9-evolution-deploy-review.md) |
-| **DT-020** | 生产 Temporal 转码路径缺 Shaka 双清单 / CBCS 加密 / 暗水印，`DashManifestPath` 以 HLS 充数；DT-009 原表格与 16 附录表述失真（已修正） | 实现缺口 / 文档漂移 | 假 DRM / DASH 不可用 / 溯源缺失 / REQ-1.3、3.1、3.2 验收 | Plan（先迁移能力再退役遗留路径） | 待评审 → [13](13-stage-4-vod-pipeline-review.md) |
-| **DT-021** | media-vod 有 `DATABASE_URL` 无 `TEMPORAL_ADDR` 时静默回落本地客户端，上传永久卡 TRANSCODING | 配置 fail-open | 生产漏配时转码静默不执行 | Fix（半配置 fail-fast） | 待评审 → [13](13-stage-4-vod-pipeline-review.md) |
+| **DT-018** | KEDA 触发器引用的 Temporal 队列 / Kafka 主题与代码不一致 | 部署与实现偏差 | GPU 弹性扩缩 | Fix | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
+| **DT-019** | GOP 分片独立编码 + concat 流拷贝拼接，与「QP 连贯 / 边界 <20ms」NFR 的达成手段不匹配 | 实现策略 vs NFR | 长视频画质连续性 | Plan（补边界验证） | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
+| **DT-020** | 生产 Temporal 转码路径缺 Shaka 双清单 / CBCS 加密 / 暗水印，`DashManifestPath` 以 HLS 充数；DT-009 原表格与 16 附录表述失真（已修正） | 实现缺口 / 文档漂移 | 假 DRM / DASH 不可用 / 溯源缺失 / REQ-1.3、3.1、3.2 验收 | Plan（先迁移能力再退役遗留路径） | 已关闭(Closed) · [REQ-8.3](delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) (`6b804a4`) → [13](13-stage-4-vod-pipeline-review.md) |
+| **DT-021** | media-vod 有 `DATABASE_URL` 无 `TEMPORAL_ADDR` 时静默回落本地客户端，上传永久卡 TRANSCODING | 配置 fail-open | 生产漏配时转码静默不执行 | Fix（半配置 fail-fast） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) → [13](13-stage-4-vod-pipeline-review.md) |
 
 > **条目正文位置**：DT-001~005、DT-007 的正文在本文档；DT-006、DT-008~021 的正文在对应阶段的评审文档（链接见「建议处置」列），本文档总表为其唯一索引，状态以本表为准。DT-020/021 为 2026-12-20 点播链路复审增补，同批缺陷登记见 [BUG-005](bugs/BUG-005-vod-auto-approve-moderation-bypass.md)~[BUG-008](bugs/BUG-008-vod-hq-callback-overwrites-non-ready-status.md)。
 

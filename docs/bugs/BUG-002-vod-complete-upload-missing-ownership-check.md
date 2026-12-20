@@ -1,6 +1,6 @@
 # BUG-002：`CompleteUpload` 全链路无归属校验，可被未授权修改他人视频状态与内容
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`8f33c09` / [REQ-8.1](../delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md)）
 - **严重级别**：P1（未授权修改他人资源状态与内容；匿名可触发）
 - **模块**：`bff-web`（`CompleteVodUpload`）、`media-vod`（`CompleteUpload` / `MarkUploadCompleted`）、`api/vod/v1/vod.proto`
 - **发现日期**：2026-12-19
@@ -130,10 +130,17 @@ func defaultRawObjectKey(ownerUID, videoID, filename string) string {
 
 ## 7. 验收标准
 
-- [ ] **AC-1**：用户 B 对用户 A 的视频调用完成接口，返回 `FORBIDDEN`；A 的视频状态不变。
-- [ ] **AC-2**：匿名请求调用完成接口，返回 `UNAUTHORIZED` 或 `INVALID_ARGUMENT`（取决于是否要求登录），不得进入转码。
-- [ ] **AC-3**：对已 READY 视频再次调用完成接口，返回 `INVALID_ARGUMENT`，状态保持 READY。
-- [ ] **AC-4**：传入的 `raw_object_key` 与会话记录不一致时被拒绝或被会话记录覆盖；转码输入始终为会话记录的对象。
-- [ ] **AC-5**：`GetVodPlayback` 对 `BLOCKED` 视频不返回任何可播放 URL 与 DRM token。
-- [ ] **AC-6**：新增单测覆盖 AC-1~AC-5；`go test ./app/media-vod/... ./app/bff-web/...` 全绿；`buf breaking` 通过（新增字段不破坏兼容）。
-- [ ] **AC-7**：`test/integration` 增加一条「跨用户完成上传被拒绝」的回归用例。
+- [x] **AC-1**：用户 B 对用户 A 的视频调用完成接口，返回 `FORBIDDEN`；A 的视频状态不变。
+- [x] **AC-2**：匿名请求调用完成接口，返回 `UNAUTHORIZED` 或 `INVALID_ARGUMENT`（取决于是否要求登录），不得进入转码。
+- [x] **AC-3**：对已 READY 视频再次调用完成接口，返回 `INVALID_ARGUMENT`，状态保持 READY。
+- [x] **AC-4**：传入的 `raw_object_key` 与会话记录不一致时被拒绝或被会话记录覆盖；转码输入始终为会话记录的对象。
+- [x] **AC-5**：`GetVodPlayback` 对 `BLOCKED` 视频不返回任何可播放 URL 与 DRM token。
+- [x] **AC-6**：新增单测覆盖 AC-1~AC-5；`go test ./app/media-vod/... ./app/bff-web/...` 全绿；`buf breaking` 通过（新增字段不破坏兼容）。
+- [x] **AC-7**：`test/integration` 增加一条「跨用户完成上传被拒绝」的回归用例。
+
+## 8. 处理记录
+
+| 日期 | 事项 |
+| :--- | :--- |
+| 2026-12-19 | 阶段 3 审查发现并登记 |
+| 2026-12-20 | 已随 [REQ-8.1](../delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md)（`8f33c09`）完成全链路修复（含 `live-ctrl` DVR 调用点同步）与集成回归验证，状态置已修复 |
