@@ -38,17 +38,65 @@ type MinioConfig struct {
 	FFmpegBin           string
 }
 
+const (
+	minioInsecureDevDefaultsEnv = "MINIO_INSECURE_DEV_DEFAULTS"
+	defaultMinioDevAccessKey    = "minioadmin"
+	defaultMinioDevSecretKey    = "minioadmin"
+)
+
+// MinioInsecureDevDefaultsEnabled reports whether local-development fallback
+// MinIO credentials (minioadmin/minioadmin) are explicitly allowed.
+func MinioInsecureDevDefaultsEnabled() bool {
+	raw := strings.TrimSpace(os.Getenv(minioInsecureDevDefaultsEnv))
+	return strings.EqualFold(raw, "true") || raw == "1"
+}
+
+// ResolveMinioCredentialsFromEnv reads MinIO credentials from the environment,
+// applying the minioadmin fallback only when MINIO_INSECURE_DEV_DEFAULTS is
+// explicitly enabled. Otherwise missing variables resolve to empty strings.
+func ResolveMinioCredentialsFromEnv() (accessKey, secretKey string) {
+	accessKey = strings.TrimSpace(os.Getenv("MINIO_ACCESS_KEY"))
+	secretKey = strings.TrimSpace(os.Getenv("MINIO_SECRET_KEY"))
+	if MinioInsecureDevDefaultsEnabled() {
+		if accessKey == "" {
+			accessKey = defaultMinioDevAccessKey
+		}
+		if secretKey == "" {
+			secretKey = defaultMinioDevSecretKey
+		}
+	}
+	return accessKey, secretKey
+}
+
+// ValidateMinioCredentials fails closed when credentials are missing and the
+// insecure local-development default switch is not enabled.
+func ValidateMinioCredentials(accessKey, secretKey string, allowInsecureDefaults bool) error {
+	var missing []string
+	if strings.TrimSpace(accessKey) == "" {
+		missing = append(missing, "MINIO_ACCESS_KEY")
+	}
+	if strings.TrimSpace(secretKey) == "" {
+		missing = append(missing, "MINIO_SECRET_KEY")
+	}
+	if len(missing) == 0 || allowInsecureDefaults {
+		return nil
+	}
+	return fmt.Errorf("minio credentials are required: missing %s (set MINIO_ACCESS_KEY and MINIO_SECRET_KEY, or set %s=true for local development)",
+		strings.Join(missing, ", "), minioInsecureDevDefaultsEnv)
+}
+
 // LoadMinioConfigFromEnv builds MinioConfig with local-infra defaults.
 func LoadMinioConfigFromEnv() MinioConfig {
 	endpoint := strings.TrimRight(envOr("MINIO_ENDPOINT", "http://127.0.0.1:9000"), "/")
 	pub := strings.TrimRight(envOr("MINIO_PUBLIC_ENDPOINT", endpoint), "/")
 	internal := strings.TrimRight(envOr("MINIO_INTERNAL_ENDPOINT", "http://minio:9000"), "/")
+	accessKey, secretKey := ResolveMinioCredentialsFromEnv()
 	return MinioConfig{
 		Endpoint:            endpoint,
 		PublicEndpoint:      pub,
 		InternalEndpoint:    internal,
-		AccessKey:           envOr("MINIO_ACCESS_KEY", "minioadmin"),
-		SecretKey:           envOr("MINIO_SECRET_KEY", "minioadmin"),
+		AccessKey:           accessKey,
+		SecretKey:           secretKey,
 		Region:              envOr("MINIO_REGION", "us-east-1"),
 		RawBucket:           envOr("MINIO_RAW_BUCKET", "raw-upload"),
 		VodBucket:           envOr("MINIO_VOD_BUCKET", "vod-media"),

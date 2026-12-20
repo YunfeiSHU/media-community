@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 
@@ -9,6 +10,11 @@ import (
 	"github.com/media-project/media-project/app/media-vod/internal/data"
 	"github.com/media-project/media-project/app/media-vod/internal/server"
 	"github.com/media-project/media-project/app/media-vod/internal/service"
+)
+
+var (
+	newPostgresVodRepo        = data.NewPostgresVodRepoWithDSN
+	newTemporalWorkflowClient = data.NewTemporalWorkflowClient
 )
 
 // initVodServerFromEnv assembles media-vod with real PostgreSQL/Temporal
@@ -25,10 +31,25 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 		}
 	}
 
+	if dsn != "" && temporalAddr == "" {
+		return nil, cleanup, fmt.Errorf(
+			"invalid media-vod configuration: DATABASE_URL is set but TEMPORAL_ADDR is empty; set both DATABASE_URL and TEMPORAL_ADDR, or leave both empty for in-memory local mode",
+		)
+	}
+
+	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("MINIO_REAL_PIPELINE")), "true") ||
+		strings.TrimSpace(os.Getenv("MINIO_REAL_PIPELINE")) == "1" {
+		accessKey, secretKey := data.ResolveMinioCredentialsFromEnv()
+		if err := data.ValidateMinioCredentials(accessKey, secretKey, data.MinioInsecureDevDefaultsEnabled()); err != nil {
+			return nil, cleanup, fmt.Errorf("invalid media-vod MinIO configuration: %w", err)
+		}
+	}
+
 	var repo biz.VodRepo
 	var memoryRepo *data.MemoryVodRepo
 	if dsn != "" {
-		pgRepo, err := data.NewPostgresVodRepoWithDSN(context.Background(), dsn)
+		pgRepo, err := newPostgresVodRepo(context.Background(), dsn)
 		if err != nil {
 			return nil, cleanup, err
 		}
@@ -41,7 +62,7 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 
 	var workflow biz.WorkflowClient
 	if temporalAddr != "" {
-		wf, err := data.NewTemporalWorkflowClient()
+		wf, err := newTemporalWorkflowClient()
 		if err != nil {
 			cleanup()
 			return nil, func() {}, err

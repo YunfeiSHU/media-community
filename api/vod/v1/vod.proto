@@ -63,6 +63,7 @@ message CompleteUploadRequest {
   string raw_object_key = 2;
   string upload_id = 3;
   repeated UploadedPart parts = 4;
+  string owner_uid = 5;
 }
 
 message UploadedPart {

@@ -23,7 +23,7 @@ type UploadPresign struct {
 
 // VodRepo abstracts metadata persistence for the vod schema.
 type VodRepo interface {
-	FindReadyBySHA256(ctx context.Context, sha256 string) (*vodv1.VideoAsset, error)
+	FindReadyBySHA256(ctx context.Context, sha256 string, sizeBytes int64) (*vodv1.VideoAsset, error)
 	CreateVideo(ctx context.Context, asset *vodv1.VideoAsset) error
 	GetVideo(ctx context.Context, videoID string) (*vodv1.VideoAsset, error)
 	ListVideos(ctx context.Context, ownerUID string, onlyReady bool, page, pageSize int32) ([]*vodv1.VideoAsset, int64, error)
@@ -44,6 +44,13 @@ type OptionalVideoSHAStore interface {
 	SetVideoSHA256(ctx context.Context, videoID, sha256 string) error
 }
 
+// OptionalVideoFingerprintStore is an optional extension implemented by durable
+// repos that can persist both the client fingerprint and the declared file size
+// used by instant-hit deduplication.
+type OptionalVideoFingerprintStore interface {
+	SetVideoFingerprint(ctx context.Context, videoID, sha256 string, sizeBytes int64) error
+}
+
 // UploadSessionGCStore is an optional extension implemented by durable repos
 // that can purge expired, incomplete upload sessions.
 type UploadSessionGCStore interface {
@@ -54,6 +61,15 @@ type UploadSessionGCStore interface {
 type WorkflowClient interface {
 	StartVodTranscodeDAG(ctx context.Context, videoID, rawObjectKey string, enableDRM bool) (workflowID string, err error)
 }
+
+const (
+	// SampledFingerprintPrefix marks a sampled fingerprint computed from the
+	// head/tail chunks of a large file.
+	SampledFingerprintPrefix = "s1:"
+	// FallbackFingerprintPrefix marks a weak metadata-only fallback fingerprint
+	// that must never be used for instant-hit deduplication.
+	FallbackFingerprintPrefix = "fb:"
+)
 
 // VodUsecase implements VOD domain logic decoupled from storage and media engines.
 type VodUsecase struct {
@@ -129,8 +145,9 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	if req.GetOwnerUid() == "" || req.GetTitle() == "" || req.GetFilename() == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("owner_uid, title and filename are required")
 	}
-	if req.GetSha256() != "" {
-		if existing, err := uc.repo.FindReadyBySHA256(ctx, req.GetSha256()); err == nil && existing != nil {
+	sha256Value := strings.TrimSpace(req.GetSha256())
+	if sha256Value != "" && !strings.HasPrefix(sha256Value, FallbackFingerprintPrefix) {
+		if existing, err := uc.repo.FindReadyBySHA256(ctx, sha256Value, req.GetSizeBytes()); err == nil && existing != nil {
 			return &vodv1.CreateUploadSessionResponse{
 				VideoId:    existing.GetVideoId(),
 				InstantHit: true,
@@ -146,11 +163,11 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	plan := uc.detectUploadMode(req.GetSizeBytes())
 	multipartClient, hasMultipart := uc.multipartStorageClient()
 	if plan.Mode == UploadModeMultipart && hasMultipart {
-		if store, ok := uc.multipartSessionStore(); ok && strings.TrimSpace(req.GetSha256()) != "" {
+		if store, ok := uc.multipartSessionStore(); ok && sha256Value != "" {
 			resumed, err := store.FindResumableMultipartSession(
 				ctx,
 				req.GetOwnerUid(),
-				strings.TrimSpace(req.GetSha256()),
+				sha256Value,
 				req.GetSizeBytes(),
 				now,
 			)
@@ -187,10 +204,8 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		if err := uc.repo.CreateVideo(ctx, asset); err != nil {
 			return nil, err
 		}
-		if shaStore, ok := uc.repo.(OptionalVideoSHAStore); ok && req.GetSha256() != "" {
-			if err := shaStore.SetVideoSHA256(ctx, videoID, req.GetSha256()); err != nil {
-				return nil, err
-			}
+		if err := uc.persistVideoFingerprint(ctx, videoID, sha256Value, req.GetSizeBytes()); err != nil {
+			return nil, err
 		}
 
 		rawKey := defaultRawObjectKey(req.GetOwnerUid(), videoID, req.GetFilename())
@@ -208,7 +223,7 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 			UploadID:      uploadID,
 			PartSizeBytes: plan.PartSizeBytes,
 			TotalParts:    plan.TotalParts,
-			SHA256:        strings.TrimSpace(req.GetSha256()),
+			SHA256:        sha256Value,
 			Completed:     false,
 			ExpiresAt:     expiresAt,
 			CreatedAt:     now,
@@ -244,10 +259,8 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	if err := uc.repo.CreateVideo(ctx, asset); err != nil {
 		return nil, err
 	}
-	if shaStore, ok := uc.repo.(OptionalVideoSHAStore); ok && req.GetSha256() != "" {
-		if err := shaStore.SetVideoSHA256(ctx, videoID, req.GetSha256()); err != nil {
-			return nil, err
-		}
+	if err := uc.persistVideoFingerprint(ctx, videoID, sha256Value, req.GetSizeBytes()); err != nil {
+		return nil, err
 	}
 
 	presign, err := uc.signer.PresignUpload(ctx, req.GetOwnerUid(), videoID, req.GetFilename(), req.GetSizeBytes())
@@ -269,15 +282,37 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	}, nil
 }
 
+func (uc *VodUsecase) persistVideoFingerprint(ctx context.Context, videoID, sha256Value string, sizeBytes int64) error {
+	if store, ok := uc.repo.(OptionalVideoFingerprintStore); ok {
+		return store.SetVideoFingerprint(ctx, videoID, sha256Value, sizeBytes)
+	}
+	if sha256Value != "" {
+		if shaStore, ok := uc.repo.(OptionalVideoSHAStore); ok {
+			return shaStore.SetVideoSHA256(ctx, videoID, sha256Value)
+		}
+	}
+	return nil
+}
+
 // CompleteUpload marks the upload finished and starts the Temporal transcode DAG.
 func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUploadRequest) (*vodv1.CompleteUploadResponse, error) {
 	videoID := strings.TrimSpace(req.GetVideoId())
 	if videoID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
 	}
+	ownerUID := strings.TrimSpace(req.GetOwnerUid())
+	if ownerUID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("owner_uid is required")
+	}
 	asset, err := uc.repo.GetVideo(ctx, videoID)
 	if err != nil {
 		return nil, err
+	}
+	if err := validateOwnerUID(asset.GetOwnerUid(), ownerUID); err != nil {
+		return nil, err
+	}
+	if asset.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("video is not in UPLOADING state")
 	}
 
 	var session *MultipartSessionRecord
@@ -293,8 +328,15 @@ func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUpl
 
 	if !isMultipart {
 		rawKey := strings.TrimSpace(req.GetRawObjectKey())
-		if rawKey == "" {
-			return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
+		if session != nil && strings.TrimSpace(session.RawObjectKey) != "" {
+			rawKey = strings.TrimSpace(session.RawObjectKey)
+		} else {
+			if rawKey == "" {
+				return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
+			}
+			if !strings.HasPrefix(rawKey, "raw/"+ownerUID+"/") {
+				return nil, commonv1.ErrorErrorReasonInvalidArgument("raw_object_key must be under raw/%s/", ownerUID)
+			}
 		}
 		if err := uc.repo.MarkUploadCompleted(ctx, videoID); err != nil {
 			return nil, err
@@ -315,6 +357,7 @@ func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUpl
 	}
 	uploadID := strings.TrimSpace(req.GetUploadId())
 	rawKey := strings.TrimSpace(req.GetRawObjectKey())
+	rawKeyFromSession := false
 	var totalParts int32
 	if session != nil && session.UploadMode == UploadModeMultipart && session.UploadID != "" {
 		if uploadID == "" {
@@ -324,16 +367,21 @@ func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUpl
 		}
 		if session.RawObjectKey != "" {
 			rawKey = session.RawObjectKey
+			rawKeyFromSession = true
 		}
 		totalParts = session.TotalParts
 	} else if session != nil && rawKey == "" {
 		rawKey = session.RawObjectKey
+		rawKeyFromSession = true
 	}
 	if uploadID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload_id is required")
 	}
 	if rawKey == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and raw_object_key are required")
+	}
+	if !rawKeyFromSession && !strings.HasPrefix(rawKey, "raw/"+ownerUID+"/") {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("raw_object_key must be under raw/%s/", ownerUID)
 	}
 	if session != nil && session.Completed {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload session already completed")

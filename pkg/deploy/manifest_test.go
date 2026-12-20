@@ -655,6 +655,25 @@ func TestNoPlaintextSecretsInYAML(t *testing.T) {
 	}
 }
 
+func TestHelmDoesNotInjectMinioInsecureDevDefaults(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	for _, doc := range docsOfKind(artifacts.yamlDocs, "Deployment") {
+		env, _, ok := deploymentContainerEnv(doc.Doc)
+		if !ok {
+			continue
+		}
+		if _, injected := env["MINIO_INSECURE_DEV_DEFAULTS"]; injected {
+			name, _ := lookup(doc.Doc, "metadata", "name")
+			t.Fatalf("Deployment %v must not inject MINIO_INSECURE_DEV_DEFAULTS", name)
+		}
+	}
+	for rel, raw := range artifacts.rawYAML {
+		if strings.Contains(raw, "MINIO_INSECURE_DEV_DEFAULTS") {
+			t.Fatalf("%s must not reference MINIO_INSECURE_DEV_DEFAULTS", rel)
+		}
+	}
+}
+
 func inspectSensitiveEnv(t *testing.T, file string, v any) int {
 	t.Helper()
 	count := 0

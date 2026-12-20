@@ -22,6 +22,9 @@ func main() {
 	}
 	log.Printf("vod pipeline config: mode_docker=%v ffmpeg=%s work_dir=%q", cfg.UseDocker, cfg.FFmpegBin, cfg.WorkDir)
 	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" {
+		if err := data.ValidateMinioCredentials(cfg.AccessKey, cfg.SecretKey, data.MinioInsecureDevDefaultsEnabled()); err != nil {
+			log.Fatalf("minio config invalid: %v", err)
+		}
 		minioClient := data.NewS3MinioClient(cfg)
 		rawCtx, rawCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := minioClient.EnsureRawBucketLifecycle(rawCtx); err != nil {

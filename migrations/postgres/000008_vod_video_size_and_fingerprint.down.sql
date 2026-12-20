@@ -1,0 +1,3 @@
+ALTER TABLE vod.videos
+    DROP COLUMN IF EXISTS size_bytes,
+    ALTER COLUMN sha256 TYPE VARCHAR(64);

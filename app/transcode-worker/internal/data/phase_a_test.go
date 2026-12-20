@@ -335,6 +335,39 @@ func TestLoadVODPipelineConfigFromEnv_PhaseA(t *testing.T) {
 	}
 }
 
+func TestMinioCredentials_FailClosedUnlessDevDefaultsEnabled(t *testing.T) {
+	t.Setenv("MINIO_INSECURE_DEV_DEFAULTS", "")
+	t.Setenv("MINIO_ACCESS_KEY", "")
+	t.Setenv("MINIO_SECRET_KEY", "")
+
+	cfg := LoadVODPipelineConfigFromEnv()
+	if cfg.AccessKey != "" || cfg.SecretKey != "" {
+		t.Fatalf("missing credentials must resolve to empty without dev defaults: %+v", cfg)
+	}
+	if err := ValidateMinioCredentials("", "", false); err == nil ||
+		!strings.Contains(err.Error(), "MINIO_ACCESS_KEY") ||
+		!strings.Contains(err.Error(), "MINIO_SECRET_KEY") {
+		t.Fatalf("expected fail-fast error naming missing variables, got %v", err)
+	}
+	for _, flag := range []string{"true", "1"} {
+		t.Setenv("MINIO_INSECURE_DEV_DEFAULTS", flag)
+		ak, sk := ResolveMinioCredentialsFromEnv()
+		if ak != "minioadmin" || sk != "minioadmin" {
+			t.Fatalf("flag=%q expected minioadmin fallback, got %q/%q", flag, ak, sk)
+		}
+		cfg = LoadVODPipelineConfigFromEnv()
+		if cfg.AccessKey != "minioadmin" || cfg.SecretKey != "minioadmin" {
+			t.Fatalf("flag=%q LoadVODPipelineConfigFromEnv fallback = %+v", flag, cfg)
+		}
+	}
+	t.Setenv("MINIO_INSECURE_DEV_DEFAULTS", "false")
+	t.Setenv("MINIO_ACCESS_KEY", "ak")
+	t.Setenv("MINIO_SECRET_KEY", "sk")
+	if err := ValidateMinioCredentials("ak", "sk", false); err != nil {
+		t.Fatalf("explicit credentials should validate, got %v", err)
+	}
+}
+
 func TestScratchAdmissionGuard_CheckAdmission(t *testing.T) {
 	baseCfg := VODPipelineConfig{
 		WorkDir:              t.TempDir(),

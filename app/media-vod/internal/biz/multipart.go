@@ -338,6 +338,9 @@ func (uc *VodUsecase) SignUploadParts(ctx context.Context, req *vodv1.SignUpload
 	if videoID == "" || uploadID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and upload_id are required")
 	}
+	if ownerUID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("owner_uid is required")
+	}
 	requested := req.GetPartNumbers()
 	if len(requested) == 0 {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("part_numbers is required")
@@ -353,8 +356,8 @@ func (uc *VodUsecase) SignUploadParts(ctx context.Context, req *vodv1.SignUpload
 	if session == nil {
 		return nil, commonv1.ErrorErrorReasonVideoNotFound("upload session %s not found", videoID)
 	}
-	if ownerUID != "" && session.OwnerUID != ownerUID {
-		return nil, commonv1.ErrorErrorReasonForbidden("upload session does not belong to owner")
+	if err := validateOwnerUID(session.OwnerUID, ownerUID); err != nil {
+		return nil, err
 	}
 	if session.Completed {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload session already completed")
@@ -416,6 +419,9 @@ func (uc *VodUsecase) ListUploadParts(ctx context.Context, req *vodv1.ListUpload
 	if videoID == "" || uploadID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and upload_id are required")
 	}
+	if ownerUID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("owner_uid is required")
+	}
 	store, ok := uc.multipartSessionStore()
 	if !ok {
 		return nil, commonv1.ErrorErrorReasonUnspecified("multipart session store is not configured")
@@ -427,8 +433,8 @@ func (uc *VodUsecase) ListUploadParts(ctx context.Context, req *vodv1.ListUpload
 	if session == nil {
 		return nil, commonv1.ErrorErrorReasonVideoNotFound("upload session %s not found", videoID)
 	}
-	if ownerUID != "" && session.OwnerUID != ownerUID {
-		return nil, commonv1.ErrorErrorReasonForbidden("upload session does not belong to owner")
+	if err := validateOwnerUID(session.OwnerUID, ownerUID); err != nil {
+		return nil, err
 	}
 	if session.Completed {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("upload session already completed")
@@ -464,12 +470,15 @@ func (uc *VodUsecase) AbortUpload(ctx context.Context, req *vodv1.AbortUploadReq
 	if videoID == "" || uploadID == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id and upload_id are required")
 	}
+	if ownerUID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("owner_uid is required")
+	}
 	asset, err := uc.repo.GetVideo(ctx, videoID)
 	if err != nil {
 		return nil, err
 	}
-	if ownerUID != "" && asset.GetOwnerUid() != ownerUID {
-		return nil, commonv1.ErrorErrorReasonForbidden("video does not belong to owner")
+	if err := validateOwnerUID(asset.GetOwnerUid(), ownerUID); err != nil {
+		return nil, err
 	}
 	store, hasStore := uc.multipartSessionStore()
 	var session *MultipartSessionRecord
@@ -482,8 +491,8 @@ func (uc *VodUsecase) AbortUpload(ctx context.Context, req *vodv1.AbortUploadReq
 		}
 	}
 	if session != nil {
-		if ownerUID != "" && session.OwnerUID != ownerUID {
-			return nil, commonv1.ErrorErrorReasonForbidden("upload session does not belong to owner")
+		if err := validateOwnerUID(session.OwnerUID, ownerUID); err != nil {
+			return nil, err
 		}
 		if session.UploadMode != UploadModeMultipart || session.UploadID == "" {
 			return nil, commonv1.ErrorErrorReasonInvalidArgument("upload session is not multipart")
@@ -507,4 +516,16 @@ func (uc *VodUsecase) AbortUpload(ctx context.Context, req *vodv1.AbortUploadReq
 		}
 	}
 	return &vodv1.AbortUploadResponse{Aborted: true}, nil
+}
+
+// validateOwnerUID enforces fail-closed ownership checks for upload resources.
+func validateOwnerUID(expectedOwner, callerOwner string) error {
+	callerOwner = strings.TrimSpace(callerOwner)
+	if callerOwner == "" {
+		return commonv1.ErrorErrorReasonInvalidArgument("owner_uid is required")
+	}
+	if expectedOwner != callerOwner {
+		return commonv1.ErrorErrorReasonForbidden("resource does not belong to owner")
+	}
+	return nil
 }

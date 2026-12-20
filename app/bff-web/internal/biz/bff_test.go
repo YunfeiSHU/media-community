@@ -29,10 +29,12 @@ func (s *stubLiveClient) GetRoom(_ context.Context, _ *livev1.GetRoomRequest, _ 
 
 type stubGslbClient struct {
 	gslbv1.GslbServiceClient
-	err error
+	err   error
+	calls int
 }
 
 func (s *stubGslbClient) DispatchStream(_ context.Context, req *gslbv1.DispatchStreamRequest, _ ...grpc.CallOption) (*gslbv1.DispatchStreamResponse, error) {
+	s.calls++
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -148,9 +150,11 @@ func (s *stubVodClient) ClearWatchHistory(ctx context.Context, req *vodv1.ClearW
 
 type stubDrmClient struct {
 	drmv1.DrmServiceClient
+	calls int
 }
 
 func (s *stubDrmClient) IssuePlayToken(_ context.Context, _ *drmv1.IssuePlayTokenRequest, _ ...grpc.CallOption) (*drmv1.IssuePlayTokenResponse, error) {
+	s.calls++
 	return &drmv1.IssuePlayTokenResponse{PlayToken: "drm-pt-1", ExpiresAtUnix: 9999999999}, nil
 }
 
@@ -194,17 +198,20 @@ func TestBffUsecase_EnterLiveRoomDegradesGracefully(t *testing.T) {
 }
 
 func TestBffUsecase_GetVodPlaybackAndHEVCGray(t *testing.T) {
+	gslb := &stubGslbClient{}
+	drm := &stubDrmClient{}
 	uc := biz.NewBffUsecase(biz.DownstreamClients{
 		Vod: &stubVodClient{
 			video: &vodv1.VideoAsset{
 				VideoId:          "vid_1",
+				Status:           vodv1.VideoStatus_VIDEO_STATUS_READY,
 				DashManifestPath: "vod/vid_1/manifest.mpd",
 				HlsManifestPath:  "vod/vid_1/master.m3u8",
 				DrmEnabled:       true,
 			},
 		},
-		Gslb: &stubGslbClient{},
-		Drm:  &stubDrmClient{},
+		Gslb: gslb,
+		Drm:  drm,
 	})
 
 	uc.SetHEVCGrayRate(0)
@@ -220,5 +227,50 @@ func TestBffUsecase_GetVodPlaybackAndHEVCGray(t *testing.T) {
 	}
 	if resp.GetDrm() == nil || resp.GetDrm().GetPlayToken() != "drm-pt-1" {
 		t.Fatalf("expected DRM play token, got %+v", resp.GetDrm())
+	}
+	if gslb.calls == 0 || drm.calls != 1 {
+		t.Fatalf("expected READY playback to dispatch GSLB and issue DRM token, gslb=%d drm=%d", gslb.calls, drm.calls)
+	}
+}
+
+func TestBffUsecase_GetVodPlaybackRejectsNonReadyStatuses(t *testing.T) {
+	for _, status := range []vodv1.VideoStatus{
+		vodv1.VideoStatus_VIDEO_STATUS_BLOCKED,
+		vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING,
+		vodv1.VideoStatus_VIDEO_STATUS_UPLOADING,
+		vodv1.VideoStatus_VIDEO_STATUS_AUDITING,
+		vodv1.VideoStatus_VIDEO_STATUS_FAILED,
+		vodv1.VideoStatus_VIDEO_STATUS_UNSPECIFIED,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			gslb := &stubGslbClient{}
+			drm := &stubDrmClient{}
+			uc := biz.NewBffUsecase(biz.DownstreamClients{
+				Vod: &stubVodClient{
+					video: &vodv1.VideoAsset{
+						VideoId:          "vid_not_ready",
+						Status:           status,
+						DashManifestPath: "vod/vid_not_ready/manifest.mpd",
+						HlsManifestPath:  "vod/vid_not_ready/master.m3u8",
+						DrmEnabled:       true,
+					},
+				},
+				Gslb: gslb,
+				Drm:  drm,
+			})
+
+			resp, err := uc.GetVodPlayback(context.Background(), &bffwebv1.GetVodPlaybackRequest{
+				VideoId: "vid_not_ready",
+			})
+			if err == nil || resp != nil {
+				t.Fatalf("expected non-READY playback rejection, got resp=%+v err=%v", resp, err)
+			}
+			if !commonv1.IsErrorReasonVideoNotFound(err) {
+				t.Fatalf("expected VideoNotFound error, got %v", err)
+			}
+			if gslb.calls != 0 || drm.calls != 0 {
+				t.Fatalf("non-READY playback must not call GSLB/DRM, gslb=%d drm=%d", gslb.calls, drm.calls)
+			}
+		})
 	}
 }

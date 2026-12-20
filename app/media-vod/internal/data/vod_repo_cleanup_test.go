@@ -145,3 +145,43 @@ func TestPostgresVodRepo_CleanupExpiredUploadSessions_RequiresPool(t *testing.T)
 		t.Fatalf("expected error for nil pool")
 	}
 }
+
+func TestMemoryVodRepo_MarkUploadCompletedStatusGuard(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	createTestVideo(t, repo, "vid_guard_ready", vodv1.VideoStatus_VIDEO_STATUS_READY)
+	if err := repo.MarkUploadCompleted(ctx, "vid_guard_ready"); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("expected InvalidArgument when completing READY video, got %v", err)
+	}
+	if video, err := repo.GetVideo(ctx, "vid_guard_ready"); err != nil || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+		t.Fatalf("READY video must stay READY: %v err=%v", video.GetStatus(), err)
+	}
+
+	createTestVideo(t, repo, "vid_guard_uploading", vodv1.VideoStatus_VIDEO_STATUS_UPLOADING)
+	if err := repo.MarkUploadCompleted(ctx, "vid_guard_uploading"); err != nil {
+		t.Fatalf("MarkUploadCompleted on UPLOADING failed: %v", err)
+	}
+	if err := repo.MarkUploadCompleted(ctx, "vid_guard_uploading"); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("second MarkUploadCompleted must fail with InvalidArgument, got %v", err)
+	}
+	if err := repo.MarkUploadCompleted(ctx, "vid_missing"); !commonv1.IsErrorReasonVideoNotFound(err) {
+		t.Fatalf("expected VideoNotFound for missing video, got %v", err)
+	}
+}
+
+func TestMemoryVodRepo_FindReadyBySHA256RequiresSize(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryVodRepo()
+	createTestVideo(t, repo, "vid_size_ready", vodv1.VideoStatus_VIDEO_STATUS_READY)
+	if err := repo.SetVideoFingerprint(ctx, "vid_size_ready", "s1:abc", 2048); err != nil {
+		t.Fatalf("SetVideoFingerprint failed: %v", err)
+	}
+	if got, err := repo.FindReadyBySHA256(ctx, "s1:abc", 2048); err != nil || got.GetVideoId() != "vid_size_ready" {
+		t.Fatalf("matching fingerprint and size should hit, got %+v err=%v", got, err)
+	}
+	for _, size := range []int64{0, -1, 1024} {
+		if _, err := repo.FindReadyBySHA256(ctx, "s1:abc", size); !commonv1.IsErrorReasonVideoNotFound(err) {
+			t.Fatalf("size=%d must not hit, got %v", size, err)
+		}
+	}
+}

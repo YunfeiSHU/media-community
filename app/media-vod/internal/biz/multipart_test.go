@@ -462,17 +462,22 @@ func TestSignUploadParts_ValidationAndBatchSign(t *testing.T) {
 		},
 		{
 			name:  "upload id mismatch",
-			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), UploadId: "wrong", PartNumbers: []int32{1}},
+			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), OwnerUid: "owner-1", UploadId: "wrong", PartNumbers: []int32{1}},
 			check: commonv1.IsErrorReasonInvalidArgument,
 		},
 		{
 			name:  "part out of range high",
-			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), UploadId: session.GetUploadId(), PartNumbers: []int32{4}},
+			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), OwnerUid: "owner-1", UploadId: session.GetUploadId(), PartNumbers: []int32{4}},
 			check: commonv1.IsErrorReasonInvalidArgument,
 		},
 		{
 			name:  "part out of range low",
-			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), UploadId: session.GetUploadId(), PartNumbers: []int32{0}},
+			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), OwnerUid: "owner-1", UploadId: session.GetUploadId(), PartNumbers: []int32{0}},
+			check: commonv1.IsErrorReasonInvalidArgument,
+		},
+		{
+			name:  "empty owner",
+			req:   &vodv1.SignUploadPartsRequest{VideoId: session.GetVideoId(), UploadId: session.GetUploadId(), PartNumbers: []int32{1}},
 			check: commonv1.IsErrorReasonInvalidArgument,
 		},
 	}
@@ -507,7 +512,7 @@ func TestSignUploadParts_ValidationAndBatchSign(t *testing.T) {
 		tooMany = append(tooMany, i)
 	}
 	if _, err := manyUC.SignUploadParts(ctx, &vodv1.SignUploadPartsRequest{
-		VideoId: "vid_many", UploadId: "mp-many", PartNumbers: tooMany,
+		VideoId: "vid_many", OwnerUid: "owner-1", UploadId: "mp-many", PartNumbers: tooMany,
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument for >100 parts, got %v", err)
 	}
@@ -522,7 +527,7 @@ func TestSignUploadParts_ValidationAndBatchSign(t *testing.T) {
 		t.Fatalf("SaveMultipartUploadSession completed failed: %v", err)
 	}
 	if _, err := manyUC.SignUploadParts(ctx, &vodv1.SignUploadPartsRequest{
-		VideoId: "vid_many", UploadId: "mp-many", PartNumbers: []int32{1},
+		VideoId: "vid_many", OwnerUid: "owner-1", UploadId: "mp-many", PartNumbers: []int32{1},
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument for completed session, got %v", err)
 	}
@@ -555,9 +560,47 @@ func TestListUploadParts_Authoritative(t *testing.T) {
 		t.Fatalf("expected Forbidden on owner mismatch, got %v", err)
 	}
 	if _, err := uc.ListUploadParts(ctx, &vodv1.ListUploadPartsRequest{
-		VideoId: session.GetVideoId(), UploadId: "wrong",
+		VideoId: session.GetVideoId(), OwnerUid: "owner-1", UploadId: "wrong",
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument on upload_id mismatch, got %v", err)
+	}
+	if _, err := uc.ListUploadParts(ctx, &vodv1.ListUploadPartsRequest{
+		VideoId: session.GetVideoId(), UploadId: session.GetUploadId(),
+	}); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("expected InvalidArgument on missing owner, got %v", err)
+	}
+}
+
+func TestMultipartOwnership_FailClosedOnEmptyOwner(t *testing.T) {
+	ctx := context.Background()
+	client := newFakeMultipartClient()
+	uc, repo, wf, _ := setupMultipartUsecase(client)
+	session := createMultipartSession(t, uc, 20<<20, "sha-owner-failclosed")
+
+	if _, err := uc.SignUploadParts(ctx, &vodv1.SignUploadPartsRequest{
+		VideoId: session.GetVideoId(), UploadId: session.GetUploadId(), PartNumbers: []int32{1},
+	}); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("SignUploadParts empty owner must be InvalidArgument, got %v", err)
+	}
+	if _, err := uc.ListUploadParts(ctx, &vodv1.ListUploadPartsRequest{
+		VideoId: session.GetVideoId(), UploadId: session.GetUploadId(),
+	}); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("ListUploadParts empty owner must be InvalidArgument, got %v", err)
+	}
+	if _, err := uc.AbortUpload(ctx, &vodv1.AbortUploadRequest{
+		VideoId: session.GetVideoId(), UploadId: session.GetUploadId(),
+	}); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("AbortUpload empty owner must be InvalidArgument, got %v", err)
+	}
+	if len(client.presignCalls) != 0 || client.abortCalls != 0 || len(wf.Submitted) != 0 {
+		t.Fatalf("fail-closed ownership must not touch storage or workflows")
+	}
+	if _, err := repo.GetUploadSession(ctx, session.GetVideoId()); err != nil {
+		t.Fatalf("session should remain intact: %v", err)
+	}
+	video, err := repo.GetVideo(ctx, session.GetVideoId())
+	if err != nil || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		t.Fatalf("video should remain UPLOADING: %v err=%v", video.GetStatus(), err)
 	}
 }
 
@@ -570,6 +613,7 @@ func TestCompleteUpload_MultipartSortsAndNormalizesETags(t *testing.T) {
 		VideoId:      session.GetVideoId(),
 		RawObjectKey: session.GetRawObjectKey(),
 		UploadId:     session.GetUploadId(),
+		OwnerUid:     "owner-1",
 		Parts: []*vodv1.UploadedPart{
 			{PartNumber: 3, Etag: "etag-3", SizeBytes: 4 << 20},
 			{PartNumber: 1, Etag: `"etag-1"`, SizeBytes: 8 << 20},
@@ -619,6 +663,7 @@ func TestCompleteUpload_MultipartCORSListPartsFallback(t *testing.T) {
 	if _, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:  session.GetVideoId(),
 		UploadId: session.GetUploadId(),
+		OwnerUid: "owner-1",
 		Parts: []*vodv1.UploadedPart{
 			{PartNumber: 1},
 			{PartNumber: 2},
@@ -651,6 +696,7 @@ func TestCompleteUpload_MultipartEmptyPartsAndCoverageValidation(t *testing.T) {
 	if _, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:  session.GetVideoId(),
 		UploadId: session.GetUploadId(),
+		OwnerUid: "owner-1",
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument for missing part, got %v", err)
 	}
@@ -667,6 +713,7 @@ func TestCompleteUpload_MultipartEmptyPartsAndCoverageValidation(t *testing.T) {
 	if _, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:  session.GetVideoId(),
 		UploadId: session.GetUploadId(),
+		OwnerUid: "owner-1",
 		Parts:    []*vodv1.UploadedPart{{PartNumber: 1}},
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument for missing etag, got %v", err)
@@ -676,6 +723,7 @@ func TestCompleteUpload_MultipartEmptyPartsAndCoverageValidation(t *testing.T) {
 	if _, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:  session.GetVideoId(),
 		UploadId: "wrong-upload",
+		OwnerUid: "owner-1",
 		Parts: []*vodv1.UploadedPart{
 			{PartNumber: 1, Etag: `"e1"`}, {PartNumber: 2, Etag: `"e2"`}, {PartNumber: 3, Etag: `"e3"`},
 		},
@@ -727,7 +775,7 @@ func TestAbortUpload_CleansUpAndIsIdempotent(t *testing.T) {
 		t.Fatalf("expected Forbidden for owner mismatch, got %v", err)
 	}
 	if _, err := uc.AbortUpload(ctx, &vodv1.AbortUploadRequest{
-		VideoId: "vid_unknown", UploadId: "any",
+		VideoId: "vid_unknown", OwnerUid: "owner-1", UploadId: "any",
 	}); !commonv1.IsErrorReasonVideoNotFound(err) {
 		t.Fatalf("expected VideoNotFound for unknown video, got %v", err)
 	}
@@ -760,7 +808,7 @@ func TestCompleteUpload_SinglePathUnchanged(t *testing.T) {
 		t.Fatalf("upload mode = %q", up.GetUploadMode())
 	}
 	comp, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
-		VideoId: up.GetVideoId(), RawObjectKey: up.GetRawObjectKey(),
+		VideoId: up.GetVideoId(), RawObjectKey: up.GetRawObjectKey(), OwnerUid: "owner-1",
 	})
 	if err != nil {
 		t.Fatalf("CompleteUpload single failed: %v", err)

@@ -71,6 +71,53 @@ const (
 	defaultFFprobeBin                        = "ffprobe"
 )
 
+const (
+	minioInsecureDevDefaultsEnv = "MINIO_INSECURE_DEV_DEFAULTS"
+	defaultMinioDevAccessKey    = "minioadmin"
+	defaultMinioDevSecretKey    = "minioadmin"
+)
+
+// MinioInsecureDevDefaultsEnabled reports whether local-development fallback
+// MinIO credentials (minioadmin/minioadmin) are explicitly allowed.
+func MinioInsecureDevDefaultsEnabled() bool {
+	raw := strings.TrimSpace(os.Getenv(minioInsecureDevDefaultsEnv))
+	return strings.EqualFold(raw, "true") || raw == "1"
+}
+
+// ResolveMinioCredentialsFromEnv reads MinIO credentials from the environment,
+// applying the minioadmin fallback only when MINIO_INSECURE_DEV_DEFAULTS is
+// explicitly enabled. Otherwise missing variables resolve to empty strings.
+func ResolveMinioCredentialsFromEnv() (accessKey, secretKey string) {
+	accessKey = strings.TrimSpace(os.Getenv("MINIO_ACCESS_KEY"))
+	secretKey = strings.TrimSpace(os.Getenv("MINIO_SECRET_KEY"))
+	if MinioInsecureDevDefaultsEnabled() {
+		if accessKey == "" {
+			accessKey = defaultMinioDevAccessKey
+		}
+		if secretKey == "" {
+			secretKey = defaultMinioDevSecretKey
+		}
+	}
+	return accessKey, secretKey
+}
+
+// ValidateMinioCredentials fails closed when credentials are missing and the
+// insecure local-development default switch is not enabled.
+func ValidateMinioCredentials(accessKey, secretKey string, allowInsecureDefaults bool) error {
+	var missing []string
+	if strings.TrimSpace(accessKey) == "" {
+		missing = append(missing, "MINIO_ACCESS_KEY")
+	}
+	if strings.TrimSpace(secretKey) == "" {
+		missing = append(missing, "MINIO_SECRET_KEY")
+	}
+	if len(missing) == 0 || allowInsecureDefaults {
+		return nil
+	}
+	return fmt.Errorf("minio credentials are required: missing %s (set MINIO_ACCESS_KEY and MINIO_SECRET_KEY, or set %s=true for local development)",
+		strings.Join(missing, ", "), minioInsecureDevDefaultsEnv)
+}
+
 // LoadVODPipelineConfigFromEnv reads the real pipeline configuration with
 // local-development defaults. It prefers native local ffmpeg execution (Option A
 // on host or Option B inside transcode-worker's own container) whenever ffmpeg
@@ -132,10 +179,11 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		}
 	}
 
+	accessKey, secretKey := ResolveMinioCredentialsFromEnv()
 	return VODPipelineConfig{
 		Endpoint:                   endpoint,
-		AccessKey:                  envOrDefault("MINIO_ACCESS_KEY", "minioadmin"),
-		SecretKey:                  envOrDefault("MINIO_SECRET_KEY", "minioadmin"),
+		AccessKey:                  accessKey,
+		SecretKey:                  secretKey,
 		Region:                     envOrDefault("MINIO_REGION", "us-east-1"),
 		RawBucket:                  envOrDefault("MINIO_RAW_BUCKET", "raw-upload"),
 		VodBucket:                  envOrDefault("MINIO_VOD_BUCKET", "vod-media"),

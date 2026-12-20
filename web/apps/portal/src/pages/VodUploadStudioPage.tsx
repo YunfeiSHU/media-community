@@ -296,7 +296,7 @@ export function VodUploadStudioPage({
           message: `${file.name}${sampled ? ' · 首尾 4MB 采样（避免整文件读入内存）' : ''} · ${shortHash(digest, 18)}`,
         });
       } catch {
-        const digest = await sha256Hex(`${file.name}:${file.size}:${file.lastModified}`);
+        const digest = `fb:${await sha256Hex(`${file.name}:${file.size}:${file.lastModified}`)}`;
         if (mountedRef.current) {
           setSha256(digest);
         }

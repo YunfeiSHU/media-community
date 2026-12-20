@@ -24,6 +24,7 @@ type PostgresVodRepo struct {
 
 var _ biz.VodRepo = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
+var _ biz.OptionalVideoFingerprintStore = (*PostgresVodRepo)(nil)
 var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*PostgresVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*PostgresVodRepo)(nil)
@@ -77,13 +78,18 @@ const vodVideoColumns = `video_id, owner_uid, title, description, sha256, status
 	duration_ms, cover_path, sprite_path, dash_manifest_path, hls_manifest_path,
 	drm_enabled, watermark_seed, created_at, updated_at`
 
-func (r *PostgresVodRepo) FindReadyBySHA256(ctx context.Context, sha256 string) (*vodv1.VideoAsset, error) {
+func (r *PostgresVodRepo) FindReadyBySHA256(ctx context.Context, sha256 string, sizeBytes int64) (*vodv1.VideoAsset, error) {
 	if r == nil || r.pool == nil {
 		return nil, errors.New("vod: postgres pool is not configured")
 	}
+	if sizeBytes <= 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for fingerprint and size")
+	}
 	row := r.pool.QueryRow(ctx,
-		`SELECT `+vodVideoColumns+` FROM vod.videos WHERE sha256 = $1 AND status = $2 LIMIT 1`,
-		strings.TrimSpace(sha256), int16(vodv1.VideoStatus_VIDEO_STATUS_READY),
+		`SELECT `+vodVideoColumns+` FROM vod.videos
+		 WHERE sha256 = $1 AND status = $2 AND size_bytes = $3
+		 LIMIT 1`,
+		strings.TrimSpace(sha256), int16(vodv1.VideoStatus_VIDEO_STATUS_READY), sizeBytes,
 	)
 	asset, err := scanVodVideo(row)
 	if err != nil {
@@ -160,6 +166,28 @@ func (r *PostgresVodRepo) SetVideoSHA256(ctx context.Context, videoID, sha256 st
 	)
 	if err != nil {
 		return fmt.Errorf("vod: set video sha256: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	return nil
+}
+
+// SetVideoFingerprint persists both the fingerprint and declared file size for
+// instant-hit deduplication.
+func (r *PostgresVodRepo) SetVideoFingerprint(ctx context.Context, videoID, sha256 string, sizeBytes int64) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	if sizeBytes < 0 {
+		sizeBytes = 0
+	}
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE vod.videos SET sha256 = $2, size_bytes = $3, updated_at = NOW() WHERE video_id = $1`,
+		videoID, strings.TrimSpace(sha256), sizeBytes,
+	)
+	if err != nil {
+		return fmt.Errorf("vod: set video fingerprint: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
@@ -439,13 +467,25 @@ func (r *PostgresVodRepo) MarkUploadCompleted(ctx context.Context, videoID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx,
-		`UPDATE vod.videos SET status = $2, updated_at = NOW() WHERE video_id = $1`,
-		videoID, int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+		`UPDATE vod.videos SET status = $2, updated_at = NOW()
+		 WHERE video_id = $1 AND status = $3`,
+		videoID,
+		int16(vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING),
+		int16(vodv1.VideoStatus_VIDEO_STATUS_UPLOADING),
 	)
 	if err != nil {
 		return fmt.Errorf("vod: mark video transcoding: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM vod.videos WHERE video_id = $1)`, videoID,
+		).Scan(&exists); err != nil {
+			return fmt.Errorf("vod: check video existence: %w", err)
+		}
+		if exists {
+			return commonv1.ErrorErrorReasonInvalidArgument("video is not in UPLOADING state")
+		}
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
 	}
 	if _, err := tx.Exec(ctx,

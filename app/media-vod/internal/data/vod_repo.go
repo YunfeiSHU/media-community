@@ -20,7 +20,8 @@ import (
 type MemoryVodRepo struct {
 	mu           sync.RWMutex
 	videos       map[string]*vodv1.VideoAsset
-	shaIndex     map[string]string
+	shaIndex     map[string]map[string]struct{}
+	videoSizes   map[string]int64
 	sessions     map[string]*memoryUploadSession
 	tiers        map[string]*memoryTierState
 	watchHistory map[string]*memoryWatchHistory
@@ -58,7 +59,8 @@ type memoryWatchHistory struct {
 func NewMemoryVodRepo() *MemoryVodRepo {
 	return &MemoryVodRepo{
 		videos:       make(map[string]*vodv1.VideoAsset),
-		shaIndex:     make(map[string]string),
+		shaIndex:     make(map[string]map[string]struct{}),
+		videoSizes:   make(map[string]int64),
 		sessions:     make(map[string]*memoryUploadSession),
 		tiers:        make(map[string]*memoryTierState),
 		watchHistory: make(map[string]*memoryWatchHistory),
@@ -68,19 +70,30 @@ func NewMemoryVodRepo() *MemoryVodRepo {
 var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*MemoryVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*MemoryVodRepo)(nil)
+var _ biz.OptionalVideoFingerprintStore = (*MemoryVodRepo)(nil)
 
-func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string) (*vodv1.VideoAsset, error) {
+func (r *MemoryVodRepo) FindReadyBySHA256(_ context.Context, sha string, sizeBytes int64) (*vodv1.VideoAsset, error) {
+	if sizeBytes <= 0 {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for fingerprint and size")
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	vid, ok := r.shaIndex[sha]
-	if !ok {
+	candidates := r.shaIndex[sha]
+	if len(candidates) == 0 {
 		return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for sha256")
 	}
-	v, exists := r.videos[vid]
-	if !exists || v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
-		return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for sha256")
+	for vid := range candidates {
+		v, exists := r.videos[vid]
+		if !exists || v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+			continue
+		}
+		storedSize, hasSize := r.videoSizes[vid]
+		if !hasSize || storedSize <= 0 || storedSize != sizeBytes {
+			continue
+		}
+		return proto.Clone(v).(*vodv1.VideoAsset), nil
 	}
-	return proto.Clone(v).(*vodv1.VideoAsset), nil
+	return nil, commonv1.ErrorErrorReasonVideoNotFound("no ready video for sha256 and size")
 }
 
 func (r *MemoryVodRepo) CreateVideo(_ context.Context, asset *vodv1.VideoAsset) error {
@@ -266,6 +279,9 @@ func (r *MemoryVodRepo) MarkUploadCompleted(_ context.Context, videoID string) e
 	v, ok := r.videos[videoID]
 	if !ok {
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	if v.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		return commonv1.ErrorErrorReasonInvalidArgument("video is not in UPLOADING state")
 	}
 	v.Status = vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING
 	if session, ok := r.sessions[videoID]; ok && session != nil {
@@ -509,7 +525,7 @@ func (r *MemoryVodRepo) UpdateAuditStatus(_ context.Context, videoID string, aud
 func (r *MemoryVodRepo) RegisterReadySHA256(sha, videoID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.shaIndex[sha] = videoID
+	r.indexSHALocked(sha, videoID)
 }
 
 // SetVideoSHA256 implements biz.OptionalVideoSHAStore for in-memory uploads.
@@ -522,8 +538,38 @@ func (r *MemoryVodRepo) SetVideoSHA256(_ context.Context, videoID, sha string) e
 	if _, ok := r.videos[videoID]; !ok {
 		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
 	}
-	r.shaIndex[sha] = videoID
+	r.indexSHALocked(sha, videoID)
 	return nil
+}
+
+// SetVideoFingerprint implements biz.OptionalVideoFingerprintStore for
+// in-memory uploads, persisting both the fingerprint and declared file size.
+func (r *MemoryVodRepo) SetVideoFingerprint(_ context.Context, videoID, sha string, sizeBytes int64) error {
+	if sizeBytes < 0 {
+		sizeBytes = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.videos[videoID]; !ok {
+		return commonv1.ErrorErrorReasonVideoNotFound("video %s not found", videoID)
+	}
+	r.videoSizes[videoID] = sizeBytes
+	if sha = strings.TrimSpace(sha); sha != "" {
+		r.indexSHALocked(sha, videoID)
+	}
+	return nil
+}
+
+func (r *MemoryVodRepo) indexSHALocked(sha, videoID string) {
+	if sha == "" || videoID == "" {
+		return
+	}
+	videos := r.shaIndex[sha]
+	if videos == nil {
+		videos = make(map[string]struct{})
+		r.shaIndex[sha] = videos
+	}
+	videos[videoID] = struct{}{}
 }
 
 // MinioStorageSigner issues S3/MinIO AWS SigV4 presigned PUT URLs and tusd endpoints.

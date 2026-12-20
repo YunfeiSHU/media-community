@@ -461,6 +461,7 @@ type CompleteUploadRequest struct {
 	RawObjectKey  string                 `protobuf:"bytes,2,opt,name=raw_object_key,json=rawObjectKey,proto3" json:"raw_object_key,omitempty"`
 	UploadId      string                 `protobuf:"bytes,3,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
 	Parts         []*UploadedPart        `protobuf:"bytes,4,rep,name=parts,proto3" json:"parts,omitempty"`
+	OwnerUid      string                 `protobuf:"bytes,5,opt,name=owner_uid,json=ownerUid,proto3" json:"owner_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -521,6 +522,13 @@ func (x *CompleteUploadRequest) GetParts() []*UploadedPart {
 		return x.Parts
 	}
 	return nil
+}
+
+func (x *CompleteUploadRequest) GetOwnerUid() string {
+	if x != nil {
+		return x.OwnerUid
+	}
+	return ""
 }
 
 type UploadedPart struct {
@@ -2135,12 +2143,13 @@ const file_vod_v1_vod_proto_rawDesc = "" +
 	" \x01(\x05R\n" +
 	"totalParts\x12\x18\n" +
 	"\aresumed\x18\v \x01(\bR\aresumed\x12;\n" +
-	"\x0euploaded_parts\x18\f \x03(\v2\x14.vod.v1.UploadedPartR\ruploadedParts\"\xa1\x01\n" +
+	"\x0euploaded_parts\x18\f \x03(\v2\x14.vod.v1.UploadedPartR\ruploadedParts\"\xbe\x01\n" +
 	"\x15CompleteUploadRequest\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12$\n" +
 	"\x0eraw_object_key\x18\x02 \x01(\tR\frawObjectKey\x12\x1b\n" +
 	"\tupload_id\x18\x03 \x01(\tR\buploadId\x12*\n" +
-	"\x05parts\x18\x04 \x03(\v2\x14.vod.v1.UploadedPartR\x05parts\"b\n" +
+	"\x05parts\x18\x04 \x03(\v2\x14.vod.v1.UploadedPartR\x05parts\x12\x1b\n" +
+	"\towner_uid\x18\x05 \x01(\tR\bownerUid\"b\n" +
 	"\fUploadedPart\x12\x1f\n" +
 	"\vpart_number\x18\x01 \x01(\x05R\n" +
 	"partNumber\x12\x12\n" +

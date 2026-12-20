@@ -383,7 +383,8 @@ func TestBffHTTPServer_VodMultipartRoutes(t *testing.T) {
 		}
 		if vod.lastCompleteReq.GetVideoId() != "vid_complete" ||
 			vod.lastCompleteReq.GetRawObjectKey() != "raw/u-http-vod/vid_complete.mp4" ||
-			vod.lastCompleteReq.GetUploadId() != "upload-complete" || len(vod.lastCompleteReq.GetParts()) != 2 {
+			vod.lastCompleteReq.GetUploadId() != "upload-complete" || len(vod.lastCompleteReq.GetParts()) != 2 ||
+			vod.lastCompleteReq.GetOwnerUid() != tokenUID {
 			t.Fatalf("complete request fields not forwarded: %+v", vod.lastCompleteReq)
 		}
 		if vod.lastCompleteReq.GetParts()[0].GetPartNumber() != 1 || vod.lastCompleteReq.GetParts()[0].GetEtag() != "etag-1" ||

@@ -124,8 +124,8 @@ func TestPostgresVodRepo_Integration(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateVideo failed: %v", err)
 	}
-	if err := repo.SetVideoSHA256(ctx, videoID, sha); err != nil {
-		t.Fatalf("SetVideoSHA256 failed: %v", err)
+	if err := repo.SetVideoFingerprint(ctx, videoID, sha, 1234); err != nil {
+		t.Fatalf("SetVideoFingerprint failed: %v", err)
 	}
 	if err := repo.SaveUploadSession(ctx, videoID, "owner_it", "raw/owner/video.mp4", 1234, time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("SaveUploadSession failed: %v", err)
@@ -162,12 +162,18 @@ func TestPostgresVodRepo_Integration(t *testing.T) {
 	if err := repo.UpdateAuditStatus(ctx, videoID, commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED, vodv1.VideoStatus_VIDEO_STATUS_READY); err != nil {
 		t.Fatalf("UpdateAuditStatus failed: %v", err)
 	}
-	hit, err := repo.FindReadyBySHA256(ctx, sha)
+	hit, err := repo.FindReadyBySHA256(ctx, sha, 1234)
 	if err != nil {
 		t.Fatalf("FindReadyBySHA256 failed: %v", err)
 	}
 	if hit.GetVideoId() != videoID {
 		t.Fatalf("FindReadyBySHA256 returned %s, want %s", hit.GetVideoId(), videoID)
+	}
+	if _, err := repo.FindReadyBySHA256(ctx, sha, 4321); err == nil {
+		t.Fatalf("FindReadyBySHA256 with different size must miss")
+	}
+	if _, err := repo.FindReadyBySHA256(ctx, sha, 0); err == nil {
+		t.Fatalf("FindReadyBySHA256 with unknown size must miss")
 	}
 	items, total, err := repo.ListVideos(ctx, "owner_it", true, 1, 20)
 	if err != nil {

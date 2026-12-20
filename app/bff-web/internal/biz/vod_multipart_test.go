@@ -366,7 +366,7 @@ func TestBffUsecase_CompleteVodUploadMultipartAndSinglePutCompatibility(t *testi
 		}
 		req := vodClient.lastCompleteReq
 		if req.GetVideoId() != "vid_mp" || req.GetRawObjectKey() != "raw/u-55/vid_mp.mp4" ||
-			req.GetUploadId() != "upload-mp" || len(req.GetParts()) != 2 {
+			req.GetUploadId() != "upload-mp" || len(req.GetParts()) != 2 || req.GetOwnerUid() != "u-55" {
 			t.Fatalf("complete request fields not forwarded: %+v", req)
 		}
 		if req.GetParts()[0].GetPartNumber() != 1 || req.GetParts()[0].GetEtag() != "etag-1" ||
@@ -400,6 +400,9 @@ func TestBffUsecase_CompleteVodUploadMultipartAndSinglePutCompatibility(t *testi
 		req := vodClient.lastCompleteReq
 		if req.GetUploadId() != "" || len(req.GetParts()) != 0 {
 			t.Fatalf("single PUT must not carry multipart fields: %+v", req)
+		}
+		if req.GetOwnerUid() != "guest" {
+			t.Fatalf("unauthenticated complete owner_uid = %q, want guest", req.GetOwnerUid())
 		}
 	})
 }

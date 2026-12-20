@@ -10,6 +10,8 @@ import { sha256Hex } from './misc.ts';
 
 export const FULL_HASH_MAX_BYTES = 16 * 1024 * 1024;
 export const FINGERPRINT_SAMPLE_BYTES = 4 * 1024 * 1024;
+export const SAMPLED_FINGERPRINT_PREFIX = 's1:';
+export const FALLBACK_FINGERPRINT_PREFIX = 'fb:';
 
 export interface FingerprintFileLike {
   name: string;
@@ -40,5 +42,6 @@ export async function computeFileFingerprint(file: FingerprintFileLike): Promise
     String(headBuffer.byteLength),
     String(tailBuffer.byteLength),
   ].join('|');
-  return sha256Hex(`${metadata}|${headDigest}|${tailDigest}`);
+  const digest = await sha256Hex(`${metadata}|${headDigest}|${tailDigest}`);
+  return `${SAMPLED_FINGERPRINT_PREFIX}${digest}`;
 }

@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FALLBACK_FINGERPRINT_PREFIX,
   FINGERPRINT_SAMPLE_BYTES,
   FULL_HASH_MAX_BYTES,
+  SAMPLED_FINGERPRINT_PREFIX,
   computeFileFingerprint,
   shouldUseSampledFingerprint,
 } from '../utils/fileFingerprint.ts';
@@ -52,7 +54,10 @@ test('computeFileFingerprint samples first/last 4MB for large files without full
   const size = 454 * 1024 * 1024;
   const { file, sliceCalls, fullReads } = makeFakeLargeFile('1.mp4', size, 1_700_000_000_000);
   const digest = await computeFileFingerprint(file);
-  assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(SAMPLED_FINGERPRINT_PREFIX, 's1:');
+  assert.equal(FALLBACK_FINGERPRINT_PREFIX, 'fb:');
+  assert.match(digest, /^s1:[0-9a-f]{64}$/);
+  assert.equal(digest.startsWith(SAMPLED_FINGERPRINT_PREFIX), true);
   assert.equal(fullReads(), 0);
   assert.equal(sliceCalls.length, 2);
   assert.deepEqual(sliceCalls[0], [0, FINGERPRINT_SAMPLE_BYTES]);
@@ -83,5 +88,7 @@ test('computeFileFingerprint hashes small files in full', async () => {
   };
   const digest = await computeFileFingerprint(smallFile);
   assert.match(digest, /^[0-9a-f]{64}$/);
+  assert.equal(digest.startsWith(SAMPLED_FINGERPRINT_PREFIX), false);
+  assert.equal(digest.startsWith(FALLBACK_FINGERPRINT_PREFIX), false);
   assert.equal(fullReads, 1);
 });

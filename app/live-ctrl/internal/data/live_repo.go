@@ -182,6 +182,7 @@ func (v *VodRPCTrigger) CreateVodFromDVR(ctx context.Context, anchorUID, title, 
 	_, err = v.Client.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:      sess.GetVideoId(),
 		RawObjectKey: filePath,
+		OwnerUid:     anchorUID,
 	})
 	if err != nil {
 		return "", err

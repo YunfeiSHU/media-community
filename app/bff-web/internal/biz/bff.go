@@ -119,11 +119,13 @@ func (uc *BffUsecase) CompleteVodUpload(ctx context.Context, req *bffwebv1.Compl
 	}
 	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
 	defer cancel()
+	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Vod.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
 		VideoId:      req.GetVideoId(),
 		RawObjectKey: req.GetRawObjectKey(),
 		UploadId:     req.GetUploadId(),
 		Parts:        req.GetParts(),
+		OwnerUid:     uid,
 	})
 	if err != nil {
 		return nil, err
@@ -336,6 +338,9 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 		return nil, err
 	}
 	video := videoResp.GetVideo()
+	if video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+		return nil, commonv1.ErrorErrorReasonVideoNotFound("video %s is not ready for playback", video.GetVideoId())
+	}
 
 	var (
 		mu        sync.Mutex
