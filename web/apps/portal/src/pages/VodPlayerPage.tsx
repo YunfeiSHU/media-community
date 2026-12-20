@@ -33,7 +33,12 @@ import {
   formatViews,
   maskUidLabel,
 } from '../lib/format.ts';
-import { resolveMinioAssetUrl, resolveVodHlsUrl, selectFirstReadyVodVideo } from '../lib/streamUrl.ts';
+import {
+  resolveMinioAssetUrl,
+  resolveVodDashUrl,
+  resolveVodHlsUrl,
+  selectFirstReadyVodVideo,
+} from '../lib/streamUrl.ts';
 import {
   buildVodQualityOptions,
   formatActiveQualityStatus,
@@ -54,6 +59,7 @@ import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
 import { errorText, providerLabel, sleep } from '../utils/misc.ts';
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
+import { selectVodPlaybackSource } from '../utils/vodPlaybackProtocol.ts';
 import { resolveResumePosition } from '../lib/watchHistory.ts';
 
 export interface VodPlayerPageProps {
@@ -63,6 +69,41 @@ export interface VodPlayerPageProps {
 }
 
 const SUBTITLES = ['中/英', '中', '英', '关闭'] as const;
+
+function detectPlaybackCapabilities(): {
+  shakaSupported: boolean;
+  preferNativeHls: boolean;
+} {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return { shakaSupported: false, preferNativeHls: false };
+  }
+  const win = window as unknown as {
+    MediaSource?: unknown;
+    WebKitMediaSource?: unknown;
+  };
+  const hasMse =
+    typeof win.MediaSource !== 'undefined' ||
+    typeof win.WebKitMediaSource !== 'undefined';
+  const ua =
+    typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
+      ? navigator.userAgent
+      : '';
+  const isIos = /iPad|iPhone|iPod/i.test(ua);
+  const isSafari =
+    isIos || (/Safari\//i.test(ua) && !/Chrome|Chromium|CriOS|Edg|Android/i.test(ua));
+  let hasNativeHls = false;
+  try {
+    const video = document.createElement('video');
+    hasNativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
+  } catch {
+    hasNativeHls = false;
+  }
+  const preferNativeHls = isSafari && hasNativeHls;
+  return {
+    shakaSupported: !preferNativeHls && hasMse,
+    preferNativeHls,
+  };
+}
 
 interface PlaybackSnapshot {
   videoId: string;
@@ -296,7 +337,9 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
           ? Math.floor(queryEp)
           : nextDisplay.defaultEpisode;
       const resumeSec = resolveResumePosition(route.query.t, historyItem, initialEp);
-      const usesRealVideo = resolveVodHlsUrl(nextSession.video, nextSession.hlsLines) !== '';
+      const usesRealVideo =
+        resolveVodDashUrl(nextSession.video, nextSession.dashLines) !== '' ||
+        resolveVodHlsUrl(nextSession.video, nextSession.hlsLines) !== '';
       setSession(nextSession);
       setDisplay(nextDisplay);
       setEpisode(initialEp);
@@ -326,7 +369,24 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     }
     return resolveVodHlsUrl(session.video, session.hlsLines);
   }, [session]);
-  const videoSrc = minioHlsUrl;
+  const minioDashUrl = useMemo(() => {
+    if (!session) {
+      return '';
+    }
+    return resolveVodDashUrl(session.video, session.dashLines);
+  }, [session]);
+  const playbackCapabilities = useMemo(() => detectPlaybackCapabilities(), []);
+  const playbackSource = useMemo(
+    () =>
+      selectVodPlaybackSource({
+        dashUrl: minioDashUrl,
+        hlsUrl: minioHlsUrl,
+        shakaSupported: playbackCapabilities.shakaSupported,
+        preferNativeHls: playbackCapabilities.preferNativeHls,
+      }),
+    [minioDashUrl, minioHlsUrl, playbackCapabilities],
+  );
+  const videoSrc = playbackSource.url;
   const spriteUrl = useMemo(
     () => resolveMinioAssetUrl(session?.video?.spriteUrl ?? ''),
     [session?.video?.spriteUrl],
@@ -420,11 +480,14 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       return [];
     }
     const source = session.hlsLines.length > 0 ? session.hlsLines : session.dashLines;
+    const usingDashLines = session.hlsLines.length === 0 && session.dashLines.length > 0;
     const mappedLines = source
       .slice()
       .sort((left, right) => left.priority - right.priority)
       .map((line, index) => {
-        const mappedUrl = resolveVodHlsUrl(null, [line]) || line.url;
+        const mappedUrl = usingDashLines
+          ? resolveVodDashUrl(null, [line]) || line.url
+          : resolveVodHlsUrl(null, [line]) || line.url;
         return {
           id: `vod-${index}-${line.provider}`,
           provider: line.provider,
@@ -434,19 +497,20 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         };
       })
       .filter((line) => line.url !== '');
-    if (mappedLines.length === 0 && minioHlsUrl !== '') {
+    const defaultLineUrl = minioHlsUrl || minioDashUrl;
+    if (mappedLines.length === 0 && defaultLineUrl !== '') {
       return [
         {
           id: 'vod-minio-cmaf',
           provider: 'minio',
           label: '线路1 · 默认线路',
-          url: minioHlsUrl,
+          url: defaultLineUrl,
           priority: 1,
         },
       ];
     }
     return mappedLines;
-  }, [session, minioHlsUrl]);
+  }, [session, minioHlsUrl, minioDashUrl]);
 
   const lineSignature = lines.map((line) => line.id).join(',');
   useEffect(() => {
@@ -504,11 +568,16 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   );
 
   const nativeHlsFallbackSrc = useMemo(() => {
-    if (videoSrc === '' || hlsJsSupported || isAutoQualityId(qualityId)) {
+    if (
+      playbackSource.streamType !== 'hls' ||
+      videoSrc === '' ||
+      hlsJsSupported ||
+      isAutoQualityId(qualityId)
+    ) {
       return '';
     }
     return resolveVariantPlaylistUrl(videoSrc, activeProfile);
-  }, [videoSrc, hlsJsSupported, qualityId, activeProfile]);
+  }, [playbackSource.streamType, videoSrc, hlsJsSupported, qualityId, activeProfile]);
   const effectiveVideoSrc = nativeHlsFallbackSrc || videoSrc;
 
   const watermarkText = session?.watermark?.displayText ?? `UID ${maskUidLabel('882941')}`;
@@ -530,11 +599,14 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     [qualityId, activeHlsLevel, qualityOptions, session?.video?.profiles],
   );
 
-  const drmLabel = display
-    ? display.drm
-      ? `DRM · ${activeQualityStatus}`
-      : activeQualityStatus
+  const protocolLabel = playbackSource.streamType === 'dash' ? 'DASH' : 'HLS';
+  const playbackStatusLabel = [protocolLabel, activeQualityStatus]
+    .filter((part) => part !== '')
+    .join(' · ');
+  const drmLabel = display?.drm
+    ? `DRM · ${playbackStatusLabel}`
     : undefined;
+  const qualityStatusLabel = display && !display.drm ? playbackStatusLabel : undefined;
 
   const drmConfig = useMemo<HlsClearKeyDrmConfig>(
     () => ({
@@ -821,6 +893,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                 });
               }}
               drmLabel={drmLabel}
+              qualityStatusLabel={qualityStatusLabel}
               drmConfig={drmConfig}
               reducedMotion={reducedMotion}
               showSpritePreview
@@ -838,7 +911,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                 reportWatchProgress({ positionSec: seconds });
               }}
               videoSrc={effectiveVideoSrc}
-              streamType={effectiveVideoSrc ? 'hls' : undefined}
+              streamType={effectiveVideoSrc ? playbackSource.streamType : undefined}
               onHlsLevelsChange={(levels) => setHlsLevels(levels)}
               onActiveLevelChange={(level) => setActiveHlsLevel(level)}
               onVideoDuration={(seconds) => {

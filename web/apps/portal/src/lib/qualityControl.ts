@@ -24,6 +24,8 @@ export interface HlsLevelInfo {
   bitrate: number;
   videoCodec?: string;
   name?: string;
+  /** Stable player-native track id (e.g. Shaka VariantTrack.id) for seamless switching. */
+  trackId?: number;
 }
 
 export interface ActiveHlsLevel {

@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CoverSpec } from '../lib/catalog.ts';
 import { drawSceneFrame } from './canvasScenes.ts';
+import {
+  findSpriteCueAtTime,
+  isSpriteVttUrl,
+  parseSpriteVtt,
+} from '../utils/spriteVtt.ts';
+import type { SpriteVttCue } from '../utils/spriteVtt.ts';
 
 const COLS = 10;
 const ROWS = 6;
@@ -11,8 +17,10 @@ export interface SpritePreviewProps {
   cover: CoverSpec;
   seed: string;
   frameIndex: number;
-  /** Optional real MinIO 10x6 `sprite.jpg` URL. */
+  /** Optional real MinIO 10x6 `sprite.jpg` URL or multi-page `sprites.vtt` URL. */
   spriteUrl?: string;
+  /** Real playback position (seconds) used to pick a WebVTT sprite cue. */
+  timeSec?: number;
 }
 
 interface CachedSpriteImage {
@@ -53,27 +61,131 @@ function getSpriteImage(url: string): CachedSpriteImage {
   return entry;
 }
 
+interface CachedSpriteVtt {
+  status: 'loading' | 'loaded' | 'error';
+  cues: SpriteVttCue[];
+  listeners: Set<() => void>;
+}
+
+const spriteVttCache = new Map<string, CachedSpriteVtt>();
+
+function getSpriteVtt(url: string): CachedSpriteVtt {
+  const cached = spriteVttCache.get(url);
+  if (cached) {
+    return cached;
+  }
+  const entry: CachedSpriteVtt = {
+    status: 'loading',
+    cues: [],
+    listeners: new Set(),
+  };
+  spriteVttCache.set(url, entry);
+  const settle = (status: 'loaded' | 'error', cues: SpriteVttCue[]): void => {
+    entry.status = status;
+    entry.cues = cues;
+    if (status === 'error' && spriteVttCache.get(url) === entry) {
+      spriteVttCache.delete(url);
+    }
+    const listeners = Array.from(entry.listeners);
+    entry.listeners.clear();
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+  if (typeof fetch !== 'function') {
+    settle('error', []);
+    return entry;
+  }
+  void fetch(url)
+    .then((response) => {
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return response.text();
+    })
+    .then((text) => {
+      if (spriteVttCache.get(url) !== entry) {
+        return;
+      }
+      settle('loaded', parseSpriteVtt(text, url));
+    })
+    .catch(() => {
+      if (spriteVttCache.get(url) === entry) {
+        settle('error', []);
+      }
+    });
+  return entry;
+}
+
 /**
  * Hover preview backed by the real MinIO 10x6 `sprite.jpg` when available,
  * falling back seamlessly to a procedurally generated 10x6 sprite sheet
  * (60 frames, matching a 60-cell Shaka thumbnail track).
  */
-export function SpritePreview({ cover, seed, frameIndex, spriteUrl }: SpritePreviewProps) {
+export function SpritePreview({
+  cover,
+  seed,
+  frameIndex,
+  spriteUrl,
+  timeSec,
+}: SpritePreviewProps) {
   const sheetRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const resolvedSpriteUrl = typeof spriteUrl === 'string' ? spriteUrl.trim() : '';
+  const isVttSprite = isSpriteVttUrl(resolvedSpriteUrl);
   const [loadedSprite, setLoadedSprite] = useState<{ url: string; image: HTMLImageElement } | null>(
     null,
   );
+  const [loadedVtt, setLoadedVtt] = useState<{ url: string; cues: SpriteVttCue[] } | null>(null);
 
   useEffect(() => {
-    if (resolvedSpriteUrl === '' || typeof Image === 'undefined') {
+    if (!isVttSprite || resolvedSpriteUrl === '') {
+      setLoadedVtt(null);
+      return undefined;
+    }
+    const entry = getSpriteVtt(resolvedSpriteUrl);
+    if (entry.status === 'loaded') {
+      setLoadedVtt({ url: resolvedSpriteUrl, cues: entry.cues });
+      return undefined;
+    }
+    if (entry.status === 'error') {
+      setLoadedVtt(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const onSettled = (): void => {
+      if (cancelled) {
+        return;
+      }
+      setLoadedVtt(
+        entry.status === 'loaded' ? { url: resolvedSpriteUrl, cues: entry.cues } : null,
+      );
+    };
+    entry.listeners.add(onSettled);
+    return () => {
+      cancelled = true;
+      entry.listeners.delete(onSettled);
+    };
+  }, [isVttSprite, resolvedSpriteUrl]);
+
+  const activeCue = useMemo<SpriteVttCue | null>(() => {
+    if (!isVttSprite || !loadedVtt || loadedVtt.url !== resolvedSpriteUrl) {
+      return null;
+    }
+    const time = typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
+    return findSpriteCueAtTime(loadedVtt.cues, time);
+  }, [isVttSprite, loadedVtt, resolvedSpriteUrl, timeSec]);
+
+  const effectiveImageUrl = isVttSprite ? activeCue?.imageUrl ?? '' : resolvedSpriteUrl;
+
+  useEffect(() => {
+    if (effectiveImageUrl === '' || typeof Image === 'undefined') {
       setLoadedSprite(null);
       return undefined;
     }
-    const entry = getSpriteImage(resolvedSpriteUrl);
+    const entry = getSpriteImage(effectiveImageUrl);
     if (entry.status === 'loaded') {
-      setLoadedSprite({ url: resolvedSpriteUrl, image: entry.image });
+      setLoadedSprite({ url: effectiveImageUrl, image: entry.image });
       return undefined;
     }
     if (entry.status === 'error') {
@@ -86,7 +198,7 @@ export function SpritePreview({ cover, seed, frameIndex, spriteUrl }: SpritePrev
         return;
       }
       setLoadedSprite(
-        entry.status === 'loaded' ? { url: resolvedSpriteUrl, image: entry.image } : null,
+        entry.status === 'loaded' ? { url: effectiveImageUrl, image: entry.image } : null,
       );
     };
     entry.listeners.add(onSettled);
@@ -94,7 +206,7 @@ export function SpritePreview({ cover, seed, frameIndex, spriteUrl }: SpritePrev
       cancelled = true;
       entry.listeners.delete(onSettled);
     };
-  }, [resolvedSpriteUrl]);
+  }, [effectiveImageUrl]);
 
   useEffect(() => {
     const sheet = document.createElement('canvas');
@@ -139,8 +251,30 @@ export function SpritePreview({ cover, seed, frameIndex, spriteUrl }: SpritePrev
     const row = Math.floor(idx / COLS);
     ctx.clearRect(0, 0, visible.width, visible.height);
     const realImage =
-      loadedSprite && loadedSprite.url === resolvedSpriteUrl ? loadedSprite.image : null;
-    if (realImage && realImage.naturalWidth > 0 && realImage.naturalHeight > 0) {
+      loadedSprite && loadedSprite.url === effectiveImageUrl ? loadedSprite.image : null;
+    if (isVttSprite) {
+      if (
+        activeCue &&
+        realImage &&
+        realImage.naturalWidth > 0 &&
+        realImage.naturalHeight > 0 &&
+        activeCue.x + activeCue.w <= realImage.naturalWidth &&
+        activeCue.y + activeCue.h <= realImage.naturalHeight
+      ) {
+        ctx.drawImage(
+          realImage,
+          activeCue.x,
+          activeCue.y,
+          activeCue.w,
+          activeCue.h,
+          0,
+          0,
+          visible.width,
+          visible.height,
+        );
+        return;
+      }
+    } else if (realImage && realImage.naturalWidth > 0 && realImage.naturalHeight > 0) {
       const tileWidth = realImage.naturalWidth / COLS;
       const tileHeight = realImage.naturalHeight / ROWS;
       ctx.drawImage(
@@ -164,6 +298,9 @@ export function SpritePreview({ cover, seed, frameIndex, spriteUrl }: SpritePrev
   }, [
     frameIndex,
     loadedSprite,
+    activeCue,
+    effectiveImageUrl,
+    isVttSprite,
     resolvedSpriteUrl,
     cover.scene,
     cover.hue,

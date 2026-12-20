@@ -33,6 +33,7 @@ export interface LiveStreamSources {
 
 export interface VodManifestLike {
   hlsManifestPath?: string;
+  dashManifestPath?: string;
 }
 
 export interface ReadyVodLike {
@@ -349,6 +350,51 @@ export function resolveVodHlsUrl(
   for (const line of hlsLines ?? []) {
     const mapped = mapVodSignedUrlToMinioProxy(extractUrl(line));
     if (mapped !== '') {
+      return mapped;
+    }
+  }
+  return '';
+}
+
+function isMpdPath(rawUrl: string): boolean {
+  const parsed = parseUrl(rawUrl);
+  const pathname = parsed?.pathname ?? rawUrl.split('?')[0] ?? rawUrl;
+  return /\.mpd$/i.test(pathname);
+}
+
+/**
+ * Resolves the MinIO CMAF DASH manifest URL for a VOD asset.
+ * Prefers `video.dashManifestPath` when it maps to a `/vod-media/...` `.mpd`,
+ * otherwise derives the mapping from the signed DASH lines.
+ */
+export function resolveVodDashUrl(
+  video: VodManifestLike | null | undefined,
+  dashLines?: readonly StreamLineUrlInput[] | null,
+): string {
+  const manifest =
+    typeof video?.dashManifestPath === 'string' ? video.dashManifestPath.trim() : '';
+  if (manifest !== '') {
+    if (manifest.startsWith(VOD_MEDIA_PREFIX)) {
+      const mapped = `${MINIO_VOD_PROXY_PREFIX}${manifest}`;
+      if (isMpdPath(mapped)) {
+        return mapped;
+      }
+    } else if (manifest.startsWith('vod-media/')) {
+      const mapped = `${MINIO_VOD_PROXY_PREFIX}/${manifest}`;
+      if (isMpdPath(mapped)) {
+        return mapped;
+      }
+    } else {
+      const mappedManifest = mapVodSignedUrlToMinioProxy(manifest);
+      if (mappedManifest !== '' && isMpdPath(mappedManifest)) {
+        return mappedManifest;
+      }
+    }
+  }
+
+  for (const line of dashLines ?? []) {
+    const mapped = mapVodSignedUrlToMinioProxy(extractUrl(line));
+    if (mapped !== '' && isMpdPath(mapped)) {
       return mapped;
     }
   }
