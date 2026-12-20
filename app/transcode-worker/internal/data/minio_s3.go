@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +49,8 @@ type VODPipelineConfig struct {
 	TmpChunksBucket            string
 	TmpChunksRetentionDays     int
 	UseNVENC                   bool
+	FFmpegThreads              int
+	UploadConcurrency          int
 	DistributedMinDurationSec  float64
 	DistributedMinSizeBytes    int64
 	GOPChunkTargetSec          float64
@@ -71,6 +74,7 @@ const (
 	defaultMapMaxConcurrency                 = 8
 	defaultFFprobeBin                        = "ffprobe"
 	defaultPackagerBin                       = "packager"
+	defaultUploadConcurrency                 = 8
 )
 
 const (
@@ -205,6 +209,8 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		TmpChunksBucket:            envOrDefault("TMP_CHUNKS_BUCKET", defaultTmpChunksBucket),
 		TmpChunksRetentionDays:     envPositiveIntOrDefault("TMP_CHUNKS_RETENTION_DAYS", defaultTmpChunksRetentionDays),
 		UseNVENC:                   envBoolAnyOrDefault([]string{"VOD_USE_NVENC", "USE_NVENC"}, false),
+		FFmpegThreads:              envPositiveIntOrDefault("VOD_FFMPEG_THREADS", autoFFmpegThreads()),
+		UploadConcurrency:          envPositiveIntOrDefault("VOD_UPLOAD_CONCURRENCY", defaultUploadConcurrency),
 		DistributedMinDurationSec:  envPositiveFloat64OrDefault("VOD_DISTRIBUTED_MIN_DURATION_SEC", defaultDistributedMinDurationSec),
 		DistributedMinSizeBytes:    envPositiveInt64OrDefault("VOD_DISTRIBUTED_MIN_SIZE_BYTES", defaultDistributedMinSizeBytes),
 		GOPChunkTargetSec:          envPositiveFloat64OrDefault("VOD_GOP_CHUNK_TARGET_SEC", defaultGOPChunkTargetSec),
@@ -212,6 +218,37 @@ func LoadVODPipelineConfigFromEnv() VODPipelineConfig {
 		FFprobeBin:                 envOrDefault("VOD_FFPROBE_BIN", defaultFFprobeBin),
 		PackagerBin:                envOrDefault("VOD_PACKAGER_BIN", defaultPackagerBin),
 	}
+}
+
+// autoFFmpegThreads bounds CPU software encoding threads to roughly half of
+// the host cores, at least 2 and at most 4, so a long single-node transcode
+// cannot starve the host machine.
+func autoFFmpegThreads() int {
+	threads := runtime.NumCPU() / 2
+	if threads < 2 {
+		return 2
+	}
+	if threads > 4 {
+		return 4
+	}
+	return threads
+}
+
+// effectiveFFmpegThreads resolves the software encoder thread limit from
+// config, falling back to the host-derived default when unset.
+func effectiveFFmpegThreads(cfg VODPipelineConfig) int {
+	if cfg.FFmpegThreads > 0 {
+		return cfg.FFmpegThreads
+	}
+	return autoFFmpegThreads()
+}
+
+// effectiveUploadConcurrency resolves the bounded MinIO upload pool size.
+func effectiveUploadConcurrency(cfg VODPipelineConfig) int {
+	if cfg.UploadConcurrency > 0 {
+		return cfg.UploadConcurrency
+	}
+	return defaultUploadConcurrency
 }
 
 func envOrDefault(key, def string) string {

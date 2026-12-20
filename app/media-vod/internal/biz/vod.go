@@ -52,6 +52,14 @@ type OptionalVideoFingerprintStore interface {
 	SetVideoFingerprint(ctx context.Context, videoID, sha256 string, sizeBytes int64) error
 }
 
+// OptionalVideoDeleter is an optional extension implemented by durable repos
+// that can roll back an orphaned UPLOADING video when CreateUploadSession fails
+// after CreateVideo. Implementations must never delete videos that already
+// moved into transcoding or became playable.
+type OptionalVideoDeleter interface {
+	DeleteUploadingVideo(ctx context.Context, videoID string) error
+}
+
 // UploadSessionGCStore is an optional extension implemented by durable repos
 // that can purge expired, incomplete upload sessions.
 type UploadSessionGCStore interface {
@@ -246,6 +254,12 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		if err := uc.repo.CreateVideo(ctx, asset); err != nil {
 			return nil, err
 		}
+		committed := false
+		defer func() {
+			if !committed {
+				uc.rollbackOrphanUploadingVideo(ctx, videoID)
+			}
+		}()
 		if err := uc.persistVideoFingerprint(ctx, videoID, sha256Value, req.GetSizeBytes()); err != nil {
 			return nil, err
 		}
@@ -272,11 +286,14 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		}
 		if store, ok := uc.multipartSessionStore(); ok {
 			if err := store.SaveMultipartUploadSession(ctx, record); err != nil {
+				uc.abortMultipartUploadBestEffort(ctx, multipartClient, rawKey, uploadID)
 				return nil, err
 			}
 		} else if err := uc.repo.SaveUploadSession(ctx, videoID, req.GetOwnerUid(), rawKey, req.GetSizeBytes(), expiresAt); err != nil {
+			uc.abortMultipartUploadBestEffort(ctx, multipartClient, rawKey, uploadID)
 			return nil, err
 		}
+		committed = true
 		return &vodv1.CreateUploadSessionResponse{
 			VideoId:       videoID,
 			UploadMode:    UploadModeMultipart,
@@ -301,6 +318,12 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 	if err := uc.repo.CreateVideo(ctx, asset); err != nil {
 		return nil, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			uc.rollbackOrphanUploadingVideo(ctx, videoID)
+		}
+	}()
 	if err := uc.persistVideoFingerprint(ctx, videoID, sha256Value, req.GetSizeBytes()); err != nil {
 		return nil, err
 	}
@@ -313,6 +336,7 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		return nil, err
 	}
 
+	committed = true
 	return &vodv1.CreateUploadSessionResponse{
 		VideoId:       videoID,
 		InstantHit:    false,
@@ -322,6 +346,45 @@ func (uc *VodUsecase) CreateUploadSession(ctx context.Context, req *vodv1.Create
 		RawObjectKey:  presign.RawObjectKey,
 		ExpiresAtUnix: presign.ExpiresAtUnix,
 	}, nil
+}
+
+// rollbackOrphanUploadingVideo best-effort deletes a video record that was
+// created during CreateUploadSession but never received a usable upload
+// session. Repos that do not implement OptionalVideoDeleter are left untouched.
+func (uc *VodUsecase) rollbackOrphanUploadingVideo(ctx context.Context, videoID string) {
+	if uc == nil || uc.repo == nil || strings.TrimSpace(videoID) == "" {
+		return
+	}
+	deleter, ok := uc.repo.(OptionalVideoDeleter)
+	if !ok || deleter == nil {
+		return
+	}
+	cleanupCtx := context.Background()
+	if ctx != nil {
+		cleanupCtx = context.WithoutCancel(ctx)
+	}
+	cleanupCtx, cancel := context.WithTimeout(cleanupCtx, 10*time.Second)
+	defer cancel()
+	if err := deleter.DeleteUploadingVideo(cleanupCtx, videoID); err != nil {
+		log.Printf("vod upload session rollback warning: delete orphan UPLOADING video %s failed: %v", videoID, err)
+	}
+}
+
+// abortMultipartUploadBestEffort cleans up in-flight S3/MinIO multipart parts
+// when session persistence fails after CreateMultipartUpload succeeded.
+func (uc *VodUsecase) abortMultipartUploadBestEffort(ctx context.Context, client MultipartStorageClient, rawObjectKey, uploadID string) {
+	if client == nil || strings.TrimSpace(rawObjectKey) == "" || strings.TrimSpace(uploadID) == "" {
+		return
+	}
+	cleanupCtx := context.Background()
+	if ctx != nil {
+		cleanupCtx = context.WithoutCancel(ctx)
+	}
+	cleanupCtx, cancel := context.WithTimeout(cleanupCtx, 10*time.Second)
+	defer cancel()
+	if err := client.AbortMultipartUpload(cleanupCtx, rawObjectKey, uploadID); err != nil {
+		log.Printf("vod upload session rollback warning: abort multipart upload %s (%s) failed: %v", rawObjectKey, uploadID, err)
+	}
 }
 
 func (uc *VodUsecase) persistVideoFingerprint(ctx context.Context, videoID, sha256Value string, sizeBytes int64) error {

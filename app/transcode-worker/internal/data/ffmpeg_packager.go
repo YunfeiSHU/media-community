@@ -265,7 +265,7 @@ func BuildPackagerArgs(inputMP4s []string, outDir string, enableDRM bool, keyIDH
 	}
 
 	args = append(args,
-		"--segment_duration", "2",
+		"--segment_duration", "6",
 		"--mpd_output", dashPath,
 		"--hls_master_playlist_output", hlsPath,
 	)

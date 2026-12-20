@@ -2,8 +2,10 @@ package biz_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
@@ -339,5 +341,206 @@ func TestCreateUploadSession_FingerprintTypeAndSizeIsolation(t *testing.T) {
 	}
 	if legacy.GetInstantHit() {
 		t.Fatalf("legacy size_bytes=0 row must not instant hit: %+v", legacy)
+	}
+}
+
+type failingSaveUploadSessionRepo struct {
+	*data.MemoryVodRepo
+	err error
+}
+
+func (r *failingSaveUploadSessionRepo) SaveUploadSession(_ context.Context, _, _, _ string, _ int64, _ time.Time) error {
+	return r.err
+}
+
+type failingSaveMultipartSessionRepo struct {
+	*data.MemoryVodRepo
+	err error
+}
+
+func (r *failingSaveMultipartSessionRepo) SaveMultipartUploadSession(_ context.Context, _ biz.MultipartSessionRecord) error {
+	return r.err
+}
+
+type failingFingerprintRepo struct {
+	*data.MemoryVodRepo
+	err error
+}
+
+func (r *failingFingerprintRepo) SetVideoFingerprint(_ context.Context, _, _ string, _ int64) error {
+	return r.err
+}
+
+func TestCreateUploadSession_SingleFailureRollsBackOrphanVideo(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("presign upload failure", func(t *testing.T) {
+		repo := data.NewMemoryVodRepo()
+		uc := biz.NewVodUsecase(
+			repo,
+			&stubStorageSigner{err: errors.New("minio presign unavailable")},
+			data.NewLocalTemporalClient(),
+		)
+		if _, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+			OwnerUid: "owner_rb_single_presign", Title: "presign fail",
+			Filename: "a.mp4", SizeBytes: 1024,
+		}); err == nil {
+			t.Fatalf("expected CreateUploadSession to fail on PresignUpload")
+		}
+		videos, total, err := repo.ListVideos(ctx, "owner_rb_single_presign", false, 1, 100)
+		if err != nil {
+			t.Fatalf("ListVideos failed: %v", err)
+		}
+		if total != 0 || len(videos) != 0 {
+			t.Fatalf("orphan UPLOADING video was not rolled back: total=%d videos=%+v", total, videos)
+		}
+	})
+
+	t.Run("save upload session failure", func(t *testing.T) {
+		base := data.NewMemoryVodRepo()
+		repo := &failingSaveUploadSessionRepo{
+			MemoryVodRepo: base,
+			err:           errors.New("db save upload session failed"),
+		}
+		uc := biz.NewVodUsecase(repo, &stubStorageSigner{}, data.NewLocalTemporalClient())
+		if _, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+			OwnerUid: "owner_rb_single_save", Title: "save fail",
+			Filename: "b.mp4", SizeBytes: 1024,
+		}); err == nil {
+			t.Fatalf("expected CreateUploadSession to fail on SaveUploadSession")
+		}
+		_, total, err := base.ListVideos(ctx, "owner_rb_single_save", false, 1, 100)
+		if err != nil {
+			t.Fatalf("ListVideos failed: %v", err)
+		}
+		if total != 0 {
+			t.Fatalf("orphan UPLOADING video was not rolled back: total=%d", total)
+		}
+	})
+
+	t.Run("fingerprint failure", func(t *testing.T) {
+		base := data.NewMemoryVodRepo()
+		repo := &failingFingerprintRepo{
+			MemoryVodRepo: base,
+			err:           errors.New("db set fingerprint failed"),
+		}
+		uc := biz.NewVodUsecase(repo, &stubStorageSigner{}, data.NewLocalTemporalClient())
+		if _, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+			OwnerUid: "owner_rb_single_fp", Title: "fp fail",
+			Filename: "c.mp4", SizeBytes: 1024, Sha256: "fp-sha",
+		}); err == nil {
+			t.Fatalf("expected CreateUploadSession to fail on persistVideoFingerprint")
+		}
+		_, total, err := base.ListVideos(ctx, "owner_rb_single_fp", false, 1, 100)
+		if err != nil {
+			t.Fatalf("ListVideos failed: %v", err)
+		}
+		if total != 0 {
+			t.Fatalf("orphan UPLOADING video was not rolled back: total=%d", total)
+		}
+	})
+}
+
+func TestCreateUploadSession_MultipartFailureRollsBackOrphanAndAbortsUpload(t *testing.T) {
+	ctx := context.Background()
+	sizeBytes := biz.DefaultMultipartThresholdBytes
+
+	t.Run("save multipart session failure aborts upload", func(t *testing.T) {
+		base := data.NewMemoryVodRepo()
+		repo := &failingSaveMultipartSessionRepo{
+			MemoryVodRepo: base,
+			err:           errors.New("db save multipart session failed"),
+		}
+		client := newFakeMultipartClient()
+		uc := biz.NewVodUsecase(repo, &stubStorageSigner{}, data.NewLocalTemporalClient()).
+			WithMultipartStorage(client)
+		if _, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+			OwnerUid: "owner_rb_mp_save", Title: "multipart save fail",
+			Filename: "big.mp4", SizeBytes: sizeBytes, Sha256: "sha_mp_save_fail",
+		}); err == nil {
+			t.Fatalf("expected CreateUploadSession to fail on SaveMultipartUploadSession")
+		}
+		_, total, err := base.ListVideos(ctx, "owner_rb_mp_save", false, 1, 100)
+		if err != nil {
+			t.Fatalf("ListVideos failed: %v", err)
+		}
+		if total != 0 {
+			t.Fatalf("multipart orphan UPLOADING video was not rolled back: total=%d", total)
+		}
+		client.mu.Lock()
+		abortCalls := client.abortCalls
+		abortUploadID := client.abortUploadID
+		abortRawKey := client.abortRawKey
+		uploadID := client.uploadID
+		client.mu.Unlock()
+		if abortCalls != 1 {
+			t.Fatalf("expected 1 AbortMultipartUpload cleanup call, got %d", abortCalls)
+		}
+		if abortUploadID != uploadID {
+			t.Fatalf("AbortMultipartUpload uploadID = %q, want %q", abortUploadID, uploadID)
+		}
+		if !strings.HasPrefix(abortRawKey, "raw/owner_rb_mp_save/") {
+			t.Fatalf("AbortMultipartUpload rawKey = %q", abortRawKey)
+		}
+	})
+
+	t.Run("create multipart upload failure rolls back video", func(t *testing.T) {
+		base := data.NewMemoryVodRepo()
+		client := newFakeMultipartClient()
+		client.createErr = errors.New("minio create multipart failed")
+		uc := biz.NewVodUsecase(base, &stubStorageSigner{}, data.NewLocalTemporalClient()).
+			WithMultipartStorage(client)
+		if _, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+			OwnerUid: "owner_rb_mp_create", Title: "multipart create fail",
+			Filename: "big.mp4", SizeBytes: sizeBytes, Sha256: "sha_mp_create_fail",
+		}); err == nil {
+			t.Fatalf("expected CreateUploadSession to fail on CreateMultipartUpload")
+		}
+		_, total, err := base.ListVideos(ctx, "owner_rb_mp_create", false, 1, 100)
+		if err != nil {
+			t.Fatalf("ListVideos failed: %v", err)
+		}
+		if total != 0 {
+			t.Fatalf("orphan UPLOADING video was not rolled back: total=%d", total)
+		}
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		if client.abortCalls != 0 {
+			t.Fatalf("no uploadId exists so AbortMultipartUpload must not be called, got %d", client.abortCalls)
+		}
+	})
+}
+
+func TestMemoryVodRepo_DeleteUploadingVideoOnlyDeletesUploading(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryVodRepo()
+	for _, asset := range []*vodv1.VideoAsset{
+		{
+			VideoId: "vid_uploading_orphan", OwnerUid: "owner_del", Title: "uploading",
+			Status:      vodv1.VideoStatus_VIDEO_STATUS_UPLOADING,
+			AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_PENDING,
+		},
+		{
+			VideoId: "vid_ready_keep", OwnerUid: "owner_del", Title: "ready",
+			Status:      vodv1.VideoStatus_VIDEO_STATUS_READY,
+			AuditStatus: commonv1.MediaAuditStatus_MEDIA_AUDIT_STATUS_APPROVED,
+		},
+	} {
+		if err := repo.CreateVideo(ctx, asset); err != nil {
+			t.Fatalf("CreateVideo(%s) failed: %v", asset.GetVideoId(), err)
+		}
+	}
+	if err := repo.DeleteUploadingVideo(ctx, "vid_uploading_orphan"); err != nil {
+		t.Fatalf("DeleteUploadingVideo(uploading) failed: %v", err)
+	}
+	if _, err := repo.GetVideo(ctx, "vid_uploading_orphan"); err == nil {
+		t.Fatalf("UPLOADING orphan should have been deleted")
+	}
+	if err := repo.DeleteUploadingVideo(ctx, "vid_ready_keep"); err != nil {
+		t.Fatalf("DeleteUploadingVideo(ready) failed: %v", err)
+	}
+	ready, err := repo.GetVideo(ctx, "vid_ready_keep")
+	if err != nil || ready.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_READY {
+		t.Fatalf("READY video must never be deleted: video=%+v err=%v", ready, err)
 	}
 }

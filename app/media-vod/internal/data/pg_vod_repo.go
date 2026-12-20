@@ -26,6 +26,7 @@ type PostgresVodRepo struct {
 var _ biz.VodRepo = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoSHAStore = (*PostgresVodRepo)(nil)
 var _ biz.OptionalVideoFingerprintStore = (*PostgresVodRepo)(nil)
+var _ biz.OptionalVideoDeleter = (*PostgresVodRepo)(nil)
 var _ biz.UploadSessionGCStore = (*PostgresVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*PostgresVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*PostgresVodRepo)(nil)
@@ -434,6 +435,26 @@ func (r *PostgresVodRepo) AbortUploadSession(ctx context.Context, videoID string
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("vod: commit abort upload session: %w", err)
+	}
+	return nil
+}
+
+// DeleteUploadingVideo removes an orphaned UPLOADING video record created by a
+// failed CreateUploadSession. The status guard ensures videos already in
+// TRANSCODING/AUDITING/READY are never deleted.
+func (r *PostgresVodRepo) DeleteUploadingVideo(ctx context.Context, videoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("vod: postgres pool is not configured")
+	}
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
+	}
+	if _, err := r.pool.Exec(ctx,
+		`DELETE FROM vod.videos WHERE video_id = $1 AND status = $2`,
+		videoID, int16(vodv1.VideoStatus_VIDEO_STATUS_UPLOADING),
+	); err != nil {
+		return fmt.Errorf("vod: delete uploading video %s: %w", videoID, err)
 	}
 	return nil
 }

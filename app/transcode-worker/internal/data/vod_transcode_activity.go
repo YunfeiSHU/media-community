@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -236,6 +237,11 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 	enableHEVC := cfg.HQEnableHEVC || input.EnableHEVC
 	rungs := buildABRLadderForTier(meta, "hq", enableHEVC)
 	preset := effectiveFFmpegPreset(cfg)
+	runtimeOpts := encodeRuntimeOpts{
+		Preset:   preset,
+		UseNVENC: cfg.UseNVENC || input.UseNVENC,
+		Threads:  effectiveFFmpegThreads(cfg),
+	}
 	successRungs := make([]abrRung, 0, len(rungs))
 	if len(rungs) > 0 {
 		cmafDir := outHostDir
@@ -244,7 +250,7 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		}
 		for i := range rungs {
 			rung := rungs[i]
-			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rung, preset, watermarkSeed); err != nil {
+			if err := encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, &rung, runtimeOpts, watermarkSeed); err != nil {
 				if isHEVCCodec(rung.Codec) || strings.HasSuffix(strings.ToLower(rung.Quality), "_hevc") {
 					log.Printf("vod heat upgrade: HEVC rung %s failed, skipping without blocking H.264: %v", rung.Quality, err)
 					if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rung.Quality); cleanErr != nil {
@@ -275,7 +281,8 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 		if vodBucket == "" {
 			vodBucket = "vod-media"
 		}
-		uploaded := make(map[string]struct{})
+		items := make([]uploadItem, 0)
+		seenRelKey := make(map[string]struct{})
 		for _, rung := range successRungs {
 			rungDir := filepath.Join(outHostDir, filepath.FromSlash(rung.Quality))
 			walkErr := filepath.WalkDir(rungDir, func(localPath string, entry fs.DirEntry, walkErr error) error {
@@ -294,16 +301,33 @@ func (a *VodTranscodeActivity) runHeatUpgradePipeline(ctx context.Context, input
 					return err
 				}
 				relKey := filepath.ToSlash(relPath)
-				objectKey := input.VideoID + "/" + relKey
-				if err := a.s3.UploadFile(ctx, vodBucket, objectKey, localPath, detectObjectContentType(localPath)); err != nil {
-					return fmt.Errorf("vod heat upgrade: upload %s: %w", objectKey, err)
+				if _, exists := seenRelKey[relKey]; exists {
+					return nil
 				}
-				uploaded[relKey] = struct{}{}
+				seenRelKey[relKey] = struct{}{}
+				objectKey := input.VideoID + "/" + relKey
+				items = append(items, uploadItem{
+					RelKey:    relKey,
+					LocalPath: localPath,
+					ObjectKey: objectKey,
+				})
 				return nil
 			})
 			if walkErr != nil {
 				return nil, walkErr
 			}
+		}
+		if err := uploadFilesConcurrently(ctx, items, effectiveUploadConcurrency(cfg), func(uploadCtx context.Context, item uploadItem) error {
+			if err := a.s3.UploadFile(uploadCtx, vodBucket, item.ObjectKey, item.LocalPath, detectObjectContentType(item.LocalPath)); err != nil {
+				return fmt.Errorf("vod heat upgrade: upload %s: %w", item.ObjectKey, err)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		uploaded := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			uploaded[item.RelKey] = struct{}{}
 		}
 		if err := validateUploadedHQOutputs(uploaded, successRungs); err != nil {
 			return nil, err
@@ -483,6 +507,11 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 		return nil, fmt.Errorf("vod transcode: could not build ABR ladder from %dx%d source", meta.Width, meta.Height)
 	}
 	preset := effectiveFFmpegPreset(cfg)
+	runtimeOpts := encodeRuntimeOpts{
+		Preset:   preset,
+		UseNVENC: cfg.UseNVENC || input.UseNVENC,
+		Threads:  effectiveFFmpegThreads(cfg),
+	}
 	var (
 		shakaPackaged bool
 		dashRelPath   string
@@ -504,7 +533,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 	}
 
 	if !shakaPackaged {
-		if err := encodeMOTRungs(ctx, runner, cmafDir, ffmpegInput, meta, rungs, preset, watermarkSeed); err != nil {
+		if err := encodeMOTRungsWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, rungs, runtimeOpts, watermarkSeed); err != nil {
 			return nil, fmt.Errorf("vod transcode: encode rungs: %w", err)
 		}
 		if cfg.UseDocker {
@@ -527,7 +556,7 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 
 	// 5. Stream all generated artifacts to MinIO vod-media/<videoId>/ preserving
 	//    the nested <quality>/ layout.
-	uploaded := make(map[string]struct{})
+	items := make([]uploadItem, 0)
 	walkErr := filepath.WalkDir(outHostDir, func(localPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -548,14 +577,27 @@ func (a *VodTranscodeActivity) runPipeline(ctx context.Context, input biz.VodTra
 			return nil
 		}
 		objectKey := input.VideoID + "/" + relKey
-		if err := a.s3.UploadFile(ctx, cfg.VodBucket, objectKey, localPath, detectObjectContentType(localPath)); err != nil {
-			return fmt.Errorf("vod transcode: upload %s: %w", objectKey, err)
-		}
-		uploaded[relKey] = struct{}{}
+		items = append(items, uploadItem{
+			RelKey:    relKey,
+			LocalPath: localPath,
+			ObjectKey: objectKey,
+		})
 		return nil
 	})
 	if walkErr != nil {
 		return nil, walkErr
+	}
+	if err := uploadFilesConcurrently(ctx, items, effectiveUploadConcurrency(cfg), func(uploadCtx context.Context, item uploadItem) error {
+		if err := a.s3.UploadFile(uploadCtx, cfg.VodBucket, item.ObjectKey, item.LocalPath, detectObjectContentType(item.LocalPath)); err != nil {
+			return fmt.Errorf("vod transcode: upload %s: %w", item.ObjectKey, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	uploaded := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		uploaded[item.RelKey] = struct{}{}
 	}
 	if shakaPackaged {
 		if err := validateUploadedShakaOutputs(uploaded, hlsRelPath, dashRelPath); err != nil {
@@ -749,6 +791,11 @@ func (a *VodTranscodeActivity) packageWithShaka(
 	if len(rungs) == 0 {
 		return "", "", fmt.Errorf("shaka packaging: no rungs to package")
 	}
+	runtimeOpts := encodeRuntimeOpts{
+		Preset:   preset,
+		UseNVENC: cfg.UseNVENC || input.UseNVENC,
+		Threads:  effectiveFFmpegThreads(cfg),
+	}
 	hostMP4Dir := filepath.Join(outHostDir, "shaka-input")
 	const containerMP4Rel = "shaka-input"
 	encodeDir := hostMP4Dir
@@ -781,8 +828,7 @@ func (a *VodTranscodeActivity) packageWithShaka(
 		} else {
 			outPath = filepath.Join(encodeDir, name)
 		}
-		args := buildRungMP4Args(ffmpegInput, outPath, rung, preset, watermarkSeed)
-		if _, err := runner.RunInDir(ctx, encodeDir, args...); err != nil {
+		if err := encodeShakaIntermediateMP4(ctx, runner, cfg, encodeDir, outPath, ffmpegInput, rung, runtimeOpts, watermarkSeed); err != nil {
 			return "", "", fmt.Errorf("encode %s intermediate mp4: %w", rung.Quality, err)
 		}
 		mp4sHost = append(mp4sHost, filepath.Join(hostMP4Dir, name))
@@ -1297,13 +1343,62 @@ func watermarkFilterAndTag(watermarkSeed string) (string, string) {
 	return biz.BuildBlindWatermarkFilter(tag), tag
 }
 
-// appendAlignedVideoEncodeArgs appends the shared BUG-001/DT-020 encoding
-// parameters ensuring every ABR rung uses the same closed GOP, 6s keyframe
-// grid, BT.709 color tags and zero-based timestamps.
-func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKbps int32) []string {
-	if strings.TrimSpace(preset) == "" {
-		preset = "superfast"
+// encodeRuntimeOpts controls encoder selection, preset and CPU thread limits
+// for the production VOD FFmpeg encode paths.
+type encodeRuntimeOpts struct {
+	Preset   string
+	UseNVENC bool
+	Threads  int
+}
+
+func (o encodeRuntimeOpts) normalizedPreset() string {
+	if preset := strings.TrimSpace(o.Preset); preset != "" {
+		return preset
 	}
+	return "superfast"
+}
+
+// appendAlignedVideoEncodeArgsWithOpts appends the shared BUG-001/DT-020
+// encoding parameters ensuring every ABR rung uses the same closed GOP, 6s
+// keyframe grid, BT.709 color tags and zero-based timestamps. When NVENC is
+// enabled it selects h264_nvenc/hevc_nvenc with fixed NVENC options and omits
+// incompatible libx264/libx265 private params; otherwise it uses
+// libx264/libx265 with an optional -threads CPU limit.
+func appendAlignedVideoEncodeArgsWithOpts(args []string, codec string, opts encodeRuntimeOpts, bitrateKbps int32) []string {
+	if opts.UseNVENC {
+		if isHEVCCodec(codec) {
+			args = append(args,
+				"-c:v", "hevc_nvenc",
+				"-preset", "p4",
+				"-rc", "vbr",
+				"-no-scenecut", "1",
+				"-forced-idr", "1",
+				"-tag:v", "hvc1",
+			)
+		} else {
+			args = append(args,
+				"-c:v", "h264_nvenc",
+				"-preset", "p4",
+				"-rc", "vbr",
+				"-no-scenecut", "1",
+				"-forced-idr", "1",
+			)
+		}
+		return append(args,
+			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+			"-maxrate", fmt.Sprintf("%dk", maxRateKbps(bitrateKbps)),
+			"-bufsize", fmt.Sprintf("%dk", bitrateKbps*2),
+			"-pix_fmt", "yuv420p",
+			"-color_primaries", "bt709",
+			"-color_trc", "bt709",
+			"-colorspace", "bt709",
+			"-avoid_negative_ts", "make_zero",
+			"-g", "48",
+			"-keyint_min", "48",
+			"-force_key_frames", "expr:gte(t,n_forced*6)",
+		)
+	}
+	preset := opts.normalizedPreset()
 	if isHEVCCodec(codec) {
 		args = append(args,
 			"-c:v", "libx265",
@@ -1320,6 +1415,9 @@ func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKb
 			"-x264-params", "open-gop=0",
 		)
 	}
+	if opts.Threads > 0 {
+		args = append(args, "-threads", strconv.Itoa(opts.Threads))
+	}
 	return append(args,
 		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
 		"-maxrate", fmt.Sprintf("%dk", maxRateKbps(bitrateKbps)),
@@ -1334,6 +1432,12 @@ func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKb
 		"-sc_threshold", "0",
 		"-force_key_frames", "expr:gte(t,n_forced*6)",
 	)
+}
+
+// appendAlignedVideoEncodeArgs is the backward-compatible software-encoding
+// wrapper used by existing callers and tests.
+func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKbps int32) []string {
+	return appendAlignedVideoEncodeArgsWithOpts(args, codec, encodeRuntimeOpts{Preset: preset}, bitrateKbps)
 }
 
 func appendAlignedAudioEncodeArgs(args []string) []string {
@@ -1364,10 +1468,8 @@ func buildRungVideoFilter(rung abrRung, watermarkFilter string) string {
 // to the CMAF root so FFmpeg writes <quality>/{index.m3u8,init.mp4,seg_*.m4s}.
 // An optional watermark seed injects the blind watermark filter after scaling
 // and writes the forensic tag into the output metadata.
-func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, preset string, watermarkSeed ...string) []string {
-	if strings.TrimSpace(preset) == "" {
-		preset = "superfast"
-	}
+func buildRungCMAFArgsWithOpts(inputPath string, rung abrRung, meta probeMetadata, opts encodeRuntimeOpts, watermarkSeed ...string) []string {
+	opts.Preset = opts.normalizedPreset()
 	seed := ""
 	if len(watermarkSeed) > 0 {
 		seed = watermarkSeed[0]
@@ -1388,7 +1490,7 @@ func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, prese
 		if vf := buildRungVideoFilter(rung, wmFilter); vf != "" {
 			args = append(args, "-vf", vf)
 		}
-		args = appendAlignedVideoEncodeArgs(args, rung.Codec, preset, rung.BitrateKbps)
+		args = appendAlignedVideoEncodeArgsWithOpts(args, rung.Codec, opts, rung.BitrateKbps)
 	}
 	args = appendAlignedAudioEncodeArgs(args)
 	if wmTag != "" {
@@ -1407,12 +1509,15 @@ func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, prese
 	return args
 }
 
+// buildRungCMAFArgs is the backward-compatible software-encoding wrapper.
+func buildRungCMAFArgs(inputPath string, rung abrRung, meta probeMetadata, preset string, watermarkSeed ...string) []string {
+	return buildRungCMAFArgsWithOpts(inputPath, rung, meta, encodeRuntimeOpts{Preset: preset}, watermarkSeed...)
+}
+
 // buildRungMP4Args builds the aligned intermediate MP4 transcode command used
 // by the Shaka Packager production packaging path.
-func buildRungMP4Args(inputPath, outMP4 string, rung abrRung, preset, watermarkSeed string) []string {
-	if strings.TrimSpace(preset) == "" {
-		preset = "superfast"
-	}
+func buildRungMP4ArgsWithOpts(inputPath, outMP4 string, rung abrRung, opts encodeRuntimeOpts, watermarkSeed string) []string {
+	opts.Preset = opts.normalizedPreset()
 	wmFilter, wmTag := watermarkFilterAndTag(watermarkSeed)
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
@@ -1422,7 +1527,7 @@ func buildRungMP4Args(inputPath, outMP4 string, rung abrRung, preset, watermarkS
 	if vf := buildRungVideoFilter(rung, wmFilter); vf != "" {
 		args = append(args, "-vf", vf)
 	}
-	args = appendAlignedVideoEncodeArgs(args, rung.Codec, preset, rung.BitrateKbps)
+	args = appendAlignedVideoEncodeArgsWithOpts(args, rung.Codec, opts, rung.BitrateKbps)
 	args = appendAlignedAudioEncodeArgs(args)
 	if wmTag != "" {
 		args = append(args, "-metadata", "comment=wm:"+wmTag)
@@ -1431,7 +1536,45 @@ func buildRungMP4Args(inputPath, outMP4 string, rung abrRung, preset, watermarkS
 	return args
 }
 
-func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string, watermarkSeed ...string) error {
+// buildRungMP4Args is the backward-compatible software-encoding wrapper.
+func buildRungMP4Args(inputPath, outMP4 string, rung abrRung, preset, watermarkSeed string) []string {
+	return buildRungMP4ArgsWithOpts(inputPath, outMP4, rung, encodeRuntimeOpts{Preset: preset}, watermarkSeed)
+}
+
+// encodeRungWithRuntimeFallback runs an FFmpeg rung encode and, when NVENC
+// fails (missing GPU, driver error, consumer-GPU concurrent session limit),
+// cleans partial output and retries with CPU software encoding plus -threads.
+func encodeRungWithRuntimeFallback(ctx context.Context, runner *ffmpegRunner, cmafDir, quality string, opts encodeRuntimeOpts, buildArgs func(encodeRuntimeOpts) []string) error {
+	if runner == nil {
+		return fmt.Errorf("nil ffmpeg runner")
+	}
+	if err := runner.EnsureDir(ctx, cmafDir, quality); err != nil {
+		return fmt.Errorf("prepare rung dir: %w", err)
+	}
+	_, err := runner.RunInDir(ctx, cmafDir, buildArgs(opts)...)
+	if err == nil {
+		return nil
+	}
+	if !opts.UseNVENC {
+		return err
+	}
+	log.Printf("vod transcode: NVENC encode failed for rung %s, cleaning partial output and falling back to CPU software encoding (threads=%d): %v",
+		quality, opts.Threads, err)
+	if cleanErr := runner.RemoveRungDir(ctx, cmafDir, quality); cleanErr != nil {
+		return fmt.Errorf("NVENC encode failed (%v) and cleanup for software fallback failed: %w", err, cleanErr)
+	}
+	if err := runner.EnsureDir(ctx, cmafDir, quality); err != nil {
+		return fmt.Errorf("NVENC encode failed (%v) and prepare software fallback rung dir failed: %w", err, err)
+	}
+	fallbackOpts := opts
+	fallbackOpts.UseNVENC = false
+	if _, retryErr := runner.RunInDir(ctx, cmafDir, buildArgs(fallbackOpts)...); retryErr != nil {
+		return fmt.Errorf("NVENC encode failed (%v) and CPU software fallback failed (threads=%d): %w", err, fallbackOpts.Threads, retryErr)
+	}
+	return nil
+}
+
+func encodeABRRungWithOpts(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, opts encodeRuntimeOpts, watermarkSeed ...string) error {
 	if rung == nil {
 		return fmt.Errorf("nil ABR rung")
 	}
@@ -1439,10 +1582,13 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 	if len(watermarkSeed) > 0 {
 		seed = watermarkSeed[0]
 	}
-	if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
-		return fmt.Errorf("prepare rung dir: %w", err)
+	if rung.CopyVideo {
+		opts.UseNVENC = false
 	}
-	if _, err := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, *rung, meta, preset, seed)...); err != nil {
+	buildArgs := func(rt encodeRuntimeOpts) []string {
+		return buildRungCMAFArgsWithOpts(ffmpegInput, *rung, meta, rt, seed)
+	}
+	if err := encodeRungWithRuntimeFallback(ctx, runner, cmafDir, rung.Quality, opts, buildArgs); err != nil {
 		if !rung.CopyVideo {
 			return err
 		}
@@ -1460,11 +1606,50 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 		if err := runner.EnsureDir(ctx, cmafDir, rung.Quality); err != nil {
 			return fmt.Errorf("stream copy failed (%v) and prepare fallback rung dir failed: %w", err, err)
 		}
-		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgs(ffmpegInput, fallback, meta, preset, seed)...); retryErr != nil {
+		fallbackOpts := opts
+		fallbackOpts.UseNVENC = false
+		if _, retryErr := runner.RunInDir(ctx, cmafDir, buildRungCMAFArgsWithOpts(ffmpegInput, fallback, meta, fallbackOpts, seed)...); retryErr != nil {
 			return fmt.Errorf("stream copy failed (%v) and software H.264 fallback failed: %w", err, retryErr)
 		}
 		rung.CopyVideo = false
 		rung.Codec = "h264"
+	}
+	return nil
+}
+
+// encodeABRRung is the backward-compatible wrapper with software encoding.
+func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string, watermarkSeed ...string) error {
+	return encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, rung, encodeRuntimeOpts{Preset: preset}, watermarkSeed...)
+}
+
+func removeEncodeOutputFile(ctx context.Context, cfg VODPipelineConfig, outPath string) {
+	if cfg.UseDocker {
+		_ = exec.CommandContext(ctx, "docker", "exec", cfg.DockerContainer, "rm", "-f", outPath).Run()
+		return
+	}
+	_ = os.Remove(outPath)
+}
+
+// encodeShakaIntermediateMP4 encodes one aligned intermediate MP4 for Shaka
+// Packager and falls back from NVENC to CPU software encoding on failure.
+func encodeShakaIntermediateMP4(ctx context.Context, runner *ffmpegRunner, cfg VODPipelineConfig, encodeDir, outPath, inputPath string, rung abrRung, opts encodeRuntimeOpts, watermarkSeed string) error {
+	if runner == nil {
+		return fmt.Errorf("nil ffmpeg runner")
+	}
+	_, err := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, opts, watermarkSeed)...)
+	if err == nil {
+		return nil
+	}
+	if !opts.UseNVENC {
+		return err
+	}
+	log.Printf("vod transcode: NVENC intermediate MP4 encode failed for rung %s, cleaning partial output and falling back to CPU software encoding (threads=%d): %v",
+		rung.Quality, opts.Threads, err)
+	removeEncodeOutputFile(ctx, cfg, outPath)
+	fallbackOpts := opts
+	fallbackOpts.UseNVENC = false
+	if _, retryErr := runner.RunInDir(ctx, encodeDir, buildRungMP4ArgsWithOpts(inputPath, outPath, rung, fallbackOpts, watermarkSeed)...); retryErr != nil {
+		return fmt.Errorf("NVENC intermediate MP4 encode failed (%v) and CPU software fallback failed (threads=%d): %w", err, fallbackOpts.Threads, retryErr)
 	}
 	return nil
 }
@@ -1474,10 +1659,8 @@ func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInp
 // parallel into independent CMAF fMP4 HLS renditions. Stream-copy rungs are
 // filtered out (they still use buildRungCMAFArgs). Returns nil when fewer than
 // two rungs require video re-encoding.
-func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string, watermarkSeed ...string) []string {
-	if strings.TrimSpace(preset) == "" {
-		preset = "superfast"
-	}
+func buildMOTCMAFArgsWithOpts(inputPath string, rungs []abrRung, opts encodeRuntimeOpts, watermarkSeed ...string) []string {
+	opts.Preset = opts.normalizedPreset()
 	seed := ""
 	if len(watermarkSeed) > 0 {
 		seed = watermarkSeed[0]
@@ -1525,7 +1708,7 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string, watermar
 			"-map", fmt.Sprintf("[out%d]", i),
 			"-map", "0:a:0?",
 		)
-		args = appendAlignedVideoEncodeArgs(args, "h264", preset, rung.BitrateKbps)
+		args = appendAlignedVideoEncodeArgsWithOpts(args, "h264", opts, rung.BitrateKbps)
 		args = appendAlignedAudioEncodeArgs(args)
 		if wmTag != "" {
 			args = append(args, "-metadata", "comment=wm:"+wmTag)
@@ -1544,11 +1727,16 @@ func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string, watermar
 	return args
 }
 
+// buildMOTCMAFArgs is the backward-compatible software-encoding wrapper.
+func buildMOTCMAFArgs(inputPath string, rungs []abrRung, preset string, watermarkSeed ...string) []string {
+	return buildMOTCMAFArgsWithOpts(inputPath, rungs, encodeRuntimeOpts{Preset: preset}, watermarkSeed...)
+}
+
 // encodeMOTRungs encodes stream-copy rungs with the single-rung path and runs a
 // single MOT split command for two or more transcoded rungs. If the MOT command
 // fails, failed rung directories are cleaned up and each rung falls back to an
 // independent encodeABRRung for full compatibility.
-func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, preset string, watermarkSeed ...string) error {
+func encodeMOTRungsWithOpts(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, opts encodeRuntimeOpts, watermarkSeed ...string) error {
 	if runner == nil {
 		return fmt.Errorf("nil ffmpeg runner")
 	}
@@ -1566,13 +1754,13 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 		}
 	}
 	for _, idx := range copyIdx {
-		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
+		if err := encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], opts, seed); err != nil {
 			return err
 		}
 	}
 	if len(transcodeIdx) < 2 {
 		for _, idx := range transcodeIdx {
-			if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
+			if err := encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], opts, seed); err != nil {
 				return err
 			}
 		}
@@ -1583,30 +1771,64 @@ func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegIn
 	for _, idx := range transcodeIdx {
 		motRungs = append(motRungs, rungs[idx])
 	}
-	motArgs := buildMOTCMAFArgs(ffmpegInput, motRungs, preset, seed)
-	if len(motArgs) > 0 {
-		for _, idx := range transcodeIdx {
-			if err := runner.EnsureDir(ctx, cmafDir, rungs[idx].Quality); err != nil {
-				return fmt.Errorf("prepare rung dir: %w", err)
-			}
-		}
-		if _, err := runner.RunInDir(ctx, cmafDir, motArgs...); err == nil {
-			return nil
-		} else {
-			log.Printf("vod transcode: MOT split encode failed, falling back to per-rung encode: %v", err)
-		}
+	cleanupMOTRungs := func() {
 		for _, idx := range transcodeIdx {
 			if cleanErr := runner.RemoveRungDir(ctx, cmafDir, rungs[idx].Quality); cleanErr != nil {
 				log.Printf("vod transcode: cleanup MOT rung %s warning: %v", rungs[idx].Quality, cleanErr)
 			}
 		}
 	}
+	attemptMOT := func(motOpts encodeRuntimeOpts) (bool, error) {
+		motArgs := buildMOTCMAFArgsWithOpts(ffmpegInput, motRungs, motOpts, seed)
+		if len(motArgs) == 0 {
+			return false, nil
+		}
+		for _, idx := range transcodeIdx {
+			if err := runner.EnsureDir(ctx, cmafDir, rungs[idx].Quality); err != nil {
+				return true, fmt.Errorf("prepare rung dir: %w", err)
+			}
+		}
+		_, err := runner.RunInDir(ctx, cmafDir, motArgs...)
+		return true, err
+	}
+	attempted, err := attemptMOT(opts)
+	if attempted && err == nil {
+		return nil
+	}
+	if attempted {
+		if opts.UseNVENC {
+			log.Printf("vod transcode: NVENC MOT split encode failed, cleaning partial output and falling back to CPU software encoding (threads=%d): %v",
+				opts.Threads, err)
+		} else {
+			log.Printf("vod transcode: MOT split encode failed, falling back to per-rung encode: %v", err)
+		}
+		cleanupMOTRungs()
+		if opts.UseNVENC {
+			fallbackOpts := opts
+			fallbackOpts.UseNVENC = false
+			retried, retryErr := attemptMOT(fallbackOpts)
+			if retried && retryErr == nil {
+				return nil
+			}
+			if retried {
+				log.Printf("vod transcode: CPU software MOT split encode failed, falling back to per-rung encode: %v", retryErr)
+				cleanupMOTRungs()
+			}
+		}
+	}
+	perRungOpts := opts
+	perRungOpts.UseNVENC = false
 	for _, idx := range transcodeIdx {
-		if err := encodeABRRung(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], preset, seed); err != nil {
+		if err := encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, &rungs[idx], perRungOpts, seed); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// encodeMOTRungs is the backward-compatible software-encoding wrapper.
+func encodeMOTRungs(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rungs []abrRung, preset string, watermarkSeed ...string) error {
+	return encodeMOTRungsWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, rungs, encodeRuntimeOpts{Preset: preset}, watermarkSeed...)
 }
 
 func normalizeABRCodec(codec, quality string) string {
@@ -2064,6 +2286,112 @@ func validateUploadedShakaOutputs(uploaded map[string]struct{}, hlsRel, dashRel 
 		return fmt.Errorf("vod transcode: shaka packaging produced no uploaded CMAF segments")
 	}
 	return nil
+}
+
+type uploadItem struct {
+	RelKey    string
+	LocalPath string
+	ObjectKey string
+}
+
+func isManifestUploadKey(relKey string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(relKey))) {
+	case ".m3u8", ".mpd":
+		return true
+	default:
+		return false
+	}
+}
+
+// uploadFilesConcurrently uploads segment/static artifacts with a bounded
+// worker pool first, then uploads manifests only after every data artifact
+// succeeded. This preserves atomic playlist visibility so a player can never
+// observe a manifest that references segments not yet in MinIO.
+func uploadFilesConcurrently(ctx context.Context, items []uploadItem, concurrency int, uploadFn func(ctx context.Context, item uploadItem) error) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if concurrency <= 0 {
+		concurrency = defaultUploadConcurrency
+	}
+	if uploadFn == nil {
+		return fmt.Errorf("upload function is nil")
+	}
+	dataItems := make([]uploadItem, 0, len(items))
+	manifestItems := make([]uploadItem, 0)
+	for _, item := range items {
+		if isManifestUploadKey(item.RelKey) {
+			manifestItems = append(manifestItems, item)
+		} else {
+			dataItems = append(dataItems, item)
+		}
+	}
+	if err := uploadBatchConcurrently(ctx, dataItems, concurrency, uploadFn); err != nil {
+		return err
+	}
+	return uploadBatchConcurrently(ctx, manifestItems, concurrency, uploadFn)
+}
+
+func uploadBatchConcurrently(ctx context.Context, items []uploadItem, concurrency int, uploadFn func(ctx context.Context, item uploadItem) error) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if concurrency > len(items) {
+		concurrency = len(items)
+	}
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan uploadItem)
+	var (
+		wg       sync.WaitGroup
+		once     sync.Once
+		firstErr error
+	)
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		once.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range jobs {
+				if batchCtx.Err() != nil {
+					return
+				}
+				if err := uploadFn(batchCtx, item); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+dispatch:
+	for _, item := range items {
+		select {
+		case <-batchCtx.Done():
+			break dispatch
+		case jobs <- item:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return batchCtx.Err()
 }
 
 func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.MediaProfile {

@@ -91,4 +91,4 @@
 | **REQ-8.2** | 内容审核生产接线、Temporal 终态重试语义与 HQ 状态机闭环 | ✅ 已验收 | [REQ-8.2](phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md) | `api/vod/v1`、`app/media-vod`、`app/transcode-worker` | `0b23425` (`feat(req-8.2)`) |
 | **REQ-8.3** | ABR 切档对齐修复、Shaka/CBCS/暗水印/ffprobe 生产迁移与遗留退役 | ✅ 已验收 | [REQ-8.3](phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) | `app/transcode-worker`、`web/apps/portal` | `6b804a4` (`feat(req-8.3)`) |
 | **REQ-8.4** | KEDA 队列/命名空间语义对齐与分布式 GOP 拼接边界验证 | ✅ 已验收 | [REQ-8.4](phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) | `pkg/media/temporalcfg`、`deploy/k8s/`、`pkg/deploy`、`app/media-vod`、`app/transcode-worker` | `c7cdb9b` (`feat(req-8.4)`) |
-| **REQ-8.5** | 单机主路径 NVENC 硬编与线程限流、Shaka 6 秒切片并发上传、孤儿回滚与前端进度修正 | 🚧 开发中 | [REQ-8.5](phase-8/REQ-8.5-vod-nvenc-segment6s-upload-pool-and-ux.md) | `app/transcode-worker`、`app/media-vod`、`web/apps/portal` | 待提交 |
+| **REQ-8.5** | 单机主路径 NVENC 硬编与线程限流、Shaka 6 秒切片并发上传、孤儿回滚与前端进度修正 | ✅ 已验收 | [REQ-8.5](phase-8/REQ-8.5-vod-nvenc-segment6s-upload-pool-and-ux.md) | `app/transcode-worker`、`app/media-vod`、`web/apps/portal` | `feat(req-8.5)` |

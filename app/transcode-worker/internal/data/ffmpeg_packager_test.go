@@ -115,3 +115,19 @@ func TestExecMediaRunner_NVENCErrorWhenFallbackAlsoFails(t *testing.T) {
 		t.Fatalf("unexpected error message: %v", err)
 	}
 }
+
+func TestBuildPackagerArgs_SegmentDurationAlignedWith6sKeyframes(t *testing.T) {
+	args, dashPath, hlsPath := BuildPackagerArgs(
+		[]string{"720p.mp4", "480p.mp4"}, t.TempDir(), false, "", "",
+	)
+	idx := slices.Index(args, "--segment_duration")
+	if idx < 0 || idx+1 >= len(args) {
+		t.Fatalf("expected --segment_duration in packager args: %v", args)
+	}
+	if args[idx+1] != "6" {
+		t.Fatalf("--segment_duration = %q, want 6 aligned with -force_key_frames expr:gte(t,n_forced*6)", args[idx+1])
+	}
+	if !strings.HasSuffix(dashPath, "manifest.mpd") || !strings.HasSuffix(hlsPath, "master.m3u8") {
+		t.Fatalf("unexpected manifest paths: dash=%q hls=%q", dashPath, hlsPath)
+	}
+}

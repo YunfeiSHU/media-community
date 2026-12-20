@@ -42,6 +42,12 @@ import { computeFileFingerprint, shouldUseSampledFingerprint } from '../utils/fi
 import { putFileToPresignedUrl } from '../lib/minioUpload.ts';
 import { clearMultipartCheckpoint, uploadFileMultipart } from '../lib/multipartUpload.ts';
 import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
+import type { UploadPipelineStepDefinition } from '../utils/uploadPipelineSteps.ts';
+import {
+  TRANSCODING_STATUS_HINT,
+  buildUploadPipelineSteps,
+  statusToPipelinePercent,
+} from '../utils/uploadPipelineSteps.ts';
 import { MediaCover } from '../components/MediaCover.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner, ToggleSwitch } from '../components/ui.tsx';
@@ -62,11 +68,11 @@ const SAMPLE_SOURCE = {
   seedText: 'streaming-demo-sample-interstellar-ep04-4k-hdr',
 };
 
-const PIPELINE_STEPS = [
-  { id: 1, title: '分片直传 MinIO', start: 0, end: 20, Icon: CloudUpload },
-  { id: 2, title: 'FFmpeg 多码率转码', start: 20, end: 65, Icon: Film },
-  { id: 3, title: 'Shaka CBCS 加密切片', start: 65, end: 88, Icon: Lock },
-  { id: 4, title: '内容安全审核与上架', start: 88, end: 100, Icon: Shield },
+const PIPELINE_STEP_ICONS = [
+  CloudUpload,
+  Film,
+  Lock,
+  Shield,
 ] as const;
 
 function statusTone(status: VideoStatus): 'success' | 'warning' | 'info' | 'danger' | 'neutral' {
@@ -83,23 +89,6 @@ function statusTone(status: VideoStatus): 'success' | 'warning' | 'info' | 'dang
       return 'danger';
     default:
       return 'neutral';
-  }
-}
-
-function statusToPipelineProgress(status: VideoStatus): number {
-  switch (status) {
-    case 'uploading':
-      return 20;
-    case 'transcoding':
-      return 65;
-    case 'auditing':
-      return 88;
-    case 'ready':
-    case 'failed':
-    case 'blocked':
-      return 100;
-    default:
-      return 35;
   }
 }
 
@@ -136,6 +125,7 @@ export function VodUploadStudioPage({
   const [uploadPhase, setUploadPhase] = useState<UploadPhase>('idle');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [pipelineProgress, setPipelineProgress] = useState(0);
+  const [currentVideoStatus, setCurrentVideoStatus] = useState<VideoStatus | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
   const [workflowId, setWorkflowId] = useState('');
@@ -372,7 +362,8 @@ export function VodUploadStudioPage({
         setLibraryError(null);
         const target = videos.find((video) => video.videoId === activeVideoId);
         if (target) {
-          setPipelineProgress(statusToPipelineProgress(target.status));
+          setPipelineProgress(statusToPipelinePercent(target.status));
+          setCurrentVideoStatus(target.status);
           setUploadedRecords((prev) => {
             const current = prev.find((item) => item.videoId === activeVideoId);
             if (!current || current.status === target.status) {
@@ -565,7 +556,8 @@ export function VodUploadStudioPage({
       // Backend already has a READY asset with this fingerprint; skip PUT and
       // verify via the real list endpoint.
       setUploadProgress(100);
-      setPipelineProgress(statusToPipelineProgress('ready'));
+      setPipelineProgress(statusToPipelinePercent('ready'));
+      setCurrentVideoStatus('ready');
       setUploadPhase('pipeline');
       push({
         tone: 'info',
@@ -730,7 +722,8 @@ export function VodUploadStudioPage({
         ? 'transcoding'
         : completedStatus;
     setUploadedRecords(upsertUploadedVideo({ ...record, workflowId: wfId, status: nextStatus }));
-    setPipelineProgress(statusToPipelineProgress(nextStatus));
+    setPipelineProgress(statusToPipelinePercent(nextStatus));
+    setCurrentVideoStatus(nextStatus);
     setUploadPhase('pipeline');
     push({
       tone: 'info',
@@ -832,7 +825,9 @@ export function VodUploadStudioPage({
               ? Math.round(pipelineProgress)
               : 0;
 
-  const stepStatus = (index: number, step: (typeof PIPELINE_STEPS)[number]): 'done' | 'active' | 'pending' => {
+  const pipelineSteps = useMemo(() => buildUploadPipelineSteps(enableDrm), [enableDrm]);
+
+  const stepStatus = (index: number, step: UploadPipelineStepDefinition): 'done' | 'active' | 'pending' => {
     if (uploadPhase === 'done' || pipelinePercent >= step.end) {
       return 'done';
     }
@@ -1116,6 +1111,13 @@ export function VodUploadStudioPage({
               <div className="pipeline-progress-fill" style={{ width: `${pipelinePercent}%` }} />
             </div>
 
+            {uploadPhase === 'pipeline' && currentVideoStatus === 'transcoding' ? (
+              <div className="pipeline-status-hint" role="status">
+                <Info size={14} aria-hidden="true" />
+                <span>{TRANSCODING_STATUS_HINT}</span>
+              </div>
+            ) : null}
+
             {uploadPhase === 'uploading' ? (
               <div className="direct-upload-progress-wrap" role="status">
                 <div className="direct-upload-progress-head">
@@ -1175,9 +1177,9 @@ export function VodUploadStudioPage({
             ) : null}
 
             <div className="pipeline-steps">
-              {PIPELINE_STEPS.map((step, index) => {
+              {pipelineSteps.map((step, index) => {
                 const status = stepStatus(index, step);
-                const Icon = step.Icon;
+                const Icon = PIPELINE_STEP_ICONS[index] ?? Shield;
                 return (
                   <div key={step.id} className={`pipeline-step is-${status}`}>
                     <div className="pipeline-step-node" aria-hidden="true">
@@ -1193,7 +1195,7 @@ export function VodUploadStudioPage({
                       <span className="tabular-nums">{step.id}.</span> {step.title}
                     </div>
                     <div className="pipeline-step-sub">{stepSubtext(index, status)}</div>
-                    {index < PIPELINE_STEPS.length - 1 ? (
+                    {index < pipelineSteps.length - 1 ? (
                       <span className={`pipeline-connector ${status === 'done' ? 'is-done' : ''}`.trim()} aria-hidden="true" />
                     ) : null}
                   </div>

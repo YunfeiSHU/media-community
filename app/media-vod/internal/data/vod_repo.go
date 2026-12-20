@@ -75,6 +75,7 @@ var _ biz.UploadSessionGCStore = (*MemoryVodRepo)(nil)
 var _ biz.TieredTranscodeStore = (*MemoryVodRepo)(nil)
 var _ biz.MultipartSessionStore = (*MemoryVodRepo)(nil)
 var _ biz.OptionalVideoFingerprintStore = (*MemoryVodRepo)(nil)
+var _ biz.OptionalVideoDeleter = (*MemoryVodRepo)(nil)
 var _ biz.HQUpgradeReleaseStore = (*MemoryVodRepo)(nil)
 var _ biz.StuckVideoReaperStore = (*MemoryVodRepo)(nil)
 
@@ -284,6 +285,33 @@ func (r *MemoryVodRepo) AbortUploadSession(_ context.Context, videoID string) er
 		video.GetStatus() == vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
 		video.Status = vodv1.VideoStatus_VIDEO_STATUS_FAILED
 		r.touchLocked(videoID)
+	}
+	return nil
+}
+
+// DeleteUploadingVideo removes an orphaned video record created by a failed
+// CreateUploadSession, but only while it is still in the UPLOADING state.
+// Videos already transcoding or playable are never deleted.
+func (r *MemoryVodRepo) DeleteUploadingVideo(_ context.Context, videoID string) error {
+	videoID = strings.TrimSpace(videoID)
+	if videoID == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	video, ok := r.videos[videoID]
+	if !ok || video == nil || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+		return nil
+	}
+	delete(r.videos, videoID)
+	delete(r.updatedAt, videoID)
+	delete(r.videoSizes, videoID)
+	delete(r.sessions, videoID)
+	for sha, videoIDs := range r.shaIndex {
+		delete(videoIDs, videoID)
+		if len(videoIDs) == 0 {
+			delete(r.shaIndex, sha)
+		}
 	}
 	return nil
 }
