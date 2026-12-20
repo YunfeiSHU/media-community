@@ -3,6 +3,7 @@ package biz_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ func TestVodUsecase_FullUploadTranscodeAndModerationFlow(t *testing.T) {
 	repo := data.NewMemoryVodRepo()
 	signer := data.NewMinioStorageSigner()
 	wf := data.NewLocalTemporalClient()
-	uc := biz.NewVodUsecase(repo, signer, wf)
+	uc := biz.NewVodUsecase(repo, signer, wf).
+		WithObjectStatClient(&stubObjectStatClient{info: biz.RawObjectInfo{SizeBytes: 102400}})
 
 	// 1. Create upload session
 	upResp, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
@@ -107,6 +109,184 @@ func (r *recordingWorkflowClient) StartVodTranscodeDAG(_ context.Context, videoI
 		rawKey  string
 	}{videoID: videoID, rawKey: rawObjectKey})
 	return "wf-vod-" + videoID, nil
+}
+
+type stubObjectStatClient struct {
+	info    biz.RawObjectInfo
+	err     error
+	calls   int
+	rawKeys []string
+}
+
+func (c *stubObjectStatClient) StatObject(_ context.Context, rawObjectKey string) (biz.RawObjectInfo, error) {
+	c.calls++
+	c.rawKeys = append(c.rawKeys, rawObjectKey)
+	return c.info, c.err
+}
+
+type recordingMarkRepo struct {
+	*data.MemoryVodRepo
+	markCalls int
+	markedIDs []string
+}
+
+func (r *recordingMarkRepo) MarkUploadCompleted(ctx context.Context, videoID string) error {
+	r.markCalls++
+	r.markedIDs = append(r.markedIDs, videoID)
+	return r.MemoryVodRepo.MarkUploadCompleted(ctx, videoID)
+}
+
+func TestCompleteUpload_SingleUploadStatObjectVerification(t *testing.T) {
+	ctx := context.Background()
+	storageErr := errors.New("minio stat unavailable")
+	cases := []struct {
+		name                string
+		statInfo            biz.RawObjectInfo
+		statErr             error
+		wantInvalidArgument bool
+		wantContains        string
+		wantStorageErr      error
+	}{
+		{
+			name:     "object exists and size matches",
+			statInfo: biz.RawObjectInfo{SizeBytes: 1024, ETag: "etag-1"},
+		},
+		{
+			name:                "object not found",
+			statErr:             fmt.Errorf("minio stat object raw/owner/stat.mp4: %w", biz.ErrRawObjectNotFound),
+			wantInvalidArgument: true,
+			wantContains:        "raw object not found in storage",
+		},
+		{
+			name:                "empty object",
+			statInfo:            biz.RawObjectInfo{SizeBytes: 0},
+			wantInvalidArgument: true,
+			wantContains:        "raw object is empty",
+		},
+		{
+			name:                "size mismatch",
+			statInfo:            biz.RawObjectInfo{SizeBytes: 512},
+			wantInvalidArgument: true,
+			wantContains:        "raw object size mismatch: expected 1024 bytes, got 512 bytes",
+		},
+		{
+			name:           "storage error passthrough",
+			statErr:        storageErr,
+			wantStorageErr: storageErr,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &recordingMarkRepo{MemoryVodRepo: data.NewMemoryVodRepo()}
+			wf := &recordingWorkflowClient{}
+			stat := &stubObjectStatClient{info: tc.statInfo, err: tc.statErr}
+			uc := biz.NewVodUsecase(repo, &stubStorageSigner{}, wf).WithObjectStatClient(stat)
+
+			up, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+				OwnerUid: "owner-stat", Title: "stat", Filename: "stat.mp4", SizeBytes: 1024,
+			})
+			if err != nil {
+				t.Fatalf("CreateUploadSession failed: %v", err)
+			}
+
+			resp, completeErr := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
+				VideoId:      up.GetVideoId(),
+				RawObjectKey: up.GetRawObjectKey(),
+				OwnerUid:     "owner-stat",
+			})
+
+			if stat.calls != 1 {
+				t.Fatalf("StatObject calls = %d, want 1", stat.calls)
+			}
+			if len(stat.rawKeys) != 1 || stat.rawKeys[0] != up.GetRawObjectKey() {
+				t.Fatalf("StatObject raw keys = %v, want %q", stat.rawKeys, up.GetRawObjectKey())
+			}
+
+			if tc.wantStorageErr != nil {
+				if !errors.Is(completeErr, tc.wantStorageErr) {
+					t.Fatalf("expected storage error passthrough, got %v", completeErr)
+				}
+			} else if tc.wantInvalidArgument {
+				if !commonv1.IsErrorReasonInvalidArgument(completeErr) {
+					t.Fatalf("expected InvalidArgument, got %v", completeErr)
+				}
+				if tc.wantContains != "" && !strings.Contains(completeErr.Error(), tc.wantContains) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantContains, completeErr)
+				}
+			}
+
+			if tc.wantInvalidArgument || tc.wantStorageErr != nil {
+				if completeErr == nil {
+					t.Fatalf("expected CompleteUpload to fail")
+				}
+				if resp != nil {
+					t.Fatalf("expected nil response on failure, got %+v", resp)
+				}
+				if repo.markCalls != 0 {
+					t.Fatalf("MarkUploadCompleted calls = %d, want 0", repo.markCalls)
+				}
+				if len(wf.started) != 0 {
+					t.Fatalf("StartVodTranscodeDAG calls = %d, want 0", len(wf.started))
+				}
+				video, err := repo.GetVideo(ctx, up.GetVideoId())
+				if err != nil || video.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_UPLOADING {
+					t.Fatalf("video status = %v err=%v, want UPLOADING", video.GetStatus(), err)
+				}
+				return
+			}
+
+			if completeErr != nil {
+				t.Fatalf("CompleteUpload failed: %v", completeErr)
+			}
+			if resp.GetStatus() != vodv1.VideoStatus_VIDEO_STATUS_TRANSCODING {
+				t.Fatalf("response status = %v, want TRANSCODING", resp.GetStatus())
+			}
+			if repo.markCalls != 1 || len(repo.markedIDs) != 1 || repo.markedIDs[0] != up.GetVideoId() {
+				t.Fatalf("MarkUploadCompleted calls = %d ids=%v, want video %q", repo.markCalls, repo.markedIDs, up.GetVideoId())
+			}
+			if len(wf.started) != 1 || wf.started[0].videoID != up.GetVideoId() ||
+				wf.started[0].rawKey != up.GetRawObjectKey() {
+				t.Fatalf("StartVodTranscodeDAG calls = %+v", wf.started)
+			}
+		})
+	}
+}
+
+type autoDetectStatSigner struct {
+	*stubStorageSigner
+	stat *stubObjectStatClient
+}
+
+func (s *autoDetectStatSigner) StatObject(ctx context.Context, rawObjectKey string) (biz.RawObjectInfo, error) {
+	return s.stat.StatObject(ctx, rawObjectKey)
+}
+
+func TestNewVodUsecase_AutoDetectsObjectStatClient(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryVodRepo()
+	wf := &recordingWorkflowClient{}
+	stat := &stubObjectStatClient{info: biz.RawObjectInfo{SizeBytes: 1024, ETag: "etag-auto"}}
+	signer := &autoDetectStatSigner{stubStorageSigner: &stubStorageSigner{}, stat: stat}
+	uc := biz.NewVodUsecase(repo, signer, wf)
+
+	up, err := uc.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
+		OwnerUid: "owner-auto", Title: "auto", Filename: "auto.mp4", SizeBytes: 1024,
+	})
+	if err != nil {
+		t.Fatalf("CreateUploadSession failed: %v", err)
+	}
+	if _, err := uc.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
+		VideoId: up.GetVideoId(), RawObjectKey: up.GetRawObjectKey(), OwnerUid: "owner-auto",
+	}); err != nil {
+		t.Fatalf("CompleteUpload failed: %v", err)
+	}
+	if stat.calls != 1 {
+		t.Fatalf("auto-detected StatObject calls = %d, want 1", stat.calls)
+	}
+	if len(wf.started) != 1 {
+		t.Fatalf("workflow calls = %d, want 1", len(wf.started))
+	}
 }
 
 func markVideoReadyForTest(t *testing.T, uc *biz.VodUsecase, videoID string) {

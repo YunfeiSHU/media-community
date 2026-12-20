@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -251,6 +252,122 @@ func TestMinioStorageSigner_MultipartProtocol(t *testing.T) {
 	if len(headers) != 5 {
 		t.Fatalf("expected 5 signed requests (create, list x2, complete, abort), got %d", len(headers))
 	}
+}
+
+func TestMinioStorageSigner_StatObject(t *testing.T) {
+	ctx := context.Background()
+	const objectKey = "raw/u1/vid_1.mp4"
+	const objectPath = "/raw-upload/raw/u1/vid_1.mp4"
+
+	t.Run("HEAD signV4 request parses content length and etag", func(t *testing.T) {
+		type observedRequest struct {
+			method      string
+			path        string
+			rawQuery    string
+			auth        string
+			amzDate     string
+			contentHash string
+		}
+		observed := make(chan observedRequest, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			observed <- observedRequest{
+				method:      r.Method,
+				path:        r.URL.Path,
+				rawQuery:    r.URL.RawQuery,
+				auth:        r.Header.Get("Authorization"),
+				amzDate:     r.Header.Get("X-Amz-Date"),
+				contentHash: r.Header.Get("X-Amz-Content-Sha256"),
+			}
+			w.Header().Set("Content-Length", "1024")
+			w.Header().Set("ETag", `"abc123etag"`)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		signer := &MinioStorageSigner{
+			Endpoint: server.URL, Bucket: "raw-upload",
+			AccessKey: "minioadmin", Secret: "minioadmin", Region: "us-east-1",
+		}
+		info, err := signer.StatObject(ctx, objectKey)
+		if err != nil {
+			t.Fatalf("StatObject failed: %v", err)
+		}
+		if info.SizeBytes != 1024 || info.ETag != "abc123etag" {
+			t.Fatalf("StatObject = %+v, want size=1024 etag=abc123etag", info)
+		}
+
+		req := <-observed
+		if req.method != http.MethodHead {
+			t.Fatalf("method = %q, want HEAD", req.method)
+		}
+		if req.path != objectPath {
+			t.Fatalf("path = %q, want %q", req.path, objectPath)
+		}
+		if req.rawQuery != "" {
+			t.Fatalf("HEAD stat request must not carry query params: %q", req.rawQuery)
+		}
+		if !strings.HasPrefix(req.auth, "AWS4-HMAC-SHA256 Credential=minioadmin/") ||
+			!strings.Contains(req.auth, "SignedHeaders=host;x-amz-content-sha256;x-amz-date") ||
+			!strings.Contains(req.auth, "Signature=") {
+			t.Fatalf("missing/invalid SigV4 Authorization header: %q", req.auth)
+		}
+		if req.amzDate == "" || req.contentHash == "" {
+			t.Fatalf("missing amz headers: date=%q contentSha=%q", req.amzDate, req.contentHash)
+		}
+	})
+
+	t.Run("404 maps ErrRawObjectNotFound", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead {
+				t.Errorf("method = %q, want HEAD", r.Method)
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer server.Close()
+
+		signer := &MinioStorageSigner{
+			Endpoint: server.URL, Bucket: "raw-upload",
+			AccessKey: "minioadmin", Secret: "minioadmin", Region: "us-east-1",
+		}
+		info, err := signer.StatObject(ctx, objectKey)
+		if !errors.Is(err, biz.ErrRawObjectNotFound) {
+			t.Fatalf("expected ErrRawObjectNotFound, got %v", err)
+		}
+		if !strings.Contains(err.Error(), objectKey) {
+			t.Fatalf("expected error to include object key %q, got %v", objectKey, err)
+		}
+		if info.SizeBytes != 0 || info.ETag != "" {
+			t.Fatalf("expected zero info on 404, got %+v", info)
+		}
+	})
+
+	t.Run("500 returns stat object status error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead {
+				t.Errorf("method = %q, want HEAD", r.Method)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		signer := &MinioStorageSigner{
+			Endpoint: server.URL, Bucket: "raw-upload",
+			AccessKey: "minioadmin", Secret: "minioadmin", Region: "us-east-1",
+		}
+		info, err := signer.StatObject(ctx, objectKey)
+		if err == nil {
+			t.Fatalf("expected error on 500")
+		}
+		if errors.Is(err, biz.ErrRawObjectNotFound) {
+			t.Fatalf("500 must not map to ErrRawObjectNotFound: %v", err)
+		}
+		if !strings.Contains(err.Error(), "stat object") || !strings.Contains(err.Error(), "500") {
+			t.Fatalf("expected stat object 500 error, got %v", err)
+		}
+		if info.SizeBytes != 0 || info.ETag != "" {
+			t.Fatalf("expected zero info on 500, got %+v", info)
+		}
+	})
 }
 
 func TestMinioStorageSigner_PresignUploadPartUsesPublicEndpoint(t *testing.T) {

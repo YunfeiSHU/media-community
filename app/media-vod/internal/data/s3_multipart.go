@@ -28,6 +28,7 @@ const (
 
 var _ biz.StorageSigner = (*MinioStorageSigner)(nil)
 var _ biz.MultipartStorageClient = (*MinioStorageSigner)(nil)
+var _ biz.ObjectStatClient = (*MinioStorageSigner)(nil)
 
 // PresignS3URLWithQuery generates an AWS SigV4 presigned URL while merging
 // extra query parameters (e.g. partNumber/uploadId) into the canonical query.
@@ -191,13 +192,24 @@ func (s *MinioStorageSigner) sendSignedS3Request(
 	body []byte,
 	extraHeaders map[string]string,
 ) (int, []byte, error) {
+	status, respBody, _, err := s.sendSignedS3RequestWithHeaders(ctx, method, rawObjectKey, query, body, extraHeaders)
+	return status, respBody, err
+}
+
+func (s *MinioStorageSigner) sendSignedS3RequestWithHeaders(
+	ctx context.Context,
+	method, rawObjectKey string,
+	query map[string]string,
+	body []byte,
+	extraHeaders map[string]string,
+) (int, []byte, http.Header, error) {
 	endpoint := s.backendEndpoint()
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Host == "" {
-		return 0, nil, fmt.Errorf("minio: invalid endpoint %q", endpoint)
+		return 0, nil, nil, fmt.Errorf("minio: invalid endpoint %q", endpoint)
 	}
 	if s.AccessKey == "" || s.Secret == "" {
-		return 0, nil, fmt.Errorf("minio: access key and secret key are required")
+		return 0, nil, nil, fmt.Errorf("minio: access key and secret key are required")
 	}
 	region := s.Region
 	if region == "" {
@@ -274,7 +286,7 @@ func (s *MinioStorageSigner) sendSignedS3Request(
 	}
 	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), requestURL, reader)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	if body != nil {
 		req.ContentLength = int64(len(body))
@@ -292,14 +304,42 @@ func (s *MinioStorageSigner) sendSignedS3Request(
 	client := &http.Client{Timeout: defaultS3RequestTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxS3ResponseBodyBytes))
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, resp.Header.Clone(), err
 	}
-	return resp.StatusCode, respBody, nil
+	return resp.StatusCode, respBody, resp.Header.Clone(), nil
+}
+
+// StatObject fetches raw object metadata with a signed HEAD request.
+func (s *MinioStorageSigner) StatObject(ctx context.Context, rawObjectKey string) (biz.RawObjectInfo, error) {
+	rawObjectKey = strings.TrimSpace(rawObjectKey)
+	if rawObjectKey == "" {
+		return biz.RawObjectInfo{}, fmt.Errorf("minio: object key is required")
+	}
+	status, body, headers, err := s.sendSignedS3RequestWithHeaders(ctx, http.MethodHead, rawObjectKey, nil, nil, nil)
+	if err != nil {
+		return biz.RawObjectInfo{}, err
+	}
+	if status == http.StatusNotFound {
+		return biz.RawObjectInfo{}, fmt.Errorf("minio stat object %s: %w", rawObjectKey, biz.ErrRawObjectNotFound)
+	}
+	if status < 200 || status >= 300 {
+		return biz.RawObjectInfo{}, s3StatusError("stat object", status, body)
+	}
+	var sizeBytes int64
+	if rawLength := strings.TrimSpace(headers.Get("Content-Length")); rawLength != "" {
+		parsedLength, parseErr := strconv.ParseInt(rawLength, 10, 64)
+		if parseErr != nil {
+			return biz.RawObjectInfo{}, fmt.Errorf("minio: parse stat object content-length %q: %w", rawLength, parseErr)
+		}
+		sizeBytes = parsedLength
+	}
+	etag := strings.Trim(strings.TrimSpace(headers.Get("ETag")), `"`)
+	return biz.RawObjectInfo{SizeBytes: sizeBytes, ETag: etag}, nil
 }
 
 // CreateMultipartUpload initiates an S3 multipart upload and returns its UploadId.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -38,6 +39,23 @@ type VodRepo interface {
 type StorageSigner interface {
 	PresignUpload(ctx context.Context, ownerUID, videoID, filename string, sizeBytes int64) (UploadPresign, error)
 }
+
+// RawObjectInfo describes the stored raw object metadata used to verify
+// single-shot direct uploads before completing an upload session.
+type RawObjectInfo struct {
+	SizeBytes int64
+	ETag      string
+}
+
+// ObjectStatClient is an optional storage capability that fetches raw object
+// metadata. MinioStorageSigner implements it so CompleteUpload can verify the
+// uploaded object exists, is non-empty, and matches the declared size.
+type ObjectStatClient interface {
+	StatObject(ctx context.Context, rawObjectKey string) (RawObjectInfo, error)
+}
+
+// ErrRawObjectNotFound indicates the raw object does not exist in storage.
+var ErrRawObjectNotFound = errors.New("vod: raw object not found")
 
 // OptionalVideoSHAStore is an optional extension implemented by durable repos
 // that can persist the upload request's SHA256 for instant-hit deduplication.
@@ -116,6 +134,7 @@ type VodUsecase struct {
 	auditor                 moderation.ContentAuditor
 	nowFn                   func() time.Time
 	multipartStorage        MultipartStorageClient
+	objectStat              ObjectStatClient
 	multipartThresholdBytes int64
 	multipartPartSizeBytes  int64
 }
@@ -132,6 +151,18 @@ func NewVodUsecase(repo VodRepo, signer StorageSigner, workflow WorkflowClient) 
 	}
 	if client, ok := signer.(MultipartStorageClient); ok && client != nil {
 		uc.multipartStorage = client
+	}
+	if client, ok := signer.(ObjectStatClient); ok && client != nil {
+		uc.objectStat = client
+	}
+	return uc
+}
+
+// WithObjectStatClient configures the optional raw object metadata client used
+// by CompleteUpload to verify single-shot direct uploads.
+func (uc *VodUsecase) WithObjectStatClient(client ObjectStatClient) *VodUsecase {
+	if client != nil {
+		uc.objectStat = client
 	}
 	return uc
 }
@@ -458,6 +489,21 @@ func (uc *VodUsecase) CompleteUpload(ctx context.Context, req *vodv1.CompleteUpl
 			}
 			if !strings.HasPrefix(rawKey, "raw/"+ownerUID+"/") {
 				return nil, commonv1.ErrorErrorReasonInvalidArgument("raw_object_key must be under raw/%s/", ownerUID)
+			}
+		}
+		if uc.objectStat != nil {
+			info, err := uc.objectStat.StatObject(ctx, rawKey)
+			if err != nil {
+				if errors.Is(err, ErrRawObjectNotFound) {
+					return nil, commonv1.ErrorErrorReasonInvalidArgument("raw object not found in storage: %s", rawKey)
+				}
+				return nil, err
+			}
+			if info.SizeBytes <= 0 {
+				return nil, commonv1.ErrorErrorReasonInvalidArgument("raw object is empty: %s", rawKey)
+			}
+			if session != nil && session.SizeBytes > 0 && info.SizeBytes != session.SizeBytes {
+				return nil, commonv1.ErrorErrorReasonInvalidArgument("raw object size mismatch: expected %d bytes, got %d bytes", session.SizeBytes, info.SizeBytes)
 			}
 		}
 		if err := uc.repo.MarkUploadCompleted(ctx, videoID); err != nil {
