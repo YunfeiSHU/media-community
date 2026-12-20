@@ -79,16 +79,13 @@ keda:
     maxReplicas: 20
     pollingInterval: 15
     cooldownPeriod: 300
+    # Transcode tasks are dispatched exclusively through Temporal.
+    # There is intentionally no Kafka trigger for the transcode worker.
     temporal:
       endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
       namespace: vod-pipeline
-      taskQueue: transcode-gpu
+      taskQueue: vod-transcode-gpu
       targetBacklog: "20"
-    kafka:
-      bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
-      topic: vod.transcode.tasks
-      consumerGroup: transcode-worker-gpu
-      lagThreshold: "50"
   livekitEgress:
     minReplicas: 1
     maxReplicas: 10
@@ -107,7 +104,7 @@ keda:
     temporal:
       endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
       namespace: vod-pipeline
-      taskQueue: vod-transcode
+      taskQueue: vod-transcode-cpu
       targetBacklog: "20"
   workerHqGpu:
     minReplicas: 1
@@ -123,7 +120,7 @@ keda:
 transcodeWorkers:
   fastCpu:
     nodePool: cpu-general
-    taskQueue: vod-transcode
+    taskQueue: vod-transcode-cpu
     useNVENC: "false"
     workDir: /scratch
     scratchSizeLimit: 30Gi

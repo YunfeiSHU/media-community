@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/media-project/media-project/pkg/media/temporalcfg"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
@@ -15,7 +16,7 @@ const (
 	// VodTranscodeActivityName is the registered transcode activity type.
 	VodTranscodeActivityName = "VodTranscodeActivity"
 	// VodTranscodeTaskQueue is the shared task queue between media-vod and transcode-worker.
-	VodTranscodeTaskQueue = "vod-transcode"
+	VodTranscodeTaskQueue = temporalcfg.VodTranscodeTaskQueue
 	// VodFastPublishWorkflowName is the stage-1 fast-publish workflow type.
 	VodFastPublishWorkflowName = "VodFastPublishWorkflow"
 	// VodHeatUpgradeWorkflowName is the stage-2 heat upgrade workflow type.
@@ -23,7 +24,7 @@ const (
 	// VodHeatUpgradeActivityName is the stage-2 HQ upgrade activity type.
 	VodHeatUpgradeActivityName = "VodHeatUpgradeActivity"
 	// VodTranscodeHQTaskQueue is the low-priority task queue for HQ upgrades.
-	VodTranscodeHQTaskQueue = "vod-transcode-hq"
+	VodTranscodeHQTaskQueue = temporalcfg.VodTranscodeHQTaskQueue
 	// VodModerationActivityName is the post-transcode content moderation activity.
 	VodModerationActivityName = "VodModerationActivity"
 	// ReportTranscodeFailedActivityName reports a terminal stage-1 failure.

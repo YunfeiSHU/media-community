@@ -188,6 +188,7 @@ func TestBuildChunkEncodeArgs(t *testing.T) {
 		"-ss 10.5", "-t 45", "-i https://minio.local/raw-upload/raw/x.mp4?X-Amz-Signature=abc",
 		"-map 0:v:0", "-map 0:a:0?",
 		"-c:v libx264", "-preset superfast",
+		"-flags +cgop", "-x264-params open-gop=0",
 		"-vf scale=-2:720", "-b:v 2500k", "-maxrate 2875k", "-bufsize 5000k",
 		"-g 48", "-keyint_min 48", "-sc_threshold 0",
 		"-avoid_negative_ts make_zero", "-movflags +faststart",
@@ -216,7 +217,12 @@ func TestBuildChunkEncodeArgs(t *testing.T) {
 	}
 
 	nvencH264 := strings.Join(BuildChunkEncodeArgs("url", "out.mp4", chunk, h264Rung, "superfast", true), " ")
-	for _, needle := range []string{"-c:v h264_nvenc -preset p4", "-g 48 -keyint_min 48 -sc_threshold 0", "-avoid_negative_ts make_zero -movflags +faststart"} {
+	for _, needle := range []string{
+		"-c:v h264_nvenc -preset p4",
+		"-flags +cgop",
+		"-g 48 -keyint_min 48 -sc_threshold 0",
+		"-avoid_negative_ts make_zero -movflags +faststart",
+	} {
 		if !strings.Contains(nvencH264, needle) {
 			t.Fatalf("NVENC H.264 args missing %q:\n%s", needle, nvencH264)
 		}
@@ -224,18 +230,33 @@ func TestBuildChunkEncodeArgs(t *testing.T) {
 	if strings.Contains(nvencH264, "libx264") {
 		t.Fatalf("NVENC H.264 args must not use libx264: %s", nvencH264)
 	}
+	if strings.Contains(nvencH264, "-x264-params") {
+		t.Fatalf("NVENC H.264 args must stay NVENC-compatible without x264-params: %s", nvencH264)
+	}
 
 	hevcRung := biz.DistributedRungSpec{
 		Quality: "1080p_hevc", Width: 1920, Height: 1080, BitrateKbps: 3500, Codec: "h265",
 	}
 	nvencHEVC := strings.Join(BuildChunkEncodeArgs("url", "out.mp4", chunk, hevcRung, "", true), " ")
-	for _, needle := range []string{"-c:v hevc_nvenc -preset p4 -tag:v hvc1", "-vf scale=-2:1080", "-b:v 3500k"} {
+	for _, needle := range []string{
+		"-c:v hevc_nvenc -preset p4 -tag:v hvc1",
+		"-flags +cgop",
+		"-vf scale=-2:1080", "-b:v 3500k",
+		"-avoid_negative_ts make_zero",
+	} {
 		if !strings.Contains(nvencHEVC, needle) {
 			t.Fatalf("NVENC HEVC args missing %q:\n%s", needle, nvencHEVC)
 		}
 	}
+	if strings.Contains(nvencHEVC, "-x265-params") {
+		t.Fatalf("NVENC HEVC args must stay NVENC-compatible without x265-params: %s", nvencHEVC)
+	}
 	softwareHEVC := strings.Join(BuildChunkEncodeArgs("url", "out.mp4", chunk, hevcRung, "fast", false), " ")
-	for _, needle := range []string{"-c:v libx265 -preset fast -tag:v hvc1", "-g 48", "-movflags +faststart"} {
+	for _, needle := range []string{
+		"-c:v libx265 -preset fast -tag:v hvc1",
+		"-flags +cgop", "-x265-params open-gop=0",
+		"-g 48", "-avoid_negative_ts make_zero", "-movflags +faststart",
+	} {
 		if !strings.Contains(softwareHEVC, needle) {
 			t.Fatalf("software HEVC args missing %q:\n%s", needle, softwareHEVC)
 		}
@@ -246,17 +267,143 @@ func TestBuildConcatCMAFArgs(t *testing.T) {
 	rung := biz.DistributedRungSpec{Quality: "720p", Codec: "h264"}
 	args := BuildConcatCMAFArgs("/scratch/parts/concatenated.txt", rung)
 	joined := strings.Join(args, " ")
-	want := "-f concat -safe 0 -i /scratch/parts/concatenated.txt -c copy -f hls -hls_time 6 -hls_list_size 0 " +
+	want := "-f concat -safe 0 -i /scratch/parts/concatenated.txt -c copy -avoid_negative_ts make_zero -f hls -hls_time 6 -hls_list_size 0 " +
 		"-hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_flags independent_segments " +
 		"-hls_segment_filename 720p/seg_%03d.m4s 720p/index.m3u8"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("concat CMAF args mismatch:\n got: %s\nwant substring: %s", joined, want)
 	}
 	hevc := strings.Join(BuildConcatCMAFArgs("concat.txt", biz.DistributedRungSpec{Quality: "1080p_hevc", Codec: "h265"}), " ")
-	if !strings.Contains(hevc, "-c copy -f hls") || !strings.Contains(hevc, "-tag:v hvc1") {
+	if !strings.Contains(hevc, "-c copy -avoid_negative_ts make_zero -f hls") || !strings.Contains(hevc, "-tag:v hvc1") {
 		t.Fatalf("HEVC concat args missing hvc1 tag: %s", hevc)
 	}
 }
+
+func TestParseChunkBoundaryTimingFromFFprobeJSON(t *testing.T) {
+	sample := `{
+		"streams": [
+			{"codec_type": "video", "start_time": "0.000000", "duration": "45.000000"},
+			{"codec_type": "audio", "start_time": "0.000000", "duration": "45.010000"}
+		],
+		"format": {"start_time": "0.000000", "duration": "45.010000"}
+	}`
+	timing, err := ParseChunkBoundaryTimingFromFFprobeJSON(sample, 3)
+	if err != nil {
+		t.Fatalf("ParseChunkBoundaryTimingFromFFprobeJSON failed: %v", err)
+	}
+	if timing.Index != 3 {
+		t.Fatalf("Index = %d, want 3", timing.Index)
+	}
+	if math.Abs(timing.VideoStartMs) > 1e-6 || math.Abs(timing.VideoEndMs-45000) > 1e-6 {
+		t.Fatalf("unexpected video interval: %+v", timing)
+	}
+	if math.Abs(timing.AudioStartMs) > 1e-6 || math.Abs(timing.AudioEndMs-45010) > 1e-6 {
+		t.Fatalf("unexpected audio interval: %+v", timing)
+	}
+	if math.Abs(timing.ContainerDurationMs-45010) > 1e-6 {
+		t.Fatalf("ContainerDurationMs = %v, want 45010", timing.ContainerDurationMs)
+	}
+
+	t.Run("video only without audio", func(t *testing.T) {
+		videoOnly := `{"streams":[{"codec_type":"video","start_time":"0","duration":"10"}],"format":{"duration":"10"}}`
+		got, err := ParseChunkBoundaryTimingFromFFprobeJSON(videoOnly, 0)
+		if err != nil {
+			t.Fatalf("video-only parse failed: %v", err)
+		}
+		if got.HasAudio() || math.Abs(got.VideoEndMs-10000) > 1e-6 {
+			t.Fatalf("unexpected video-only timing: %+v", got)
+		}
+	})
+
+	t.Run("invalid inputs are rejected", func(t *testing.T) {
+		if _, err := ParseChunkBoundaryTimingFromFFprobeJSON("not-json", 0); err == nil {
+			t.Fatal("expected error for invalid JSON")
+		}
+		if _, err := ParseChunkBoundaryTimingFromFFprobeJSON(`{"streams":[{"codec_type":"audio","duration":"1"}]}`, 0); err == nil {
+			t.Fatal("expected error when no video stream exists")
+		}
+		if _, err := ParseChunkBoundaryTimingFromFFprobeJSON(`{"streams":[{"codec_type":"video"}]}`, 0); err == nil {
+			t.Fatal("expected error when video duration is missing")
+		}
+	})
+}
+
+func TestValidateConcatBoundarySync(t *testing.T) {
+	valid := []ChunkBoundaryTiming{
+		{Index: 0, VideoStartMs: 0, VideoEndMs: 45000, AudioStartMs: 0, AudioEndMs: 45005, ContainerDurationMs: 45005},
+		{Index: 1, VideoStartMs: 45005, VideoEndMs: 90005, AudioStartMs: 45005, AudioEndMs: 90010, ContainerDurationMs: 45005},
+	}
+	if err := ValidateConcatBoundarySync(valid, MaxConcatAVDriftMs); err != nil {
+		t.Fatalf("valid boundaries should pass: %v", err)
+	}
+	if err := ValidateConcatBoundarySync(valid[:1], 0); err != nil {
+		t.Fatalf("single valid chunk should pass with default threshold: %v", err)
+	}
+
+	t.Run("A/V drift at boundary >= 20ms is rejected", func(t *testing.T) {
+		drifted := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: 0, VideoEndMs: 45000, AudioStartMs: 0, AudioEndMs: 45020, ContainerDurationMs: 45020},
+		}
+		err := ValidateConcatBoundarySync(drifted, MaxConcatAVDriftMs)
+		if err == nil || !strings.Contains(err.Error(), "drift") || !strings.Contains(err.Error(), "20.000ms") {
+			t.Fatalf("expected clear drift error for >=20ms, got %v", err)
+		}
+	})
+
+	t.Run("cumulative A/V drift >= 20ms is rejected", func(t *testing.T) {
+		accumulated := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: 0, VideoEndMs: 45000, AudioStartMs: 0, AudioEndMs: 45012, ContainerDurationMs: 45012},
+			{Index: 1, VideoStartMs: 45012, VideoEndMs: 90012, AudioStartMs: 45012, AudioEndMs: 90024, ContainerDurationMs: 45012},
+		}
+		err := ValidateConcatBoundarySync(accumulated, MaxConcatAVDriftMs)
+		if err == nil || !strings.Contains(err.Error(), "cumulative") {
+			t.Fatalf("expected cumulative drift error, got %v", err)
+		}
+	})
+
+	t.Run("non-monotonic or negative intervals are rejected", func(t *testing.T) {
+		negativeDuration := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: 1000, VideoEndMs: 1000, AudioStartMs: 0, AudioEndMs: 1000},
+		}
+		if err := ValidateConcatBoundarySync(negativeDuration, MaxConcatAVDriftMs); err == nil {
+			t.Fatal("expected error for zero/non-monotonic video interval")
+		}
+		negativeStart := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: -10, VideoEndMs: 1000, AudioStartMs: 0, AudioEndMs: 1000},
+		}
+		if err := ValidateConcatBoundarySync(negativeStart, MaxConcatAVDriftMs); err == nil {
+			t.Fatal("expected error for negative start PTS")
+		}
+		overlap := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: 0, VideoEndMs: 45000, AudioStartMs: 0, AudioEndMs: 45000},
+			{Index: 1, VideoStartMs: 44990, VideoEndMs: 90000, AudioStartMs: 45000, AudioEndMs: 90000},
+		}
+		if err := ValidateConcatBoundarySync(overlap, MaxConcatAVDriftMs); err == nil || !strings.Contains(err.Error(), "overlap") {
+			t.Fatalf("expected overlap error, got %v", err)
+		}
+		largeGap := []ChunkBoundaryTiming{
+			{Index: 0, VideoStartMs: 0, VideoEndMs: 45000, AudioStartMs: 0, AudioEndMs: 45000},
+			{Index: 1, VideoStartMs: 45200, VideoEndMs: 90200, AudioStartMs: 45200, AudioEndMs: 90200},
+		}
+		if err := ValidateConcatBoundarySync(largeGap, MaxConcatAVDriftMs); err == nil || !strings.Contains(err.Error(), "gap") {
+			t.Fatalf("expected large gap error, got %v", err)
+		}
+	})
+
+	t.Run("empty chunk list is rejected", func(t *testing.T) {
+		if err := ValidateConcatBoundarySync(nil, MaxConcatAVDriftMs); err == nil {
+			t.Fatal("expected error for empty chunk timing list")
+		}
+	})
+}
+
+const syntheticChunkTimingJSON = `{
+	"streams": [
+		{"codec_type": "video", "start_time": "0.000000", "duration": "45.000000"},
+		{"codec_type": "audio", "start_time": "0.000000", "duration": "45.000000"}
+	],
+	"format": {"start_time": "0.000000", "duration": "45.000000"}
+}`
 
 type phaseCS3Server struct {
 	mu              sync.Mutex
@@ -720,6 +867,9 @@ func TestAssembleCMAF_NonHQPipeline(t *testing.T) {
 	act := NewDistributedTranscodeActivitiesWithConfig(cfg)
 	act.guard = enoughScratchGuard(cfg)
 	act.runner = runner
+	act.probeFn = func(_ context.Context, _ ...string) ([]byte, error) {
+		return []byte(syntheticChunkTimingJSON), nil
+	}
 
 	rungs := []biz.DistributedRungSpec{
 		{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: "h264"},
@@ -885,6 +1035,9 @@ func TestAssembleCMAF_HQMergeAndFailureSemantics(t *testing.T) {
 		act := NewDistributedTranscodeActivitiesWithConfig(cfg)
 		act.guard = enoughScratchGuard(cfg)
 		act.runner = runner
+		act.probeFn = func(_ context.Context, _ ...string) ([]byte, error) {
+			return []byte(syntheticChunkTimingJSON), nil
+		}
 		return server, fakeVod, cfg, act, &mu, &runCalls
 	}
 	hqInput := func() biz.AssembleCMAFInput {

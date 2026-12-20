@@ -15,8 +15,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/media-project/media-project/pkg/media/temporalcfg"
 	"gopkg.in/yaml.v3"
 )
+
+const expectedTemporalNamespace = "vod-pipeline"
 
 type manifestDoc struct {
 	File string
@@ -467,6 +470,16 @@ func TestGPUWorkersNVENCAndKEDA(t *testing.T) {
 	if !ok || grace < 300 {
 		t.Fatalf("transcode-worker terminationGracePeriodSeconds = %v, want >= 300", graceAny)
 	}
+	transcodeEnv, _, ok := deploymentContainerEnv(transcode.Doc)
+	if !ok {
+		t.Fatal("transcode-worker missing container env")
+	}
+	if got := envValue(transcodeEnv, "TEMPORAL_TASK_QUEUE"); got != temporalcfg.VodTranscodeGPUTaskQueue {
+		t.Fatalf("transcode-worker TEMPORAL_TASK_QUEUE = %q, want %q", got, temporalcfg.VodTranscodeGPUTaskQueue)
+	}
+	if got := envValue(transcodeEnv, "TEMPORAL_NAMESPACE"); got != expectedTemporalNamespace {
+		t.Fatalf("transcode-worker TEMPORAL_NAMESPACE = %q, want %q", got, expectedTemporalNamespace)
+	}
 
 	for _, name := range []string{"transcode-worker", "livekit-egress"} {
 		dep, ok := findNamedDoc(docs, "Deployment", name)
@@ -522,8 +535,11 @@ func TestGPUWorkersNVENCAndKEDA(t *testing.T) {
 				types[s] = true
 			}
 		}
-		if !types["temporal"] || !types["kafka"] {
-			t.Fatalf("transcode-worker ScaledObject must include temporal and kafka triggers, got %v", types)
+		if !types["temporal"] {
+			t.Fatalf("transcode-worker ScaledObject must include a temporal trigger, got %v", types)
+		}
+		if types["kafka"] {
+			t.Fatalf("transcode-worker ScaledObject must not include legacy kafka trigger, got %v", types)
 		}
 	}
 	if !transcodeScaled {
@@ -853,7 +869,7 @@ func TestTieredTranscodeWorkerPoolsAndKEDA(t *testing.T) {
 		{
 			name:         "worker-fast-cpu",
 			pool:         "cpu-general",
-			taskQueue:    "vod-transcode",
+			taskQueue:    temporalcfg.VodTranscodeCPUTaskQueue,
 			useNVENC:     "false",
 			scratchSize:  "30Gi",
 			gpu:          false,
@@ -865,7 +881,7 @@ func TestTieredTranscodeWorkerPoolsAndKEDA(t *testing.T) {
 		{
 			name:         "worker-hq-gpu",
 			pool:         "gpu-nvenc",
-			taskQueue:    "vod-transcode-hq",
+			taskQueue:    temporalcfg.VodTranscodeHQTaskQueue,
 			useNVENC:     "true",
 			scratchSize:  "50Gi",
 			gpu:          true,
@@ -923,6 +939,7 @@ func TestTieredTranscodeWorkerPoolsAndKEDA(t *testing.T) {
 			wantEnv := map[string]string{
 				"VOD_USE_NVENC":               tc.useNVENC,
 				"TEMPORAL_TASK_QUEUE":         tc.taskQueue,
+				"TEMPORAL_NAMESPACE":          expectedTemporalNamespace,
 				"VOD_WORK_DIR":                "/scratch",
 				"VOD_MIN_FREE_BYTES":          "4294967296",
 				"VOD_MAX_SCRATCH_USAGE_RATIO": "0.85",
@@ -1017,6 +1034,162 @@ func TestTieredTranscodeWorkerPoolsAndKEDA(t *testing.T) {
 	}
 }
 
+func TestKEDAQueueNamespaceSemanticsAlignedWithCode(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const chartFile = "k8s/media-platform/templates/gpu-workers-keda.yaml"
+	docs := docsInFile(artifacts.yamlDocs, chartFile)
+
+	validQueues := make(map[string]bool)
+	for _, queue := range temporalcfg.ValidVodTaskQueues() {
+		validQueues[queue] = true
+	}
+	for _, required := range []string{
+		temporalcfg.VodTranscodeTaskQueue,
+		temporalcfg.VodTranscodeHQTaskQueue,
+		temporalcfg.VodTranscodeCPUTaskQueue,
+		temporalcfg.VodTranscodeGPUTaskQueue,
+	} {
+		if !validQueues[required] {
+			t.Fatalf("temporalcfg.ValidVodTaskQueues() missing %q", required)
+		}
+	}
+
+	deploymentEnvs := make(map[string]map[string]map[string]any)
+	for _, dep := range docsOfKind(docs, "Deployment") {
+		name, _ := lookup(dep.Doc, "metadata", "name")
+		nameStr, _ := name.(string)
+		env, _, ok := deploymentContainerEnv(dep.Doc)
+		if !ok || nameStr == "" {
+			continue
+		}
+		if _, hasTemporalQueue := env["TEMPORAL_TASK_QUEUE"]; hasTemporalQueue {
+			deploymentEnvs[nameStr] = env
+		}
+	}
+
+	for name, env := range deploymentEnvs {
+		queue := envValue(env, "TEMPORAL_TASK_QUEUE")
+		if !validQueues[queue] {
+			t.Errorf("Deployment %s TEMPORAL_TASK_QUEUE = %q, not in temporalcfg.ValidVodTaskQueues()", name, queue)
+		}
+		namespace := envValue(env, "TEMPORAL_NAMESPACE")
+		if namespace == "" {
+			t.Errorf("Deployment %s missing TEMPORAL_NAMESPACE", name)
+		} else if namespace != expectedTemporalNamespace {
+			t.Errorf("Deployment %s TEMPORAL_NAMESPACE = %q, want %q", name, namespace, expectedTemporalNamespace)
+		}
+	}
+
+	wantDeploymentQueues := map[string]string{
+		"transcode-worker": temporalcfg.VodTranscodeGPUTaskQueue,
+		"worker-fast-cpu":  temporalcfg.VodTranscodeCPUTaskQueue,
+		"worker-hq-gpu":    temporalcfg.VodTranscodeHQTaskQueue,
+	}
+	for name, want := range wantDeploymentQueues {
+		env, ok := deploymentEnvs[name]
+		if !ok {
+			t.Fatalf("Deployment %s missing Temporal env", name)
+		}
+		if got := envValue(env, "TEMPORAL_TASK_QUEUE"); got != want {
+			t.Errorf("Deployment %s TEMPORAL_TASK_QUEUE = %q, want %q", name, got, want)
+		}
+	}
+
+	sawTemporalTriggerFor := make(map[string]bool)
+	for _, so := range docsOfKind(docs, "ScaledObject") {
+		soName, _ := lookup(so.Doc, "metadata", "name")
+		target, _ := lookup(so.Doc, "spec", "scaleTargetRef", "name")
+		targetName, _ := target.(string)
+		triggersAny, ok := lookup(so.Doc, "spec", "triggers")
+		if !ok {
+			t.Errorf("ScaledObject %v missing spec.triggers", soName)
+			continue
+		}
+		triggers, ok := triggersAny.([]any)
+		if !ok {
+			t.Errorf("ScaledObject %v spec.triggers is not a list", soName)
+			continue
+		}
+		for _, triggerAny := range triggers {
+			trigger, ok := triggerAny.(map[string]any)
+			if !ok {
+				continue
+			}
+			typ, _ := lookup(trigger, "type")
+			metadataAny, _ := lookup(trigger, "metadata")
+			metadata, _ := metadataAny.(map[string]any)
+			switch typ {
+			case "temporal":
+				queue, _ := metadata["taskQueue"].(string)
+				if !validQueues[queue] {
+					t.Errorf("ScaledObject %v temporal taskQueue = %q, not in temporalcfg.ValidVodTaskQueues()", soName, queue)
+				}
+				namespace, _ := metadata["namespace"].(string)
+				if namespace == "" {
+					t.Errorf("ScaledObject %v temporal trigger missing metadata.namespace", soName)
+				} else if namespace != expectedTemporalNamespace {
+					t.Errorf("ScaledObject %v temporal metadata.namespace = %q, want %q", soName, namespace, expectedTemporalNamespace)
+				}
+				if env, ok := deploymentEnvs[targetName]; ok {
+					if got := envValue(env, "TEMPORAL_TASK_QUEUE"); got != queue {
+						t.Errorf("ScaledObject %v taskQueue %q does not match Deployment %s TEMPORAL_TASK_QUEUE %q", soName, queue, targetName, got)
+					}
+					if got := envValue(env, "TEMPORAL_NAMESPACE"); got != namespace {
+						t.Errorf("ScaledObject %v metadata.namespace %q does not match Deployment %s TEMPORAL_NAMESPACE %q", soName, namespace, targetName, got)
+					}
+				}
+				sawTemporalTriggerFor[targetName] = true
+			case "kafka":
+				topic, _ := metadata["topic"].(string)
+				if strings.TrimSpace(topic) == "vod.transcode.tasks" {
+					t.Errorf("ScaledObject %v still has Kafka trigger for non-existent topic %q", soName, topic)
+				}
+				if targetName == "transcode-worker" {
+					t.Errorf("ScaledObject %v must not configure a Kafka trigger for transcode-worker", soName)
+				}
+			}
+		}
+	}
+	for name := range wantDeploymentQueues {
+		if !sawTemporalTriggerFor[name] {
+			t.Errorf("Deployment %s missing temporal KEDA ScaledObject trigger", name)
+		}
+	}
+
+	for _, rel := range []string{chartFile, "k8s/media-platform/values.yaml"} {
+		if strings.Contains(artifacts.rawYAML[rel], "vod.transcode.tasks") {
+			t.Errorf("%s must not reference removed transcoding Kafka topic vod.transcode.tasks", rel)
+		}
+	}
+
+	valuesDocs := docsInFile(artifacts.yamlDocs, "k8s/media-platform/values.yaml")
+	if len(valuesDocs) == 0 {
+		t.Fatal("values.yaml did not yield a document")
+	}
+	values := valuesDocs[0].Doc
+	assertValueString := func(want string, keys ...string) {
+		t.Helper()
+		got, ok := lookup(values, keys...)
+		if !ok {
+			t.Fatalf("values.yaml missing %s", strings.Join(keys, "."))
+		}
+		if got != want {
+			t.Errorf("values.yaml %s = %v, want %q", strings.Join(keys, "."), got, want)
+		}
+	}
+	assertValueString(temporalcfg.VodTranscodeGPUTaskQueue, "keda", "transcodeWorker", "temporal", "taskQueue")
+	assertValueString(expectedTemporalNamespace, "keda", "transcodeWorker", "temporal", "namespace")
+	assertValueString(temporalcfg.VodTranscodeCPUTaskQueue, "keda", "workerFastCpu", "temporal", "taskQueue")
+	assertValueString(expectedTemporalNamespace, "keda", "workerFastCpu", "temporal", "namespace")
+	assertValueString(temporalcfg.VodTranscodeHQTaskQueue, "keda", "workerHqGpu", "temporal", "taskQueue")
+	assertValueString(expectedTemporalNamespace, "keda", "workerHqGpu", "temporal", "namespace")
+	assertValueString(temporalcfg.VodTranscodeCPUTaskQueue, "transcodeWorkers", "fastCpu", "taskQueue")
+	assertValueString(temporalcfg.VodTranscodeHQTaskQueue, "transcodeWorkers", "hqGpu", "taskQueue")
+	if _, ok := lookup(values, "keda", "transcodeWorker", "kafka"); ok {
+		t.Error("values.yaml keda.transcodeWorker must not configure a kafka trigger")
+	}
+}
+
 func mustLookup(t *testing.T, v any, keys ...string) any {
 	t.Helper()
 	got, ok := lookup(v, keys...)
@@ -1059,6 +1232,15 @@ func deploymentContainerEnv(doc map[string]any) (map[string]map[string]any, map[
 		}
 	}
 	return env, container, true
+}
+
+func envValue(env map[string]map[string]any, name string) string {
+	item, ok := env[name]
+	if !ok {
+		return ""
+	}
+	val, _ := item["value"].(string)
+	return val
 }
 
 func envUsesSecretKeyRef(item map[string]any) bool {

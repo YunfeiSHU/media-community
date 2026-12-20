@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/media-project/media-project/pkg/media/temporalcfg"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -19,9 +20,9 @@ const (
 	// AssembleCMAFActivityName concatenates encoded chunks into CMAF renditions.
 	AssembleCMAFActivityName = "AssembleCMAFActivity"
 	// VodTranscodeCPUTaskQueue is the task queue for CPU transcode workers.
-	VodTranscodeCPUTaskQueue = "vod-transcode-cpu"
+	VodTranscodeCPUTaskQueue = temporalcfg.VodTranscodeCPUTaskQueue
 	// VodTranscodeGPUTaskQueue is the task queue for NVENC GPU transcode workers.
-	VodTranscodeGPUTaskQueue = "vod-transcode-gpu"
+	VodTranscodeGPUTaskQueue = temporalcfg.VodTranscodeGPUTaskQueue
 )
 
 // EncodeChunkTaskQueue optionally routes EncodeChunkActivity to a dedicated

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
+	"github.com/media-project/media-project/pkg/media/temporalcfg"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -20,6 +21,7 @@ type TemporalWorkerServer struct {
 	client  client.Client
 	workers []worker.Worker
 	taskQ   string
+	ns      string
 	stopOne sync.Once
 	stopCh  chan struct{}
 }
@@ -33,9 +35,10 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 	if strings.TrimSpace(taskQueue) == "" {
 		taskQueue = biz.VodTranscodeTaskQueue
 	}
-	sdkClient, err := client.Dial(client.Options{HostPort: addr})
+	dialOpts := buildTemporalWorkerClientOptions(addr)
+	sdkClient, err := client.Dial(dialOpts)
 	if err != nil {
-		return nil, fmt.Errorf("temporal worker: dial %s: %w", addr, err)
+		return nil, fmt.Errorf("temporal worker: dial %s (namespace %s): %w", addr, dialOpts.Namespace, err)
 	}
 	act := NewVodTranscodeActivity()
 	distAct := NewDistributedTranscodeActivities()
@@ -69,8 +72,16 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		client:  sdkClient,
 		workers: workers,
 		taskQ:   taskQueue,
+		ns:      dialOpts.Namespace,
 		stopCh:  make(chan struct{}),
 	}, nil
+}
+
+func buildTemporalWorkerClientOptions(addr string) client.Options {
+	return client.Options{
+		HostPort:  addr,
+		Namespace: temporalcfg.ResolveTemporalNamespace(),
+	}
 }
 
 func registerReportActivities(w worker.Worker, act *VodTranscodeActivity) {

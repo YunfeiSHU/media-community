@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,6 +20,291 @@ import (
 
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 )
+
+const (
+	// MaxConcatAVDriftMs is the maximum tolerated audio/video drift at a
+	// distributed GOP concatenation boundary. The NFR requires drift strictly
+	// below this threshold.
+	MaxConcatAVDriftMs = 20.0
+
+	concatBoundaryEpsilonMs = 1e-6
+)
+
+// ChunkBoundaryTiming captures the video/audio timeline intervals of one GOP
+// chunk (or a completed concatenated rendition) probed from ffprobe JSON.
+// Timestamps are in milliseconds. For multi-chunk validation each chunk should
+// be placed on the assembled timeline (see WithOffset) so adjacency/overlap and
+// cumulative A/V drift can be verified.
+type ChunkBoundaryTiming struct {
+	Index               int     `json:"index"`
+	VideoStartMs        float64 `json:"video_start_ms"`
+	VideoEndMs          float64 `json:"video_end_ms"`
+	AudioStartMs        float64 `json:"audio_start_ms"`
+	AudioEndMs          float64 `json:"audio_end_ms"`
+	ContainerDurationMs float64 `json:"container_duration_ms,omitempty"`
+}
+
+// VideoDurationMs returns the chunk video duration in milliseconds.
+func (c ChunkBoundaryTiming) VideoDurationMs() float64 {
+	return c.VideoEndMs - c.VideoStartMs
+}
+
+// AudioDurationMs returns the chunk audio duration in milliseconds.
+func (c ChunkBoundaryTiming) AudioDurationMs() float64 {
+	return c.AudioEndMs - c.AudioStartMs
+}
+
+// HasAudio reports whether the timing carries an audio stream interval.
+func (c ChunkBoundaryTiming) HasAudio() bool {
+	return c.AudioStartMs != 0 || c.AudioEndMs != 0
+}
+
+// WithOffset returns a copy of the timing shifted by offsetMs on both streams.
+// Absent audio intervals stay absent.
+func (c ChunkBoundaryTiming) WithOffset(offsetMs float64) ChunkBoundaryTiming {
+	out := c
+	out.VideoStartMs += offsetMs
+	out.VideoEndMs += offsetMs
+	if c.HasAudio() {
+		out.AudioStartMs += offsetMs
+		out.AudioEndMs += offsetMs
+	}
+	return out
+}
+
+type ffprobeTimingSeconds struct {
+	Value float64
+	Set   bool
+}
+
+func (v *ffprobeTimingSeconds) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	if strings.HasPrefix(raw, `"`) && strings.HasSuffix(raw, `"`) {
+		raw = strings.Trim(raw, `"`)
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.EqualFold(raw, "N/A") {
+		return nil
+	}
+	seconds, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fmt.Errorf("invalid ffprobe timing %q: %w", raw, err)
+	}
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return fmt.Errorf("non-finite ffprobe timing %q", raw)
+	}
+	v.Value = seconds
+	v.Set = true
+	return nil
+}
+
+type ffprobeStreamTimingJSON struct {
+	CodecType string               `json:"codec_type"`
+	StartTime ffprobeTimingSeconds `json:"start_time"`
+	Duration  ffprobeTimingSeconds `json:"duration"`
+}
+
+type ffprobeChunkTimingJSON struct {
+	Streams []ffprobeStreamTimingJSON `json:"streams"`
+	Format  struct {
+		StartTime ffprobeTimingSeconds `json:"start_time"`
+		Duration  ffprobeTimingSeconds `json:"duration"`
+	} `json:"format"`
+}
+
+// ParseChunkBoundaryTimingFromFFprobeJSON parses the JSON output of
+//
+//	ffprobe -v error -show_entries \
+//	  stream=codec_type,start_time,duration:format=start_time,duration \
+//	  -of json <media>
+//
+// into a ChunkBoundaryTiming expressed in milliseconds. The returned timestamps
+// are local to the probed media; callers append chunks and shift them with
+// WithOffset to validate a concatenated timeline.
+func ParseChunkBoundaryTimingFromFFprobeJSON(output string, index int) (ChunkBoundaryTiming, error) {
+	var parsed ffprobeChunkTimingJSON
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &parsed); err != nil {
+		return ChunkBoundaryTiming{}, fmt.Errorf("parse ffprobe timing json: %w", err)
+	}
+
+	var videoStream, audioStream *ffprobeStreamTimingJSON
+	for i := range parsed.Streams {
+		stream := &parsed.Streams[i]
+		switch strings.ToLower(strings.TrimSpace(stream.CodecType)) {
+		case "video":
+			if videoStream == nil {
+				videoStream = stream
+			}
+		case "audio":
+			if audioStream == nil {
+				audioStream = stream
+			}
+		}
+	}
+	if videoStream == nil {
+		return ChunkBoundaryTiming{}, fmt.Errorf("parse ffprobe timing json: no video stream found")
+	}
+
+	resolveStart := func(stream *ffprobeStreamTimingJSON) float64 {
+		if stream.StartTime.Set {
+			return stream.StartTime.Value
+		}
+		if parsed.Format.StartTime.Set {
+			return parsed.Format.StartTime.Value
+		}
+		return 0
+	}
+	resolveDuration := func(stream *ffprobeStreamTimingJSON) float64 {
+		if stream.Duration.Set && stream.Duration.Value > 0 {
+			return stream.Duration.Value
+		}
+		if parsed.Format.Duration.Set && parsed.Format.Duration.Value > 0 {
+			return parsed.Format.Duration.Value
+		}
+		return 0
+	}
+
+	videoStartSec := resolveStart(videoStream)
+	videoDurationSec := resolveDuration(videoStream)
+	if videoDurationSec <= 0 {
+		return ChunkBoundaryTiming{}, fmt.Errorf("parse ffprobe timing json: video stream has no positive duration")
+	}
+
+	timing := ChunkBoundaryTiming{
+		Index:        index,
+		VideoStartMs: videoStartSec * 1000,
+		VideoEndMs:   (videoStartSec + videoDurationSec) * 1000,
+	}
+	if audioStream != nil {
+		audioStartSec := resolveStart(audioStream)
+		audioDurationSec := resolveDuration(audioStream)
+		if audioDurationSec <= 0 {
+			return ChunkBoundaryTiming{}, fmt.Errorf("parse ffprobe timing json: audio stream has no positive duration")
+		}
+		timing.AudioStartMs = audioStartSec * 1000
+		timing.AudioEndMs = (audioStartSec + audioDurationSec) * 1000
+	}
+
+	if parsed.Format.Duration.Set && parsed.Format.Duration.Value > 0 {
+		timing.ContainerDurationMs = parsed.Format.Duration.Value * 1000
+	} else {
+		containerEnd := math.Max(timing.VideoEndMs, timing.AudioEndMs)
+		containerStart := math.Min(timing.VideoStartMs, timing.AudioStartMs)
+		if timing.ContainerDurationMs <= 0 {
+			timing.ContainerDurationMs = math.Max(0, containerEnd-containerStart)
+		}
+	}
+	return timing, nil
+}
+
+// ValidateConcatBoundarySync verifies that the provided chunk boundaries have
+// monotonic, non-overlapping video/audio PTS without large gaps, and that both
+// per-boundary A/V duration drift and cumulative A/V sync drift stay strictly
+// below maxDriftMs. When maxDriftMs is non-positive it defaults to
+// MaxConcatAVDriftMs.
+func ValidateConcatBoundarySync(chunks []ChunkBoundaryTiming, maxDriftMs float64) error {
+	if len(chunks) == 0 {
+		return fmt.Errorf("concat boundary sync: at least one chunk timing is required")
+	}
+	if math.IsNaN(maxDriftMs) || math.IsInf(maxDriftMs, 0) || maxDriftMs <= 0 {
+		maxDriftMs = MaxConcatAVDriftMs
+	}
+
+	audioPresence := -1
+	for i, chunk := range chunks {
+		for _, field := range []struct {
+			name  string
+			value float64
+		}{
+			{"video_start_ms", chunk.VideoStartMs},
+			{"video_end_ms", chunk.VideoEndMs},
+			{"audio_start_ms", chunk.AudioStartMs},
+			{"audio_end_ms", chunk.AudioEndMs},
+		} {
+			if math.IsNaN(field.value) || math.IsInf(field.value, 0) {
+				return fmt.Errorf("concat boundary sync: chunk[%d] %s is not finite", i, field.name)
+			}
+		}
+		if chunk.VideoStartMs < 0 {
+			return fmt.Errorf("concat boundary sync: chunk[%d] has negative video PTS %.3fms", i, chunk.VideoStartMs)
+		}
+		if chunk.VideoEndMs <= chunk.VideoStartMs {
+			return fmt.Errorf("concat boundary sync: chunk[%d] has non-monotonic/negative video interval [%.3fms, %.3fms]",
+				i, chunk.VideoStartMs, chunk.VideoEndMs)
+		}
+		hasAudio := chunk.HasAudio()
+		if hasAudio {
+			if chunk.AudioStartMs < 0 {
+				return fmt.Errorf("concat boundary sync: chunk[%d] has negative audio PTS %.3fms", i, chunk.AudioStartMs)
+			}
+			if chunk.AudioEndMs <= chunk.AudioStartMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] has non-monotonic/negative audio interval [%.3fms, %.3fms]",
+					i, chunk.AudioStartMs, chunk.AudioEndMs)
+			}
+		}
+		presence := 0
+		if hasAudio {
+			presence = 1
+		}
+		if audioPresence == -1 {
+			audioPresence = presence
+		} else if audioPresence != presence {
+			return fmt.Errorf("concat boundary sync: chunk[%d] audio presence is inconsistent with previous chunks", i)
+		}
+	}
+	audioPresent := audioPresence == 1
+
+	var prevVideoEndMs, prevAudioEndMs, cumulativeDriftMs float64
+	for i, chunk := range chunks {
+		videoDurationMs := chunk.VideoDurationMs()
+		if i > 0 {
+			if chunk.VideoStartMs < prevVideoEndMs-concatBoundaryEpsilonMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] video PTS overlaps or regresses: start %.3fms < previous end %.3fms",
+					i, chunk.VideoStartMs, prevVideoEndMs)
+			}
+			if gapMs := chunk.VideoStartMs - prevVideoEndMs; gapMs >= maxDriftMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] video PTS gap %.3fms exceeds threshold %.3fms",
+					i, gapMs, maxDriftMs)
+			}
+		}
+		if audioPresent {
+			audioDurationMs := chunk.AudioDurationMs()
+			if i > 0 {
+				if chunk.AudioStartMs < prevAudioEndMs-concatBoundaryEpsilonMs {
+					return fmt.Errorf("concat boundary sync: chunk[%d] audio PTS overlaps or regresses: start %.3fms < previous end %.3fms",
+						i, chunk.AudioStartMs, prevAudioEndMs)
+				}
+				if gapMs := chunk.AudioStartMs - prevAudioEndMs; gapMs >= maxDriftMs {
+					return fmt.Errorf("concat boundary sync: chunk[%d] audio PTS gap %.3fms exceeds threshold %.3fms",
+						i, gapMs, maxDriftMs)
+				}
+			}
+			boundaryDriftMs := math.Abs(videoDurationMs - audioDurationMs)
+			if boundaryDriftMs >= maxDriftMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] A/V duration drift %.3fms at boundary must be < %.3fms",
+					i, boundaryDriftMs, maxDriftMs)
+			}
+			cumulativeDriftMs += videoDurationMs - audioDurationMs
+			if math.Abs(cumulativeDriftMs) >= maxDriftMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] cumulative A/V drift %.3fms must be < %.3fms",
+					i, cumulativeDriftMs, maxDriftMs)
+			}
+			endDriftMs := math.Abs(chunk.VideoEndMs - chunk.AudioEndMs)
+			if endDriftMs >= maxDriftMs {
+				return fmt.Errorf("concat boundary sync: chunk[%d] A/V end PTS drift %.3fms must be < %.3fms",
+					i, endDriftMs, maxDriftMs)
+			}
+		}
+		prevVideoEndMs = chunk.VideoEndMs
+		if audioPresent {
+			prevAudioEndMs = chunk.AudioEndMs
+		}
+	}
+	return nil
+}
 
 // KeyframePacket represents one video packet returned by ffprobe when probing
 // the GOP index of a source video.
@@ -212,6 +498,14 @@ func BuildChunkEncodeArgs(inputURL, outPath string, chunk biz.GOPChunkSpec, rung
 	default:
 		args = append(args, "-c:v", "libx264", "-preset", preset)
 	}
+	args = append(args, "-flags", "+cgop")
+	if !useNVENC {
+		if hevc {
+			args = append(args, "-x265-params", "open-gop=0")
+		} else {
+			args = append(args, "-x264-params", "open-gop=0")
+		}
+	}
 	if rung.Height > 0 {
 		args = append(args, "-vf", fmt.Sprintf("scale=-2:%d", rung.Height))
 	}
@@ -245,6 +539,7 @@ func BuildConcatCMAFArgs(concatListPath string, rung biz.DistributedRungSpec) []
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "concat", "-safe", "0", "-i", concatListPath,
 		"-c", "copy",
+		"-avoid_negative_ts", "make_zero",
 	}
 	args = append(args,
 		"-f", "hls",
@@ -335,6 +630,30 @@ func (a *DistributedTranscodeActivities) runProbe(ctx context.Context, args ...s
 		return out, fmt.Errorf("ffprobe failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return out, nil
+}
+
+func (a *DistributedTranscodeActivities) probeChunkBoundaryTiming(ctx context.Context, mediaPath string, index int) (ChunkBoundaryTiming, error) {
+	out, err := a.runProbe(ctx,
+		"-v", "error",
+		"-show_entries", "stream=codec_type,start_time,duration:format=start_time,duration",
+		"-of", "json",
+		mediaPath,
+	)
+	if err != nil {
+		return ChunkBoundaryTiming{}, err
+	}
+	return ParseChunkBoundaryTimingFromFFprobeJSON(string(out), index)
+}
+
+func (a *DistributedTranscodeActivities) validateConcatOutputSync(ctx context.Context, playlistPath, quality string) error {
+	timing, err := a.probeChunkBoundaryTiming(ctx, playlistPath, 0)
+	if err != nil {
+		return fmt.Errorf("assemble cmaf: probe rung %s output timing: %w", quality, err)
+	}
+	if err := ValidateConcatBoundarySync([]ChunkBoundaryTiming{timing}, MaxConcatAVDriftMs); err != nil {
+		return fmt.Errorf("assemble cmaf: rung %s post-concat boundary validation: %w", quality, err)
+	}
+	return nil
 }
 
 func effectiveRawBucket(cfg VODPipelineConfig) string {
@@ -726,6 +1045,8 @@ func (a *DistributedTranscodeActivities) assembleCMAF(ctx context.Context, input
 		}
 
 		var concat strings.Builder
+		chunkTimings := make([]ChunkBoundaryTiming, 0, len(chunks))
+		var timelineOffsetMs float64
 		for _, chunk := range chunks {
 			objectKey := resolveChunkObjectKey(chunk, tmpBucket, videoID, quality)
 			destPath := filepath.Join(partDir, fmt.Sprintf("chunk_%04d.mp4", chunk.Index))
@@ -736,9 +1057,22 @@ func (a *DistributedTranscodeActivities) assembleCMAF(ctx context.Context, input
 			if statErr != nil || stat.IsDir() || stat.Size() == 0 {
 				return fmt.Errorf("assemble cmaf: downloaded chunk %s/%s is empty", tmpBucket, objectKey)
 			}
+			localTiming, probeErr := a.probeChunkBoundaryTiming(ctx, destPath, chunk.Index)
+			if probeErr != nil {
+				return fmt.Errorf("assemble cmaf: probe chunk %s/%s timing: %w", tmpBucket, objectKey, probeErr)
+			}
+			chunkTimings = append(chunkTimings, localTiming.WithOffset(timelineOffsetMs))
+			advanceMs := localTiming.ContainerDurationMs
+			if advanceMs <= 0 {
+				advanceMs = math.Max(localTiming.VideoEndMs, localTiming.AudioEndMs)
+			}
+			timelineOffsetMs += advanceMs
 			if _, err := fmt.Fprintf(&concat, "file '%s'\n", escapeConcatPath(filepath.ToSlash(destPath))); err != nil {
 				return fmt.Errorf("assemble cmaf: write concat entry for %s: %w", quality, err)
 			}
+		}
+		if err := ValidateConcatBoundarySync(chunkTimings, MaxConcatAVDriftMs); err != nil {
+			return fmt.Errorf("assemble cmaf: rung %s pre-concat boundary validation: %w", quality, err)
 		}
 		concatListPath := filepath.Join(partDir, "concat.txt")
 		if err := os.WriteFile(concatListPath, []byte(concat.String()), 0o644); err != nil {
@@ -746,6 +1080,9 @@ func (a *DistributedTranscodeActivities) assembleCMAF(ctx context.Context, input
 		}
 		if _, err := runner.RunInDir(ctx, outRoot, BuildConcatCMAFArgs(concatListPath, rung)...); err != nil {
 			return fmt.Errorf("assemble cmaf: package rung %s: %w", quality, err)
+		}
+		if err := a.validateConcatOutputSync(ctx, filepath.Join(rungOutDir, "index.m3u8"), quality); err != nil {
+			return err
 		}
 	}
 

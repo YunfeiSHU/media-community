@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/media-project/media-project/app/media-vod/internal/biz"
+	"github.com/media-project/media-project/pkg/media/temporalcfg"
 	"go.temporal.io/sdk/client"
 )
 
@@ -15,13 +16,13 @@ const (
 	// VodTranscodeWorkflowName is the Temporal workflow type shared with transcode-worker.
 	VodTranscodeWorkflowName = "VodTranscodeWorkflow"
 	// VodTranscodeTaskQueue is the Temporal task queue consumed by transcode-worker.
-	VodTranscodeTaskQueue = "vod-transcode"
+	VodTranscodeTaskQueue = temporalcfg.VodTranscodeTaskQueue
 	// VodFastPublishWorkflowName is the stage-1 fast-publish workflow type.
 	VodFastPublishWorkflowName = "VodFastPublishWorkflow"
 	// VodHeatUpgradeWorkflowName is the stage-2 heat upgrade workflow type.
 	VodHeatUpgradeWorkflowName = "VodHeatUpgradeWorkflow"
 	// VodTranscodeHQTaskQueue is the low-priority task queue for stage-2 HQ transcoding.
-	VodTranscodeHQTaskQueue = "vod-transcode-hq"
+	VodTranscodeHQTaskQueue = temporalcfg.VodTranscodeHQTaskQueue
 	// VodDistributedTranscodeWorkflowName is the GOP-sliced distributed transcode workflow type.
 	VodDistributedTranscodeWorkflowName = "VodDistributedTranscodeWorkflow"
 )
@@ -101,6 +102,7 @@ func (i *VodTranscodeInput) UnmarshalJSON(data []byte) error {
 type TemporalWorkflowClient struct {
 	sdk                  client.Client
 	taskQueue            string
+	namespace            string
 	tieredTranscode      bool
 	distributedTranscode bool
 	fallback             *LocalTemporalClient
@@ -117,8 +119,10 @@ func NewTemporalWorkflowClient() (*TemporalWorkflowClient, error) {
 	if taskQueue == "" {
 		taskQueue = VodTranscodeTaskQueue
 	}
+	dialOpts := buildTemporalClientOptions(addr)
 	c := &TemporalWorkflowClient{
 		taskQueue:            taskQueue,
+		namespace:            dialOpts.Namespace,
 		tieredTranscode:      tieredTranscodeEnabled(),
 		distributedTranscode: distributedTranscodeEnabled(),
 	}
@@ -126,12 +130,19 @@ func NewTemporalWorkflowClient() (*TemporalWorkflowClient, error) {
 		c.fallback = NewLocalTemporalClient()
 		return c, nil
 	}
-	sdkClient, err := client.Dial(client.Options{HostPort: addr})
+	sdkClient, err := client.Dial(dialOpts)
 	if err != nil {
-		return nil, fmt.Errorf("temporal: dial %s: %w", addr, err)
+		return nil, fmt.Errorf("temporal: dial %s (namespace %s): %w", addr, dialOpts.Namespace, err)
 	}
 	c.sdk = sdkClient
 	return c, nil
+}
+
+func buildTemporalClientOptions(addr string) client.Options {
+	return client.Options{
+		HostPort:  addr,
+		Namespace: temporalcfg.ResolveTemporalNamespace(),
+	}
 }
 
 // NewTemporalWorkflowClientWithClient wraps an injected Temporal SDK client.
@@ -142,6 +153,7 @@ func NewTemporalWorkflowClientWithClient(sdkClient client.Client, taskQueue stri
 	return &TemporalWorkflowClient{
 		sdk:                  sdkClient,
 		taskQueue:            taskQueue,
+		namespace:            temporalcfg.ResolveTemporalNamespace(),
 		tieredTranscode:      tieredTranscodeEnabled(),
 		distributedTranscode: distributedTranscodeEnabled(),
 	}

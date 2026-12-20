@@ -73,7 +73,7 @@ spec:
             - name: TEMPORAL_NAMESPACE
               value: vod-pipeline
             - name: TEMPORAL_TASK_QUEUE
-              value: transcode-gpu
+              value: vod-transcode-gpu
             - name: OSS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
@@ -312,14 +312,10 @@ spec:
       metadata:
         endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
         namespace: vod-pipeline
-        taskQueue: transcode-gpu
+        taskQueue: vod-transcode-gpu
         targetBacklog: "20"
-    - type: kafka
-      metadata:
-        bootstrapServers: kafka-bootstrap.media-platform.svc.cluster.local:9092
-        topic: vod.transcode.tasks
-        consumerGroup: transcode-worker-gpu
-        lagThreshold: "50"
+    # Transcode tasks are dispatched exclusively through Temporal; the legacy
+    # Kafka trigger was removed because no transcode topic/consumer exists.
   advanced:
     restoreToOriginalReplicaCount: false
     horizontalPodAutoscalerConfig:
@@ -406,7 +402,7 @@ spec:
             - name: TEMPORAL_NAMESPACE
               value: vod-pipeline
             - name: TEMPORAL_TASK_QUEUE
-              value: vod-transcode
+              value: vod-transcode-cpu
             - name: VOD_WORK_DIR
               value: /scratch
             - name: VOD_MIN_FREE_BYTES
@@ -520,7 +516,7 @@ spec:
       metadata:
         endpoint: temporal-frontend.media-platform.svc.cluster.local:7233
         namespace: vod-pipeline
-        taskQueue: vod-transcode
+        taskQueue: vod-transcode-cpu
         targetBacklog: "20"
   advanced:
     restoreToOriginalReplicaCount: false
