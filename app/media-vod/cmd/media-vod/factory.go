@@ -16,8 +16,8 @@ import (
 var (
 	newPostgresVodRepo        = data.NewPostgresVodRepoWithDSN
 	newTemporalWorkflowClient = data.NewTemporalWorkflowClient
-	newContentAuditor         = func() moderation.ContentAuditor {
-		return moderation.NewRuleContentAuditor(moderation.NewTrieFilter(nil))
+	newContentAuditor = func() moderation.ContentAuditor {
+		return moderation.NewRuleContentAuditor(moderation.NewTrieFilter(moderation.LoadSensitiveWordsFromEnv()))
 	}
 )
 

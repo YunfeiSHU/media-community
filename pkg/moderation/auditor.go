@@ -3,6 +3,7 @@ package moderation
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -45,6 +46,42 @@ type ContentAuditor interface {
 // model labels) and returns any detected risk labels.
 type FrameRiskDetector interface {
 	DetectFrameRisks(ctx context.Context, input MediaAuditInput) ([]string, error)
+}
+
+var defaultSensitiveWords = []string{
+	// Porn / sexual violence
+	"porn", "pornography", "nsfw", "nude", "nudity", "explicit",
+	"色情", "涉黄", "裸露", "裸体", "黄图", "强暴", "强奸",
+	// Violence / gore / terrorism
+	"violence", "gore", "bloody", "terrorist",
+	"暴力", "血腥", "凶杀", "暴恐", "恐怖袭击",
+	// Gambling / drugs / fraud
+	"赌博", "博彩", "毒品", "吸毒", "诈骗", "违禁词", "敏感词",
+}
+
+// DefaultSensitiveWords returns a fresh copy of the built-in compliance
+// baseline dictionary used by production moderation when no external dictionary
+// service is configured.
+func DefaultSensitiveWords() []string {
+	out := make([]string, len(defaultSensitiveWords))
+	copy(out, defaultSensitiveWords)
+	return out
+}
+
+// LoadSensitiveWordsFromEnv returns DefaultSensitiveWords merged with any
+// comma-separated extra terms specified in MODERATION_SENSITIVE_WORDS.
+func LoadSensitiveWordsFromEnv() []string {
+	words := DefaultSensitiveWords()
+	extra := strings.TrimSpace(os.Getenv("MODERATION_SENSITIVE_WORDS"))
+	if extra == "" {
+		return words
+	}
+	for _, item := range strings.Split(extra, ",") {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			words = append(words, trimmed)
+		}
+	}
+	return words
 }
 
 // RuleFrameRiskDetector is the built-in label/path keyword detector used when
