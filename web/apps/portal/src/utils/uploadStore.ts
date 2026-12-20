@@ -101,6 +101,52 @@ export function upsertUploadedVideo(
   return next;
 }
 
+/**
+ * Reconcile locally cached upload records against the authoritative backend
+ * video list so deleted or cancelled backend records never linger forever as
+ * ghost "transcoding" cards.
+ */
+export function reconcileUploadedVideos(
+  backendVideos: readonly VideoAsset[],
+  options: {
+    preserveVideoId?: string;
+    isCompleteList?: boolean;
+    storage?: StorageLike | null;
+  } = {},
+): UploadedVideoRecord[] {
+  const storage = options.storage !== undefined ? options.storage : getSafeStorage();
+  const existing = readUploadedVideos(storage);
+  if (existing.length === 0) {
+    return existing;
+  }
+  const byId = new Map<string, VideoAsset>();
+  for (const video of backendVideos) {
+    if (video.videoId) {
+      byId.set(video.videoId, video);
+    }
+  }
+  const preserveId = (options.preserveVideoId ?? '').trim();
+  const pruneMissing = options.isCompleteList !== false;
+  const next: UploadedVideoRecord[] = [];
+  for (const item of existing) {
+    const remote = byId.get(item.videoId);
+    if (remote) {
+      next.push({
+        ...item,
+        title: remote.title || item.title,
+        status: remote.status !== 'unknown' ? remote.status : item.status,
+        drmEnabled: remote.drmEnabled,
+      });
+      continue;
+    }
+    if (!pruneMissing || (preserveId !== '' && item.videoId === preserveId)) {
+      next.push(item);
+    }
+  }
+  writeUploadedVideos(next, storage);
+  return next;
+}
+
 export function uploadedRecordToVideoAsset(record: UploadedVideoRecord): VideoAsset {
   return {
     videoId: record.videoId,

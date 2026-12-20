@@ -21,6 +21,7 @@ import { buildVodPath } from '../lib/routes.ts';
 import type { UploadedVideoRecord } from '../utils/uploadStore.ts';
 import {
   readUploadedVideos,
+  reconcileUploadedVideos,
   uploadedRecordToVideoAsset,
   upsertUploadedVideo,
 } from '../utils/uploadStore.ts';
@@ -100,6 +101,7 @@ export function VodUploadStudioPage({
   const { toasts, push, dismiss } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const activeVideoIdRef = useRef('');
   const abortControllerRef = useRef<AbortController | null>(null);
   const uploadContextRef = useRef<{
     videoId: string;
@@ -146,6 +148,10 @@ export function VodUploadStudioPage({
   const [libraryLoading, setLibraryLoading] = useState(true);
   const [libraryError, setLibraryError] = useState<string | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+
+  useEffect(() => {
+    activeVideoIdRef.current = activeVideoId;
+  }, [activeVideoId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -212,7 +218,14 @@ export function VodUploadStudioPage({
       if (!mountedRef.current) {
         return;
       }
-      setBackendVideos(normalizeListVodVideos(raw).videos);
+      const listResult = normalizeListVodVideos(raw);
+      setBackendVideos(listResult.videos);
+      setUploadedRecords(
+        reconcileUploadedVideos(listResult.videos, {
+          preserveVideoId: activeVideoIdRef.current,
+          isCompleteList: listResult.page.total <= listResult.videos.length,
+        }),
+      );
       setLibraryError(null);
     } catch (error) {
       if (!mountedRef.current) {
@@ -357,20 +370,20 @@ export function VodUploadStudioPage({
         if (cancelled || !mountedRef.current) {
           return;
         }
-        const videos = normalizeListVodVideos(raw).videos;
+        const listResult = normalizeListVodVideos(raw);
+        const videos = listResult.videos;
         setBackendVideos(videos);
+        setUploadedRecords(
+          reconcileUploadedVideos(videos, {
+            preserveVideoId: activeVideoId,
+            isCompleteList: listResult.page.total <= videos.length,
+          }),
+        );
         setLibraryError(null);
         const target = videos.find((video) => video.videoId === activeVideoId);
         if (target) {
           setPipelineProgress(statusToPipelinePercent(target.status));
           setCurrentVideoStatus(target.status);
-          setUploadedRecords((prev) => {
-            const current = prev.find((item) => item.videoId === activeVideoId);
-            if (!current || current.status === target.status) {
-              return prev;
-            }
-            return upsertUploadedVideo({ ...current, status: target.status });
-          });
           if (target.status === 'ready') {
             finished = true;
             setUploadError(null);
@@ -468,6 +481,7 @@ export function VodUploadStudioPage({
     setUploadProgress(0);
     setPipelineProgress(0);
     setWorkflowId('');
+    activeVideoIdRef.current = '';
     setActiveVideoId('');
     setInstantHit(false);
     setUploadMode(null);
@@ -529,6 +543,7 @@ export function VodUploadStudioPage({
       return;
     }
     setInstantHit(uploadSession.instantHit);
+    activeVideoIdRef.current = uploadSession.videoId;
     setActiveVideoId(uploadSession.videoId);
     const record: UploadedVideoRecord = {
       videoId: uploadSession.videoId,
