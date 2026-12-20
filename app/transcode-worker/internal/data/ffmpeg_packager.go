@@ -341,24 +341,45 @@ func InjectClearKeyHLSKeyTags(cmafDir, keyIDHex string) error {
 		if !strings.Contains(content, "#EXT-X-KEY:METHOD=SAMPLE-AES") {
 			return nil
 		}
-		if strings.Contains(content, `KEYFORMAT="org.w3.clearkey"`) {
+		hasClearKey := strings.Contains(content, `KEYFORMAT="org.w3.clearkey"`)
+		hasIdentity := strings.Contains(content, `KEYFORMAT="identity"`)
+		if hasClearKey && !hasIdentity {
 			return nil
 		}
 		lines := strings.Split(content, "\n")
-		injected := make([]string, 0, len(lines)+1)
-		changed := false
+		filtered := make([]string, 0, len(lines)+1)
+		lastKeyIdx := -1
+		usesCRLF := false
+		removedIdentity := false
 		for _, line := range lines {
-			injected = append(injected, line)
 			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && strings.Contains(trimmed, "METHOD=SAMPLE-AES") {
-				// Preserve the original line ending style for CRLF playlists.
-				if strings.HasSuffix(line, "\r") {
-					injected = append(injected, clearKeyTag+"\r")
-				} else {
-					injected = append(injected, clearKeyTag)
-				}
-				changed = true
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && strings.Contains(trimmed, `KEYFORMAT="identity"`) {
+				// Shaka Packager emits KEYFORMAT="identity" with URI="skd://..." when
+				// Common protection system is enabled. hls.js tries to XHR-fetch
+				// identity key URIs directly and fails with keyLoadError on skd://.
+				removedIdentity = true
+				continue
 			}
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && strings.Contains(trimmed, "METHOD=SAMPLE-AES") {
+				lastKeyIdx = len(filtered)
+				if strings.HasSuffix(line, "\r") {
+					usesCRLF = true
+				}
+			}
+			filtered = append(filtered, line)
+		}
+		changed := removedIdentity
+		if !hasClearKey && lastKeyIdx >= 0 {
+			tagLine := clearKeyTag
+			if usesCRLF {
+				tagLine += "\r"
+			}
+			injected := make([]string, 0, len(filtered)+1)
+			injected = append(injected, filtered[:lastKeyIdx+1]...)
+			injected = append(injected, tagLine)
+			injected = append(injected, filtered[lastKeyIdx+1:]...)
+			filtered = injected
+			changed = true
 		}
 		if !changed {
 			return nil
@@ -367,7 +388,7 @@ func InjectClearKeyHLSKeyTags(cmafDir, keyIDHex string) error {
 		if stat, statErr := entry.Info(); statErr == nil {
 			perm = stat.Mode().Perm()
 		}
-		if err := os.WriteFile(path, []byte(strings.Join(injected, "\n")), perm); err != nil {
+		if err := os.WriteFile(path, []byte(strings.Join(filtered, "\n")), perm); err != nil {
 			return fmt.Errorf("clearkey hls injection: write %s: %w", path, err)
 		}
 		return nil

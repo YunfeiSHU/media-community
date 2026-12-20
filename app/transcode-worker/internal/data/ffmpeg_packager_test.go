@@ -189,7 +189,9 @@ func TestInjectClearKeyHLSKeyTags_IdempotentAndSkipsMaster(t *testing.T) {
 	keyIDHex, _ := DeriveProductionDRMKeys("vid_inject_req86")
 	const masterContent = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\nv0.m3u8\n"
 	videoPlaylist := "#EXTM3U\n#EXT-X-VERSION:7\n" +
-		"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://video\",KEYID=0x" + keyIDHex + ",IV=0x01\n" +
+		"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://" + keyIDHex + "\",IV=0x01,KEYFORMAT=\"identity\"\n" +
+		"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,AAAA\",KEYID=0x" + keyIDHex + ",IV=0x01,KEYFORMAT=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"\n" +
+		"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://" + keyIDHex + "\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n" +
 		"#EXTINF:6.000,\nv0_00001.m4s\n"
 	audioPlaylist := "#EXTM3U\r\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://audio\",KEYID=0x" + keyIDHex + ",IV=0x02\r\n#EXTINF:6.000,\r\na0_00001.m4s\r\n"
 	const plainPlaylist = "#EXTM3U\n#EXTINF:6.000,\nv1_00001.m4s\n"
@@ -219,6 +221,9 @@ func TestInjectClearKeyHLSKeyTags_IdempotentAndSkipsMaster(t *testing.T) {
 		return string(data)
 	}
 	videoAfter := read("v0.m3u8")
+	if strings.Contains(videoAfter, `KEYFORMAT="identity"`) {
+		t.Fatalf("KEYFORMAT=\"identity\" must be stripped to prevent hls.js keyLoadError on skd://: %q", videoAfter)
+	}
 	if strings.Count(videoAfter, wantTag) != 1 {
 		t.Fatalf("expected exactly one ClearKey tag in v0.m3u8, got: %q", videoAfter)
 	}
