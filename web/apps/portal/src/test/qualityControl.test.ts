@@ -15,6 +15,7 @@ import {
   pickDefaultQualityId,
   qualityLabelForHeight,
   resolveHlsLevelIndex,
+  resolveInitialLiveProtocol,
   resolveLivePlaybackTarget,
   resolveProfileForQuality,
   resolveVariantPlaylistUrl,
@@ -813,5 +814,51 @@ test('resolveLivePlaybackTarget covers auto, manual rungs and origin protocol ma
       liveProtocol: 'hls',
     }),
     { url: baseHls, streamType: 'hls', effectiveProtocol: 'hls' },
+  );
+});
+
+test('resolveInitialLiveProtocol defaults to FLV whenever MSE/FLV and an FLV line exist', () => {
+  assert.equal(
+    resolveInitialLiveProtocol({
+      flvSupported: true,
+      hasFlvUrl: true,
+      hasHlsUrl: true,
+    }),
+    'flv',
+  );
+  assert.equal(
+    resolveInitialLiveProtocol({
+      flvSupported: true,
+      hasFlvUrl: true,
+      hasHlsUrl: false,
+    }),
+    'flv',
+  );
+});
+
+test('resolveInitialLiveProtocol falls back to LL-HLS only when FLV is unsupported or unavailable', () => {
+  assert.equal(
+    resolveInitialLiveProtocol({
+      flvSupported: false,
+      hasFlvUrl: true,
+      hasHlsUrl: true,
+    }),
+    'hls',
+  );
+  assert.equal(
+    resolveInitialLiveProtocol({
+      flvSupported: true,
+      hasFlvUrl: false,
+      hasHlsUrl: true,
+    }),
+    'hls',
+  );
+  assert.equal(
+    resolveInitialLiveProtocol({
+      flvSupported: false,
+      hasFlvUrl: false,
+      hasHlsUrl: false,
+    }),
+    'hls',
   );
 });

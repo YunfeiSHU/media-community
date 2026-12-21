@@ -152,6 +152,16 @@ export interface QoeReportEvent {
   timestamp_ms: number;
 }
 
+export interface LeaveLinkMicBody {
+  targetUid?: string;
+  muteOnly?: boolean;
+}
+
+export interface LeaveLinkMicResponse {
+  status: string;
+  activeMicUids: string[];
+}
+
 export class PortalApiClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch;
@@ -398,6 +408,34 @@ export class PortalApiClient {
         body: JSON.stringify({}),
       },
     );
+  }
+
+  async leaveLinkMic(
+    roomId: string,
+    body: LeaveLinkMicBody = {},
+  ): Promise<LeaveLinkMicResponse> {
+    const payload: Record<string, unknown> = {};
+    if (typeof body.targetUid === 'string' && body.targetUid.trim() !== '') {
+      payload.targetUid = body.targetUid.trim();
+    }
+    if (body.muteOnly === true) {
+      payload.muteOnly = true;
+    }
+    const raw = await this.request<Partial<LeaveLinkMicResponse>>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/leave`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return {
+      status: typeof raw?.status === 'string' ? raw.status : '',
+      activeMicUids: Array.isArray(raw?.activeMicUids)
+        ? raw.activeMicUids.filter(
+            (item): item is string => typeof item === 'string',
+          )
+        : [],
+    };
   }
 
   async sendDanmaku(

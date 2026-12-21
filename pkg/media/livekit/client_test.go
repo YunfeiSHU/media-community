@@ -201,6 +201,24 @@ func TestHTTPClientTwirpEndpoints(t *testing.T) {
 		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
 			t.Errorf("expected application/json content type, got %q", ct)
 		}
+		authHeader := r.Header.Get("Authorization")
+		if !strings.HasPrefix(authHeader, "Bearer ") {
+			t.Errorf("expected Bearer Authorization header on %s, got %q", r.URL.Path, authHeader)
+		} else {
+			parts := strings.Split(strings.TrimPrefix(authHeader, "Bearer "), ".")
+			if len(parts) != 3 {
+				t.Errorf("expected 3-part admin JWT on %s", r.URL.Path)
+			} else if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err != nil {
+				t.Errorf("decode admin JWT payload on %s: %v", r.URL.Path, err)
+			} else {
+				var claims livekit.AccessTokenClaims
+				if err := json.Unmarshal(payload, &claims); err != nil {
+					t.Errorf("unmarshal admin JWT claims on %s: %v", r.URL.Path, err)
+				} else if claims.Issuer != "devkey" || !claims.Video.RoomAdmin {
+					t.Errorf("unexpected admin JWT claims on %s: %+v", r.URL.Path, claims)
+				}
+			}
+		}
 		switch r.URL.Path {
 		case "/twirp/livekit.RoomService/ListParticipants":
 			w.Header().Set("Content-Type", "application/json")
@@ -331,5 +349,30 @@ func TestHTTPClientErrorsAndIssueToken(t *testing.T) {
 	}
 	if claims.Video.Room != "lk_room_1" || claims.Subject != "anchor-1" || !claims.Video.CanPublish {
 		t.Fatalf("unexpected token claims: %+v", claims)
+	}
+}
+
+func TestRemoveParticipantIdempotent404AndAuthError(t *testing.T) {
+	statusCode := http.StatusNotFound
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/twirp/livekit.RoomService/RemoveParticipant" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			t.Errorf("expected Bearer admin token")
+		}
+		w.WriteHeader(statusCode)
+		_, _ = w.Write([]byte(`{"code":"not_found","msg":"participant does not exist"}`))
+	}))
+	defer ts.Close()
+
+	client := livekit.NewHTTPClient(ts.URL, "devkey", "secret")
+	if err := client.RemoveParticipant(context.Background(), "lk_room_1", "guest-gone"); err != nil {
+		t.Fatalf("expected 404 RemoveParticipant to be idempotent, got %v", err)
+	}
+
+	statusCode = http.StatusUnauthorized
+	if err := client.RemoveParticipant(context.Background(), "lk_room_1", "guest-gone"); err == nil {
+		t.Fatalf("expected 401 RemoveParticipant to fail")
 	}
 }

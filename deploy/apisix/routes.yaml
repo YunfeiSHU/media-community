@@ -91,4 +91,102 @@ routes:
         key: remote_addr
         policy: local
         rejected_code: 429
+  - id: live-hls-playlist
+    name: live-hls-playlist
+    desc: "Public live HLS playlist edge route with HTTP/2, HTTP/3 Alt-Svc and 1s edge cache"
+    uri: /live/*.m3u8
+    methods:
+      - GET
+      - HEAD
+      - OPTIONS
+    priority: 30
+    labels:
+      protocol: "http2,http3"
+      http2: "true"
+      http3: "true"
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "srs-origin.media-platform.svc.cluster.local:8080": 1
+    plugins:
+      response-rewrite:
+        headers:
+          set:
+            Cache-Control: "public, max-age=1, s-maxage=1, stale-while-revalidate=1"
+            Alt-Svc: 'h3=":443"; ma=86400'
+      proxy-cache:
+        cache_key:
+          - "$scheme"
+          - "$host"
+          - "$uri"
+        cache_ttl: 1
+        cache_method:
+          - GET
+          - HEAD
+        cache_http_status:
+          - 200
+          - 206
+  - id: live-hls-segments
+    name: live-hls-segments
+    desc: "Public live HLS TS/fMP4 segment edge route with HTTP/2, HTTP/3 Alt-Svc and immutable cache"
+    uris:
+      - /live/*.ts
+      - /live/*.m4s
+    methods:
+      - GET
+      - HEAD
+      - OPTIONS
+    priority: 30
+    labels:
+      protocol: "http2,http3"
+      http2: "true"
+      http3: "true"
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "srs-origin.media-platform.svc.cluster.local:8080": 1
+    plugins:
+      response-rewrite:
+        headers:
+          set:
+            Cache-Control: "public, max-age=60, immutable"
+            Alt-Svc: 'h3=":443"; ma=86400'
+      proxy-cache:
+        cache_key:
+          - "$scheme"
+          - "$host"
+          - "$uri"
+        cache_ttl: 60
+        cache_method:
+          - GET
+          - HEAD
+        cache_http_status:
+          - 200
+          - 206
+  - id: live-flv-stream
+    name: live-flv-stream
+    desc: "Public live FLV edge route with HTTP/2, HTTP/3 Alt-Svc and no-store"
+    uri: /live/*.flv
+    methods:
+      - GET
+      - HEAD
+      - OPTIONS
+    priority: 30
+    labels:
+      protocol: "http2,http3"
+      http2: "true"
+      http3: "true"
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "srs-origin.media-platform.svc.cluster.local:8080": 1
+    plugins:
+      response-rewrite:
+        headers:
+          set:
+            Cache-Control: "no-store"
+            Alt-Svc: 'h3=":443"; ma=86400'
 #END

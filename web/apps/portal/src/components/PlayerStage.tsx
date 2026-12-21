@@ -37,6 +37,7 @@ import { giftIconForKey } from './giftIcons.ts';
 import { formatCompactK } from '../utils/misc.ts';
 import { applyHlsQualitySwitch, buildHlsPlayerConfig } from '../utils/hlsQualitySwitch.ts';
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
+import { LiveAbrHysteresisController } from '../utils/liveAbrPolicy.ts';
 import {
   pauseLivePlayback,
   resumeLivePlayback,
@@ -153,6 +154,55 @@ const FALLBACK_COVER: CoverSpec = {
   secondary: '#06B6D4',
   seed: 'player-stage',
 };
+
+interface MpegtsEngineInternals {
+  _loading_controller?: unknown;
+  _seeking_handler?: unknown;
+}
+
+function getMpegtsEngineInternals(
+  player: ReturnType<typeof mpegts.createPlayer> | null | undefined,
+): MpegtsEngineInternals | null {
+  if (!player) {
+    return null;
+  }
+  const engine = (player as unknown as { _player_engine?: MpegtsEngineInternals })
+    ._player_engine;
+  return engine ?? null;
+}
+
+/**
+ * mpegts.js `unload()` nulls its loading/seeking controllers before closing
+ * the transmuxer; a late chunk callback then throws
+ * `Cannot read properties of null (reading 'notifyBufferedPositionChanged')`.
+ * Restoring inert stubs after unload/destroy keeps pause/resume cleanup silent.
+ */
+function stabilizeMpegtsEngine(engine: MpegtsEngineInternals | null): void {
+  if (!engine) {
+    return;
+  }
+  if (engine._loading_controller === null || engine._loading_controller === undefined) {
+    engine._loading_controller = {
+      notifyBufferedPositionChanged: () => undefined,
+      suspendTransmuxer: () => undefined,
+      resumeTransmuxer: () => undefined,
+      destroy: () => undefined,
+    };
+  }
+  if (engine._seeking_handler === null || engine._seeking_handler === undefined) {
+    engine._seeking_handler = {
+      directSeek: () => undefined,
+      seek: () => undefined,
+      destroy: () => undefined,
+    };
+  }
+}
+
+function stabilizeUnloadedMpegtsPlayer(
+  player: ReturnType<typeof mpegts.createPlayer> | null | undefined,
+): void {
+  stabilizeMpegtsEngine(getMpegtsEngineInternals(player));
+}
 
 function shakaTrackToActiveLevel(
   levels: readonly HlsLevelInfo[],
@@ -366,6 +416,7 @@ export function PlayerStage(props: PlayerStageProps) {
   const initialSeekKeyRef = useRef('');
   const seekTargetRef = useRef(0);
   const hlsInstanceRef = useRef<Hls | null>(null);
+  const liveAbrControllerRef = useRef<LiveAbrHysteresisController | null>(null);
   const mpegtsPlayerRef = useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
   const wasLivePausedRef = useRef(false);
   const hlsLevelsRef = useRef<HlsLevelInfo[]>([]);
@@ -561,7 +612,9 @@ export function PlayerStage(props: PlayerStageProps) {
     let cancelled = false;
     wasLivePausedRef.current = false;
     let mpegtsPlayer: ReturnType<typeof mpegts.createPlayer> | null = null;
+    let mpegtsUnloadListener: (() => void) | null = null;
     let hlsInstance: Hls | null = null;
+    let liveAbrController: LiveAbrHysteresisController | null = null;
     let shakaPlayer: shaka.Player | null = null;
     let managedSource = false;
     const reportError = (message: string): void => {
@@ -641,6 +694,24 @@ export function PlayerStage(props: PlayerStageProps) {
           );
           mpegtsPlayer = player;
           mpegtsPlayerRef.current = player;
+          const handlePageUnload = (): void => {
+            cancelled = true;
+            const engine = getMpegtsEngineInternals(player);
+            try {
+              player.pause();
+            } catch {
+              // Ignore unload errors.
+            }
+            try {
+              player.unload();
+            } catch {
+              // Ignore unload errors.
+            }
+            stabilizeMpegtsEngine(engine);
+          };
+          window.addEventListener('beforeunload', handlePageUnload);
+          window.addEventListener('pagehide', handlePageUnload);
+          mpegtsUnloadListener = handlePageUnload;
           player.on(mpegts.Events.ERROR, (errorType, errorDetail, errorInfo) => {
             let detail = '';
             if (errorInfo && typeof errorInfo === 'object') {
@@ -681,6 +752,10 @@ export function PlayerStage(props: PlayerStageProps) {
           );
           hlsInstance = instance;
           hlsInstanceRef.current = instance;
+          if (mode === 'live') {
+            liveAbrController = new LiveAbrHysteresisController();
+            liveAbrControllerRef.current = liveAbrController;
+          }
           hlsLevelsRef.current = [];
           const applyActiveQuality = (hls: Hls): void => {
             const requested = activeQualityIdRef.current;
@@ -709,6 +784,33 @@ export function PlayerStage(props: PlayerStageProps) {
             }));
             hlsLevelsRef.current = parsedLevels;
             onHlsLevelsChangeRef.current?.(parsedLevels);
+            if (liveAbrController) {
+              liveAbrController.setLevels(
+                parsedLevels.map((level) => ({
+                  bitrate: level.bitrate,
+                  height: level.height,
+                  width: level.width,
+                  levelIndex: level.levelIndex,
+                })),
+              );
+              const requested = activeQualityIdRef.current;
+              const auto = requested === '' || isAutoQualityId(requested);
+              liveAbrController.setAutoEnabled(auto);
+              if (auto) {
+                liveAbrController.reset();
+                try {
+                  instance.autoLevelCapping = liveAbrController.getCappedMaxLevel();
+                } catch {
+                  // Ignore capping errors before levels are ready.
+                }
+              } else {
+                try {
+                  instance.autoLevelCapping = -1;
+                } catch {
+                  // Ignore capping errors in manual mode.
+                }
+              }
+            }
             applyActiveQuality(instance);
             const fallbackIndex =
               instance.currentLevel >= 0 ? instance.currentLevel : data.firstLevel;
@@ -727,6 +829,20 @@ export function PlayerStage(props: PlayerStageProps) {
             });
           });
           instance.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+            if (liveAbrController) {
+              const requested = activeQualityIdRef.current;
+              const auto = requested === '' || isAutoQualityId(requested);
+              liveAbrController.setAutoEnabled(auto);
+              try {
+                if (auto) {
+                  instance.autoLevelCapping = liveAbrController.getCappedMaxLevel();
+                } else {
+                  instance.autoLevelCapping = -1;
+                }
+              } catch {
+                // Ignore capping errors while switching levels.
+              }
+            }
             const level =
               hlsLevelsRef.current.find((item) => item.levelIndex === data.level) ??
               hlsLevelsRef.current[data.level];
@@ -737,6 +853,82 @@ export function PlayerStage(props: PlayerStageProps) {
               bitrate: level?.bitrate ?? 0,
             });
           });
+          if (mode === 'live') {
+            instance.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+              if (!liveAbrController) {
+                return;
+              }
+              const requested = activeQualityIdRef.current;
+              const auto = requested === '' || isAutoQualityId(requested);
+              liveAbrController.setAutoEnabled(auto);
+              if (!auto) {
+                try {
+                  instance.autoLevelCapping = -1;
+                } catch {
+                  // Ignore capping errors in manual mode.
+                }
+                return;
+              }
+              const fragLevel = Number.isFinite(data.frag.level)
+                ? data.frag.level
+                : instance.currentLevel;
+              const currentLevel =
+                fragLevel >= 0 ? fragLevel : instance.currentLevel;
+              if (!Number.isFinite(currentLevel) || currentLevel < 0) {
+                return;
+              }
+              let forwardBufferSec = 0;
+              const bufferInfo = instance.mainForwardBufferInfo;
+              if (bufferInfo && Number.isFinite(bufferInfo.len)) {
+                forwardBufferSec = Math.max(0, bufferInfo.len);
+              } else if (video) {
+                try {
+                  const now = video.currentTime;
+                  const buffered = video.buffered;
+                  for (let index = 0; index < buffered.length; index += 1) {
+                    const start = buffered.start(index);
+                    const end = buffered.end(index);
+                    if (now >= start - 0.25 && now <= end + 0.25) {
+                      forwardBufferSec = Math.max(0, end - now);
+                      break;
+                    }
+                  }
+                } catch {
+                  forwardBufferSec = 0;
+                }
+              }
+              let bandwidthBps = instance.bandwidthEstimate;
+              if (!Number.isFinite(bandwidthBps) || bandwidthBps <= 0) {
+                const stats = data.frag.stats as unknown as {
+                  loadedBytes?: number;
+                  loading?: { first?: number; end?: number };
+                };
+                const loadedBytes = Number(stats?.loadedBytes ?? 0);
+                const first = Number(stats?.loading?.first ?? 0);
+                const end = Number(stats?.loading?.end ?? 0);
+                if (loadedBytes > 0 && end > first) {
+                  bandwidthBps = (loadedBytes * 8) / ((end - first) / 1000);
+                }
+              }
+              const decision = liveAbrController.evaluateFragment({
+                currentLevel,
+                bandwidthBps: Number.isFinite(bandwidthBps) ? bandwidthBps : 0,
+                forwardBufferSec,
+              });
+              try {
+                instance.autoLevelCapping = decision.cappedMaxLevel;
+                if (
+                  decision.action === 'downgrade' &&
+                  typeof decision.targetLevel === 'number' &&
+                  decision.targetLevel >= 0
+                ) {
+                  instance.nextLevel = decision.targetLevel;
+                }
+              } catch {
+                // Ignore capping/switch errors before the next fragment.
+              }
+            });
+          }
           let hlsRecoveryAttempts = 0;
           instance.on(Hls.Events.ERROR, (_event, data) => {
             const errorType = String(data.type ?? '');
@@ -961,9 +1153,15 @@ export function PlayerStage(props: PlayerStageProps) {
 
     return () => {
       cancelled = true;
+      if (mpegtsUnloadListener) {
+        window.removeEventListener('beforeunload', mpegtsUnloadListener);
+        window.removeEventListener('pagehide', mpegtsUnloadListener);
+        mpegtsUnloadListener = null;
+      }
       if (mpegtsPlayer) {
         const player = mpegtsPlayer;
         mpegtsPlayer = null;
+        const engine = getMpegtsEngineInternals(player);
         if (mpegtsPlayerRef.current === player) {
           mpegtsPlayerRef.current = null;
         }
@@ -977,6 +1175,7 @@ export function PlayerStage(props: PlayerStageProps) {
         } catch {
           // Ignore unload errors.
         }
+        stabilizeMpegtsEngine(engine);
         try {
           player.detachMediaElement();
         } catch {
@@ -987,6 +1186,7 @@ export function PlayerStage(props: PlayerStageProps) {
         } catch {
           // Ignore destroy errors.
         }
+        stabilizeMpegtsEngine(engine);
       }
       if (hlsInstance) {
         const instance = hlsInstance;
@@ -994,6 +1194,10 @@ export function PlayerStage(props: PlayerStageProps) {
         if (hlsInstanceRef.current === instance) {
           hlsInstanceRef.current = null;
         }
+        if (liveAbrControllerRef.current === liveAbrController) {
+          liveAbrControllerRef.current = null;
+        }
+        liveAbrController = null;
         try {
           instance.stopLoad();
         } catch {
@@ -1077,6 +1281,21 @@ export function PlayerStage(props: PlayerStageProps) {
     } catch {
       // Ignore level switch errors before manifest is ready.
     }
+    const liveAbrController = liveAbrControllerRef.current;
+    if (mode === 'live' && liveAbrController) {
+      const auto = activeQualityId === '' || isAutoQualityId(activeQualityId);
+      liveAbrController.setAutoEnabled(auto);
+      try {
+        if (auto) {
+          liveAbrController.reset();
+          instance.autoLevelCapping = liveAbrController.getCappedMaxLevel();
+        } else {
+          instance.autoLevelCapping = -1;
+        }
+      } catch {
+        // Ignore capping errors before manifest is ready.
+      }
+    }
   }, [activeQualityId, mode, normalizedVideoSrc, resolvedStreamType]);
 
   // Apply manual/auto quality changes onto the active Shaka Player instance
@@ -1119,12 +1338,16 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     if (!playing) {
       if (mode === 'live') {
+        const flvPlayer = mpegtsPlayerRef.current;
         const result = pauseLivePlayback({
           mode: 'live',
           video,
           hls: hlsInstanceRef.current,
-          flvPlayer: mpegtsPlayerRef.current,
+          flvPlayer,
         });
+        if (result.unloadedFlv || flvPlayer) {
+          stabilizeUnloadedMpegtsPlayer(flvPlayer);
+        }
         wasLivePausedRef.current = result.wasLivePaused;
       } else {
         try {

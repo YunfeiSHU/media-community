@@ -1411,6 +1411,220 @@
   word-break: break-all;
 }
 
+/* Host approval toggle + applicant actions */
+.approval-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #111115;
+  border: 1px solid rgba(49, 46, 129, 0.32);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.approval-toggle input {
+  accent-color: #e11d48;
+  width: 14px;
+  height: 14px;
+}
+
+.approval-toggle-state {
+  margin-left: auto;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.applicant-row {
+  flex-wrap: wrap;
+}
+
+.applicant-actions {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.seat-leave-btn {
+  flex-shrink: 0;
+  padding: 0 8px;
+  min-height: 28px;
+  font-size: 11px;
+}
+
+/* Real LiveKit link-mic console */
+.linkmic-console {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #0d0d12;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.linkmic-console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.linkmic-console-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #e0f2fe;
+}
+
+.linkmic-rtc-status {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+}
+
+.linkmic-rtc-status.is-connected {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.linkmic-rtc-status.is-connecting,
+.linkmic-rtc-status.is-reconnecting {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.linkmic-rtc-status.is-error {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.linkmic-rtc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.linkmic-rtc-meta code {
+  color: #bae6fd;
+  font-size: 10.5px;
+}
+
+.linkmic-console-error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #fca5a5;
+  font-size: 10.5px;
+}
+
+.linkmic-members {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.linkmic-members-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.linkmic-members-empty,
+.linkmic-console-hint {
+  margin: 0;
+  font-size: 10.5px;
+  color: #64748b;
+}
+
+.linkmic-member-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.linkmic-member-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.linkmic-member-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkmic-level-track {
+  height: 5px;
+  border-radius: 999px;
+  background: #1e293b;
+  overflow: hidden;
+  display: block;
+}
+
+.linkmic-level-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22d3ee, #4ade80);
+  transition: width 120ms linear;
+}
+
+.linkmic-level-value {
+  color: #94a3b8;
+  min-width: 32px;
+  text-align: right;
+}
+
+.linkmic-console-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.linkmic-console-actions .btn {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.linkmic-file-label {
+  position: relative;
+  cursor: pointer;
+}
+
+.linkmic-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @media (max-width: 1200px) {
   .live-layout {
     grid-template-columns: minmax(0, 1fr) 320px;

@@ -16,6 +16,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export const DEFAULT_LOCAL_MEDIA_DIR = 'D:\\MakeHeroine_MP4';
 export const LOCAL_MEDIA_ROUTE_PREFIX = '/media-local/';
 export const LOCAL_MEDIA_MANIFEST_PATH = '/media-local/manifest.json';
+export const DEFAULT_LINKMIC_AUDIO_FILE =
+  'C:\\Users\\79042\\Documents\\deepseek-harness\\default-workspace\\research\\kamiina-botan\\minimax-clone\\novel-reading\\botan-r6-neko-opening\\botan-r6-neko-opening.mp3';
+export const LOCAL_AUDIO_ROUTE_PREFIX = '/media-local-audio/';
+export const LOCAL_AUDIO_INFO_PATH = '/media-local-audio/info';
+export const LOCAL_AUDIO_SAMPLE_PATH = '/media-local-audio/sample';
 
 export interface LocalMediaFileEntry {
   name: string;
@@ -42,6 +47,8 @@ export type MediaPathResolution =
 export interface LocalMediaMiddlewareOptions {
   /** Override directory resolution (mainly for tests). */
   mediaDir?: string | (() => string);
+  /** Override the local link-mic audio file resolution (mainly for tests). */
+  audioFile?: string | (() => string);
   /** Environment source, defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
 }
@@ -71,6 +78,44 @@ export function resolveLocalMediaDir(options: LocalMediaMiddlewareOptions = {}):
     return options.mediaDir;
   }
   return getLocalMediaDir(options.env ?? process.env);
+}
+
+export function getLocalLinkMicAudioFile(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.VITE_LINKMIC_AUDIO_FILE;
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    return configured.trim();
+  }
+  return DEFAULT_LINKMIC_AUDIO_FILE;
+}
+
+export function resolveLocalAudioFile(options: LocalMediaMiddlewareOptions = {}): string {
+  if (typeof options.audioFile === 'function') {
+    return options.audioFile();
+  }
+  if (typeof options.audioFile === 'string' && options.audioFile.trim() !== '') {
+    return options.audioFile.trim();
+  }
+  return getLocalLinkMicAudioFile(options.env ?? process.env);
+}
+
+function audioContentTypeForPath(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.wav':
+      return 'audio/wav';
+    case '.m4a':
+      return 'audio/mp4';
+    case '.ogg':
+    case '.oga':
+      return 'audio/ogg';
+    case '.flac':
+      return 'audio/flac';
+    case '.aac':
+      return 'audio/aac';
+    case '.mp3':
+    default:
+      return 'audio/mpeg';
+  }
 }
 
 function isDigit(char: string): boolean {
@@ -337,13 +382,122 @@ export async function handleLocalMediaRequest(
     return false;
   }
   const pathname = url.pathname;
-  if (pathname !== LOCAL_MEDIA_MANIFEST_PATH && !pathname.startsWith(LOCAL_MEDIA_ROUTE_PREFIX)) {
+  const isLocalMediaRoute =
+    pathname === LOCAL_MEDIA_MANIFEST_PATH ||
+    pathname.startsWith(LOCAL_MEDIA_ROUTE_PREFIX);
+  const isLocalAudioRoute =
+    pathname === LOCAL_AUDIO_INFO_PATH ||
+    pathname === LOCAL_AUDIO_SAMPLE_PATH ||
+    pathname.startsWith(LOCAL_AUDIO_ROUTE_PREFIX);
+  if (!isLocalMediaRoute && !isLocalAudioRoute) {
     return false;
   }
 
   const method = (req.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
     writeText(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
+    return true;
+  }
+
+  if (isLocalAudioRoute) {
+    const audioPath = resolveLocalAudioFile(options);
+    let audioStat: Awaited<ReturnType<typeof stat>> | null = null;
+    try {
+      const info = await stat(audioPath);
+      if (info.isFile()) {
+        audioStat = info;
+      }
+    } catch {
+      audioStat = null;
+    }
+    if (pathname === LOCAL_AUDIO_INFO_PATH) {
+      const body = JSON.stringify({
+        available: audioStat !== null,
+        fileName: path.basename(audioPath),
+        url: LOCAL_AUDIO_SAMPLE_PATH,
+      });
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Length', String(Buffer.byteLength(body)));
+      if (method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(body);
+      }
+      return true;
+    }
+    if (pathname !== LOCAL_AUDIO_SAMPLE_PATH) {
+      writeText(res, 404, 'Audio endpoint not found');
+      return true;
+    }
+    if (audioStat === null) {
+      writeText(res, 404, 'Audio file not found');
+      return true;
+    }
+    const audioFileSize = audioStat.size;
+    const audioContentType = audioContentTypeForPath(audioPath);
+    const audioRangeHeader =
+      typeof req.headers.range === 'string' ? req.headers.range : undefined;
+    const parsedAudioRange = parseRangeHeader(audioRangeHeader, audioFileSize);
+    if (parsedAudioRange.kind === 'invalid') {
+      res.statusCode = 416;
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', audioContentType);
+      res.setHeader('Content-Range', `bytes */${audioFileSize}`);
+      res.setHeader('Content-Length', '0');
+      res.end();
+      return true;
+    }
+    const audioIsRange = parsedAudioRange.kind === 'range';
+    const audioStart = parsedAudioRange.kind === 'range' ? parsedAudioRange.start : 0;
+    const audioEnd =
+      parsedAudioRange.kind === 'range'
+        ? parsedAudioRange.end
+        : Math.max(0, audioFileSize - 1);
+    const audioContentLength = audioIsRange
+      ? audioEnd - audioStart + 1
+      : audioFileSize;
+    res.statusCode = audioIsRange ? 206 : 200;
+    res.setHeader('Content-Type', audioContentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(audioContentLength));
+    res.setHeader('Cache-Control', 'no-cache');
+    if (audioIsRange) {
+      res.setHeader(
+        'Content-Range',
+        `bytes ${audioStart}-${audioEnd}/${audioFileSize}`,
+      );
+    }
+    if (method === 'HEAD' || audioFileSize === 0) {
+      res.end();
+      return true;
+    }
+    const audioStream = audioIsRange
+      ? createReadStream(audioPath, { start: audioStart, end: audioEnd })
+      : createReadStream(audioPath);
+    let audioSettled = false;
+    const cleanupAudio = (): void => {
+      if (!audioStream.destroyed) {
+        audioStream.destroy();
+      }
+    };
+    audioStream.on('error', () => {
+      if (audioSettled) {
+        return;
+      }
+      audioSettled = true;
+      if (!res.headersSent) {
+        writeText(res, 500, 'Failed to read audio file');
+      } else {
+        res.destroy();
+      }
+    });
+    audioStream.on('end', () => {
+      audioSettled = true;
+    });
+    res.on('close', cleanupAudio);
+    audioStream.pipe(res);
     return true;
   }
 
@@ -461,7 +615,13 @@ export function createLocalMediaMiddleware(
 ): LocalMediaMiddleware {
   return (req, res, next) => {
     const rawUrl = typeof req.url === 'string' ? req.url : '';
-    if (rawUrl !== '/media-local' && !rawUrl.startsWith('/media-local/') && !rawUrl.startsWith('/media-local?')) {
+    const pathname = rawUrl.split('?')[0] ?? '';
+    const matchesLocalMedia =
+      pathname === '/media-local' || pathname.startsWith('/media-local/');
+    const matchesLocalAudio =
+      pathname === '/media-local-audio' ||
+      pathname.startsWith('/media-local-audio/');
+    if (!matchesLocalMedia && !matchesLocalAudio) {
       next();
       return;
     }

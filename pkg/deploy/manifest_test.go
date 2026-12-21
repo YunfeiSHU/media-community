@@ -721,8 +721,8 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 	if !ok {
 		t.Fatalf("apisix routes is not a list: %T", routesAny)
 	}
-	if len(routes) != 3 {
-		t.Fatalf("expected exactly 3 public APISIX routes, got %d", len(routes))
+	if len(routes) != 6 {
+		t.Fatalf("expected exactly 6 public APISIX routes (3 API + 3 live media), got %d", len(routes))
 	}
 	expected := map[string]string{
 		"/api/*": "bff-web.media-platform.svc.cluster.local:8080",
@@ -730,7 +730,24 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 		"/qoe/*": "qoe-ingest.media-platform.svc.cluster.local:8082",
 	}
 	seen := map[string]bool{}
+	seenMedia := map[string]bool{}
+	expectedMedia := map[string]bool{
+		"live-hls-playlist": true,
+		"live-hls-segments": true,
+		"live-flv-stream":   true,
+	}
 	for _, routeAny := range routes {
+		route, ok := routeAny.(map[string]any)
+		if !ok {
+			t.Fatalf("APISIX route is not an object: %T", routeAny)
+		}
+		idAny, _ := lookup(route, "id")
+		id, _ := idAny.(string)
+		if expectedMedia[id] {
+			seenMedia[id] = true
+			assertLiveMediaRoute(t, id, route)
+			continue
+		}
 		uriAny, _ := lookup(routeAny, "uri")
 		uri, _ := uriAny.(string)
 		wantUpstream, ok := expected[uri]
@@ -772,6 +789,117 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 		if !seen[uri] {
 			t.Fatalf("missing required APISIX route %s", uri)
 		}
+	}
+	for id := range expectedMedia {
+		if !seenMedia[id] {
+			t.Fatalf("missing required APISIX media route %s", id)
+		}
+	}
+}
+
+func routeURIs(route map[string]any) []string {
+	var uris []string
+	if uriAny, ok := lookup(route, "uri"); ok {
+		if uri, ok := uriAny.(string); ok && uri != "" {
+			uris = append(uris, uri)
+		}
+	}
+	if urisAny, ok := lookup(route, "uris"); ok {
+		if list, ok := urisAny.([]any); ok {
+			for _, item := range list {
+				if uri, ok := item.(string); ok && uri != "" {
+					uris = append(uris, uri)
+				}
+			}
+		}
+	}
+	return uris
+}
+
+func assertLiveMediaRoute(t *testing.T, id string, route map[string]any) {
+	t.Helper()
+	if scheme, _ := lookup(route, "upstream", "scheme"); scheme != "http" {
+		t.Fatalf("media route %s upstream scheme = %v, want http", id, scheme)
+	}
+	if nodesAny, ok := lookup(route, "upstream", "nodes"); !ok {
+		t.Fatalf("media route %s missing upstream nodes", id)
+	} else if nodes, ok := nodesAny.(map[string]any); !ok || len(nodes) == 0 {
+		t.Fatalf("media route %s upstream nodes must be a non-empty map", id)
+	}
+	if proto, _ := lookup(route, "labels", "protocol"); !strings.Contains(fmt.Sprint(proto), "http2") || !strings.Contains(fmt.Sprint(proto), "http3") {
+		t.Fatalf("media route %s must annotate HTTP/2 and HTTP/3 protocols, got %v", id, proto)
+	}
+	if http2, _ := lookup(route, "labels", "http2"); http2 != "true" {
+		t.Fatalf("media route %s labels.http2 = %v, want true", id, http2)
+	}
+	if http3, _ := lookup(route, "labels", "http3"); http3 != "true" {
+		t.Fatalf("media route %s labels.http3 = %v, want true", id, http3)
+	}
+	if altSvc, _ := lookup(route, "plugins", "response-rewrite", "headers", "set", "Alt-Svc"); altSvc != `h3=":443"; ma=86400` {
+		t.Fatalf("media route %s Alt-Svc = %v, want h3=:443 ma=86400", id, altSvc)
+	}
+
+	switch id {
+	case "live-hls-playlist":
+		assertRouteHasURIs(t, id, route, []string{"/live/*.m3u8"})
+		if got, _ := lookup(route, "plugins", "response-rewrite", "headers", "set", "Cache-Control"); got != "public, max-age=1, s-maxage=1, stale-while-revalidate=1" {
+			t.Fatalf("playlist route Cache-Control = %v", got)
+		}
+		assertUnifiedProxyCache(t, id, route, 1)
+	case "live-hls-segments":
+		assertRouteHasURIs(t, id, route, []string{"/live/*.ts", "/live/*.m4s"})
+		if got, _ := lookup(route, "plugins", "response-rewrite", "headers", "set", "Cache-Control"); got != "public, max-age=60, immutable" {
+			t.Fatalf("segments route Cache-Control = %v", got)
+		}
+		assertUnifiedProxyCache(t, id, route, 60)
+	case "live-flv-stream":
+		assertRouteHasURIs(t, id, route, []string{"/live/*.flv"})
+		if got, _ := lookup(route, "plugins", "response-rewrite", "headers", "set", "Cache-Control"); got != "no-store" {
+			t.Fatalf("flv route Cache-Control = %v", got)
+		}
+	default:
+		t.Fatalf("unexpected media route id %q", id)
+	}
+}
+
+func assertRouteHasURIs(t *testing.T, id string, route map[string]any, want []string) {
+	t.Helper()
+	got := routeURIs(route)
+	for _, target := range want {
+		found := false
+		for _, uri := range got {
+			if uri == target {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("media route %s uris = %v, missing %q", id, got, target)
+		}
+	}
+}
+
+func assertUnifiedProxyCache(t *testing.T, id string, route map[string]any, ttl int) {
+	t.Helper()
+	cacheKeyAny, ok := lookup(route, "plugins", "proxy-cache", "cache_key")
+	if !ok {
+		t.Fatalf("media route %s missing proxy-cache.cache_key", id)
+	}
+	cacheKeyList, ok := cacheKeyAny.([]any)
+	if !ok {
+		t.Fatalf("media route %s proxy-cache.cache_key is not a list: %T", id, cacheKeyAny)
+	}
+	wantKey := []string{"$scheme", "$host", "$uri"}
+	if len(cacheKeyList) != len(wantKey) {
+		t.Fatalf("media route %s cache_key = %v, want %v", id, cacheKeyList, wantKey)
+	}
+	for i, want := range wantKey {
+		if cacheKeyList[i] != want {
+			t.Fatalf("media route %s cache_key[%d] = %v, want %q", id, i, cacheKeyList[i], want)
+		}
+	}
+	if got, ok := toInt(mustLookup(t, route, "plugins", "proxy-cache", "cache_ttl")); !ok || got != ttl {
+		t.Fatalf("media route %s proxy-cache.cache_ttl = %v, want %d", id, got, ttl)
 	}
 }
 

@@ -22,16 +22,20 @@ const (
 
 // VideoGrant is the LiveKit `video` JWT claim.
 type VideoGrant struct {
-	RoomJoin     bool   `json:"roomJoin"`
+	RoomCreate   bool   `json:"roomCreate,omitempty"`
+	RoomList     bool   `json:"roomList,omitempty"`
+	RoomRecord   bool   `json:"roomRecord,omitempty"`
+	RoomAdmin    bool   `json:"roomAdmin,omitempty"`
+	RoomJoin     bool   `json:"roomJoin,omitempty"`
 	Room         string `json:"room,omitempty"`
-	CanPublish   bool   `json:"canPublish"`
-	CanSubscribe bool   `json:"canSubscribe"`
+	CanPublish   bool   `json:"canPublish,omitempty"`
+	CanSubscribe bool   `json:"canSubscribe,omitempty"`
 }
 
 // AccessTokenClaims is the payload of a LiveKit HS256 access token.
 type AccessTokenClaims struct {
 	Issuer    string     `json:"iss"`
-	Subject   string     `json:"sub"`
+	Subject   string     `json:"sub,omitempty"`
 	ExpiresAt int64      `json:"exp"`
 	NotBefore int64      `json:"nbf,omitempty"`
 	Video     VideoGrant `json:"video"`
@@ -69,6 +73,31 @@ func IssueAccessToken(apiKey, apiSecret, roomName, identity string, canPublish b
 			Room:         roomName,
 			CanPublish:   canPublish,
 			CanSubscribe: true,
+		},
+	}
+	return signJWT(apiSecret, claims)
+}
+
+// IssueAdminToken issues a short-lived LiveKit HS256 JWT with server-side
+// RoomService and Egress administrative grants for Twirp API authentication.
+func IssueAdminToken(apiKey, apiSecret, roomName string, ttl time.Duration) (string, error) {
+	if apiKey == "" || apiSecret == "" {
+		return "", errors.New("livekit: apiKey and apiSecret are required")
+	}
+	if ttl <= 0 {
+		return "", errors.New("livekit: ttl must be positive")
+	}
+	now := time.Now()
+	claims := AccessTokenClaims{
+		Issuer:    apiKey,
+		ExpiresAt: now.Add(ttl).Unix(),
+		NotBefore: now.Add(-5 * time.Second).Unix(),
+		Video: VideoGrant{
+			RoomCreate: true,
+			RoomList:   true,
+			RoomRecord: true,
+			RoomAdmin:  true,
+			Room:       strings.TrimSpace(roomName),
 		},
 	}
 	return signJWT(apiSecret, claims)
@@ -250,7 +279,7 @@ func (c *HTTPClient) CreateRoom(ctx context.Context, roomName string) error {
 	payload := struct {
 		Name string `json:"name"`
 	}{Name: roomName}
-	return c.post(ctx, "/twirp/livekit.RoomService/CreateRoom", payload, nil)
+	return c.postWithRoom(ctx, "/twirp/livekit.RoomService/CreateRoom", roomName, payload, nil)
 }
 
 // StartRoomCompositeEgress starts a RoomComposite Egress pushing mixed media to RTMP.
@@ -283,7 +312,7 @@ func (c *HTTPClient) StartRoomCompositeEgress(ctx context.Context, req EgressReq
 		EgressID      string `json:"egress_id"`
 		EgressIDCamel string `json:"egressId"`
 	}
-	if err := c.post(ctx, "/twirp/livekit.Egress/StartRoomCompositeEgress", payload, &raw); err != nil {
+	if err := c.postWithRoom(ctx, "/twirp/livekit.Egress/StartRoomCompositeEgress", req.RoomName, payload, &raw); err != nil {
 		return "", err
 	}
 	egressID := raw.EgressID
@@ -320,7 +349,7 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 			} `json:"tracks"`
 		} `json:"participants"`
 	}
-	if err := c.post(ctx, "/twirp/livekit.RoomService/ListParticipants", struct {
+	if err := c.postWithRoom(ctx, "/twirp/livekit.RoomService/ListParticipants", roomName, struct {
 		Room string `json:"room"`
 	}{Room: roomName}, &listResp); err != nil {
 		return err
@@ -344,7 +373,7 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 				TrackSID: track.SID,
 				Muted:    muted,
 			}
-			if err := c.post(ctx, "/twirp/livekit.RoomService/MutePublishedTrack", payload, nil); err != nil {
+			if err := c.postWithRoom(ctx, "/twirp/livekit.RoomService/MutePublishedTrack", roomName, payload, nil); err != nil {
 				return err
 			}
 		}
@@ -353,7 +382,19 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 	return nil
 }
 
+type twirpStatusError struct {
+	Path       string
+	StatusCode int
+	Body       string
+}
+
+func (e *twirpStatusError) Error() string {
+	return fmt.Sprintf("livekit: %s returned status %d: %s", e.Path, e.StatusCode, e.Body)
+}
+
 // RemoveParticipant removes a participant from a LiveKit room.
+// A 404 response from LiveKit means the room or participant is already absent
+// and is treated as idempotent success so control-plane slot release completes.
 func (c *HTTPClient) RemoveParticipant(ctx context.Context, roomName, identity string) error {
 	if roomName == "" || identity == "" {
 		return errors.New("livekit: room name and identity are required")
@@ -365,10 +406,19 @@ func (c *HTTPClient) RemoveParticipant(ctx context.Context, roomName, identity s
 		Room:     roomName,
 		Identity: identity,
 	}
-	return c.post(ctx, "/twirp/livekit.RoomService/RemoveParticipant", payload, nil)
+	err := c.postWithRoom(ctx, "/twirp/livekit.RoomService/RemoveParticipant", roomName, payload, nil)
+	var statusErr *twirpStatusError
+	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 func (c *HTTPClient) post(ctx context.Context, path string, payload any, out any) error {
+	return c.postWithRoom(ctx, path, "", payload, out)
+}
+
+func (c *HTTPClient) postWithRoom(ctx context.Context, path, roomName string, payload any, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("livekit: marshal %s request: %w", path, err)
@@ -382,6 +432,13 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload any, out any
 		return fmt.Errorf("livekit: build %s request: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" && c.APISecret != "" {
+		adminToken, tokenErr := IssueAdminToken(c.APIKey, c.APISecret, roomName, 5*time.Minute)
+		if tokenErr != nil {
+			return fmt.Errorf("livekit: sign admin token for %s: %w", path, tokenErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+	}
 	client := c.HTTPClient
 	if client == nil {
 		client = http.DefaultClient
@@ -396,7 +453,11 @@ func (c *HTTPClient) post(ctx context.Context, path string, payload any, out any
 		return fmt.Errorf("livekit: read %s response: %w", path, err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("livekit: %s returned status %d: %s", path, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return &twirpStatusError{
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(respBody)),
+		}
 	}
 	if out != nil && len(respBody) > 0 {
 		if err := json.Unmarshal(respBody, out); err != nil {

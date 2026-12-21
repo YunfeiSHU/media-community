@@ -246,6 +246,24 @@ func argValue(args []string, flag string) string {
 	return ""
 }
 
+func encoderOutputChunks(args []string, codec string) [][]string {
+	var chunks [][]string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "-c:v" || args[i+1] != codec {
+			continue
+		}
+		end := len(args)
+		for j := i + 1; j < len(args); j++ {
+			if args[j] == "-c:v" {
+				end = j
+				break
+			}
+		}
+		chunks = append(chunks, args[i:end])
+	}
+	return chunks
+}
+
 func TestBuildLiveMOTArgs(t *testing.T) {
 	if got := biz.BuildLiveMOTArgs("rtmp://in", nil, false); got != nil {
 		t.Fatalf("empty targets args = %v, want nil", got)
@@ -277,6 +295,11 @@ func TestBuildLiveMOTArgs(t *testing.T) {
 	if !hasArgSequence(cpu3, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "main", "-pix_fmt", "yuv420p") {
 		t.Fatalf("missing cpu low-latency encoder preset: %v", cpu3)
 	}
+	if countArg(cpu3, "-bf") != 3 || argValue(cpu3, "-bf") != "0" ||
+		countArg(cpu3, "-x264-params") != 3 ||
+		argValue(cpu3, "-x264-params") != "keyint=60:min-keyint=60:scenecut=0:open_gop=0:no-scenecut=1" {
+		t.Fatalf("missing libx264 fixed-GOP/scenecut-off/B-frame-off args: %v", cpu3)
+	}
 	if countArg(cpu3, "-r") != 3 || countArg(cpu3, "-g") != 3 || countArg(cpu3, "-keyint_min") != 3 ||
 		countArg(cpu3, "-sc_threshold") != 3 || countArg(cpu3, "-force_key_frames") != 3 {
 		t.Fatalf("unexpected GOP flag counts: %v", cpu3)
@@ -307,8 +330,54 @@ func TestBuildLiveMOTArgs(t *testing.T) {
 	if !hasArgSequence(nvenc, "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1") {
 		t.Fatalf("missing nvenc low-latency args: %v", nvenc)
 	}
+	if !hasArgSequence(nvenc, "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1",
+		"-pix_fmt", "yuv420p", "-bf", "0", "-no-scenecut", "1", "-forced-idr", "1") {
+		t.Fatalf("missing nvenc fixed-GOP/scenecut-off/B-frame-off args: %v", nvenc)
+	}
+	if countArg(nvenc, "-pix_fmt") != 3 || countArg(nvenc, "-bf") != 3 ||
+		countArg(nvenc, "-no-scenecut") != 3 || countArg(nvenc, "-forced-idr") != 3 {
+		t.Fatalf("unexpected nvenc GOP alignment flag counts: %v", nvenc)
+	}
 	if countArg(nvenc, "libx264") != 0 || countArg(nvenc, "-c:v") != 3 {
 		t.Fatalf("nvenc should not include libx264: %v", nvenc)
+	}
+
+	encoderCases := []struct {
+		name  string
+		codec string
+		args  []string
+	}{
+		{name: "libx264", codec: "libx264", args: cpu3},
+		{name: "h264_nvenc", codec: "h264_nvenc", args: nvenc},
+	}
+	for _, tc := range encoderCases {
+		t.Run(tc.name+"_every_output_has_fixed_2s_gop", func(t *testing.T) {
+			chunks := encoderOutputChunks(tc.args, tc.codec)
+			if len(chunks) != len(targets3) {
+				t.Fatalf("encoder output chunks = %d, want %d", len(chunks), len(targets3))
+			}
+			for i, chunk := range chunks {
+				if !hasArgSequence(chunk, "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+					"-force_key_frames", "expr:gte(t,n_forced*2)") {
+					t.Fatalf("%s output %d missing fixed 2s GOP args: %v", tc.name, i, chunk)
+				}
+				if !hasArgSequence(chunk, "-bf", "0") {
+					t.Fatalf("%s output %d must disable B frames: %v", tc.name, i, chunk)
+				}
+				if tc.codec == "libx264" {
+					if !hasArgSequence(chunk, "-x264-params",
+						"keyint=60:min-keyint=60:scenecut=0:open_gop=0:no-scenecut=1") {
+						t.Fatalf("libx264 output %d missing scenecut-off x264 params: %v", i, chunk)
+					}
+				} else {
+					if !hasArgSequence(chunk, "-pix_fmt", "yuv420p") ||
+						!hasArgSequence(chunk, "-no-scenecut", "1") ||
+						!hasArgSequence(chunk, "-forced-idr", "1") {
+						t.Fatalf("h264_nvenc output %d missing fixed GOP/scenecut-off args: %v", i, chunk)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -725,4 +794,145 @@ func TestLiveABRManager_TrackDerivedClientsAndDegrade(t *testing.T) {
 			t.Fatalf("resolution below 480p must remain origin-only")
 		}
 	})
+}
+
+type prewarmCall struct {
+	app     string
+	streams []string
+}
+
+type fakeABRPrewarmer struct {
+	mu      sync.Mutex
+	calls   []prewarmCall
+	block   bool
+	started chan prewarmCall
+	done    chan struct{}
+}
+
+func newFakeABRPrewarmer(block bool) *fakeABRPrewarmer {
+	return &fakeABRPrewarmer{
+		block:   block,
+		started: make(chan prewarmCall, 8),
+		done:    make(chan struct{}, 8),
+	}
+}
+
+func (p *fakeABRPrewarmer) PrewarmLiveStreams(ctx context.Context, app string, streams []string) error {
+	call := prewarmCall{app: app, streams: append([]string(nil), streams...)}
+	p.mu.Lock()
+	p.calls = append(p.calls, call)
+	p.mu.Unlock()
+	select {
+	case p.started <- call:
+	default:
+	}
+	defer func() {
+		select {
+		case p.done <- struct{}{}:
+		default:
+		}
+	}()
+	if p.block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (p *fakeABRPrewarmer) waitStarted(t *testing.T) prewarmCall {
+	t.Helper()
+	select {
+	case call := <-p.started:
+		return call
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for CDN prewarm call")
+		return prewarmCall{}
+	}
+}
+
+func (p *fakeABRPrewarmer) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.calls)
+}
+
+func TestLiveABRManager_EnsureRoomABRTriggersCDNPrewarmAsync(t *testing.T) {
+	ctx := context.Background()
+	room := abrTestRoom("room_prewarm")
+	runner := newFakeABRRunner()
+	prewarmer := newFakeABRPrewarmer(true)
+	mgr, _ := newABRTestManager(t, biz.LiveABRModePullOnDemand, time.Minute,
+		[]srs.StreamInfo{fullHDStream("room_prewarm")}, runner)
+	if got := mgr.WithPrewarmer(prewarmer); got != mgr {
+		t.Fatalf("WithPrewarmer must return the manager")
+	}
+
+	start := time.Now()
+	resp, err := mgr.EnsureRoomABR(ctx, room, false)
+	if err != nil {
+		t.Fatalf("EnsureRoomABR failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("EnsureRoomABR blocked on prewarm for %s", elapsed)
+	}
+	if !resp.GetTranscodingActive() {
+		t.Fatalf("expected active transcode: %+v", resp)
+	}
+	runner.waitStarted(t)
+
+	call := prewarmer.waitStarted(t)
+	if call.app != "live" {
+		t.Fatalf("prewarm app = %q, want live", call.app)
+	}
+	wantStreams := map[string]bool{
+		"room_prewarm":      false,
+		"room_prewarm_720p": false,
+		"room_prewarm_480p": false,
+		"room_prewarm_360p": false,
+	}
+	if len(call.streams) != len(wantStreams) {
+		t.Fatalf("prewarm streams = %v, want source + 720p/480p/360p", call.streams)
+	}
+	for _, stream := range call.streams {
+		if _, ok := wantStreams[stream]; !ok {
+			t.Fatalf("unexpected prewarm stream %q in %v", stream, call.streams)
+		}
+		wantStreams[stream] = true
+	}
+	for stream, seen := range wantStreams {
+		if !seen {
+			t.Fatalf("missing prewarm stream %q in %v", stream, call.streams)
+		}
+	}
+
+	if err := mgr.StopRoomABR(ctx, room.GetRoomId()); err != nil {
+		t.Fatalf("StopRoomABR failed: %v", err)
+	}
+	runner.waitStopped(t)
+	select {
+	case <-prewarmer.done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("prewarm goroutine did not stop after task context cancellation")
+	}
+}
+
+func TestLiveABRManager_NoPrewarmWhenTranscodeDoesNotLaunch(t *testing.T) {
+	ctx := context.Background()
+	room := abrTestRoom("room_no_prewarm")
+	prewarmer := newFakeABRPrewarmer(false)
+	mgr, _ := newABRTestManager(t, biz.LiveABRModeOff, time.Minute,
+		[]srs.StreamInfo{fullHDStream("room_no_prewarm")}, newFakeABRRunner())
+	mgr.WithPrewarmer(prewarmer)
+
+	resp, err := mgr.EnsureRoomABR(ctx, room, false)
+	if err != nil {
+		t.Fatalf("EnsureRoomABR failed: %v", err)
+	}
+	if resp.GetTranscodingActive() {
+		t.Fatalf("off mode must not launch transcode: %+v", resp)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if prewarmer.callCount() != 0 {
+		t.Fatalf("prewarm must not be triggered when transcode does not launch, calls=%d", prewarmer.callCount())
+	}
 }

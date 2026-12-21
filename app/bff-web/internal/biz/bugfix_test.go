@@ -3,6 +3,7 @@ package biz_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,10 +20,15 @@ import (
 
 type bugfixLiveClient struct {
 	livev1.LiveServiceClient
-	room         *livev1.LiveRoom
-	getRoomResp  *livev1.GetRoomResponse
-	deadlineSeen bool
-	deadlineLeft time.Duration
+	room           *livev1.LiveRoom
+	getRoomResp    *livev1.GetRoomResponse
+	deadlineSeen   bool
+	deadlineLeft   time.Duration
+	leaveResp      *livev1.LeaveLinkMicResponse
+	leaveErr       error
+	leaveReq       *livev1.LeaveLinkMicRequest
+	leaveDeadline  bool
+	leaveDeadlineL time.Duration
 }
 
 func (c *bugfixLiveClient) recordDeadline(ctx context.Context) {
@@ -51,6 +57,24 @@ func (c *bugfixLiveClient) CreateRoom(ctx context.Context, req *livev1.CreateRoo
 func (c *bugfixLiveClient) JoinLinkMic(ctx context.Context, _ *livev1.JoinLinkMicRequest, _ ...grpc.CallOption) (*livev1.JoinLinkMicResponse, error) {
 	c.recordDeadline(ctx)
 	return &livev1.JoinLinkMicResponse{LivekitRoomName: "lk_room_1", RtcToken: "rtc-token"}, nil
+}
+
+func (c *bugfixLiveClient) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMicRequest, _ ...grpc.CallOption) (*livev1.LeaveLinkMicResponse, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		c.leaveDeadline = true
+		c.leaveDeadlineL = time.Until(deadline)
+	}
+	c.leaveReq = req
+	if c.leaveErr != nil {
+		return nil, c.leaveErr
+	}
+	if c.leaveResp != nil {
+		return c.leaveResp, nil
+	}
+	return &livev1.LeaveLinkMicResponse{
+		Status:        livev1.RoomStatus_ROOM_STATUS_LIVE,
+		ActiveMicUids: []string{},
+	}, nil
 }
 
 func (c *bugfixLiveClient) EnsureLiveABR(_ context.Context, _ *livev1.EnsureLiveABRRequest, _ ...grpc.CallOption) (*livev1.EnsureLiveABRResponse, error) {
@@ -393,6 +417,13 @@ func TestBffUsecase_NilClientGuards(t *testing.T) {
 			},
 		},
 		{
+			name: "LeaveLinkMic",
+			call: func() error {
+				_, err := uc.LeaveLinkMic(ctx, "room_1", "", false)
+				return err
+			},
+		},
+		{
 			name: "SendDanmaku",
 			call: func() error {
 				_, err := uc.SendDanmaku(ctx, &bffwebv1.SendDanmakuRequest{RoomId: "room_1", Content: "hi"})
@@ -509,6 +540,14 @@ func TestBffUsecase_DownstreamDeadlinesWithinAggTimeout(t *testing.T) {
 		}
 		assertAggDeadline(t, "JoinLinkMic", live.deadlineSeen, live.deadlineLeft)
 	})
+	t.Run("LeaveLinkMic", func(t *testing.T) {
+		live := &bugfixLiveClient{room: room}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.LeaveLinkMic(ctx, room.GetRoomId(), "", false); err != nil {
+			t.Fatalf("LeaveLinkMic failed: %v", err)
+		}
+		assertAggDeadline(t, "LeaveLinkMic", live.leaveDeadline, live.leaveDeadlineL)
+	})
 	t.Run("SendDanmaku", func(t *testing.T) {
 		interact := &deadlineInteractClient{}
 		uc := biz.NewBffUsecase(biz.DownstreamClients{Interact: interact})
@@ -524,5 +563,82 @@ func TestBffUsecase_DownstreamDeadlinesWithinAggTimeout(t *testing.T) {
 			t.Fatalf("SendGift failed: %v", err)
 		}
 		assertAggDeadline(t, "SendGift", interact.deadlineSeen, interact.deadlineLeft)
+	})
+}
+
+func TestBffUsecase_LeaveLinkMic_SelfAndAnchorControls(t *testing.T) {
+	t.Run("self leave defaults target to operator", func(t *testing.T) {
+		live := &bugfixLiveClient{leaveResp: &livev1.LeaveLinkMicResponse{
+			Status:        livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+			ActiveMicUids: []string{"guest-2"},
+		}}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		ctx := middleware.WithUserClaims(context.Background(), middleware.UserClaims{UserID: "guest-self"})
+		resp, err := uc.LeaveLinkMic(ctx, " room_link ", "   ", false)
+		if err != nil {
+			t.Fatalf("LeaveLinkMic self failed: %v", err)
+		}
+		if resp.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+			len(resp.GetActiveMicUids()) != 1 || resp.GetActiveMicUids()[0] != "guest-2" {
+			t.Fatalf("unexpected response: %+v", resp)
+		}
+		if live.leaveReq == nil ||
+			live.leaveReq.GetRoomId() != "room_link" ||
+			live.leaveReq.GetOperatorUid() != "guest-self" ||
+			live.leaveReq.GetTargetUid() != "guest-self" ||
+			live.leaveReq.GetMuteOnly() {
+			t.Fatalf("unexpected self-leave request: %+v", live.leaveReq)
+		}
+	})
+
+	t.Run("anchor kick and mute preserve target", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			target   string
+			muteOnly bool
+		}{
+			{name: "kick", target: "guest-9", muteOnly: false},
+			{name: "mute", target: " guest-7 ", muteOnly: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				live := &bugfixLiveClient{leaveResp: &livev1.LeaveLinkMicResponse{
+					Status:        livev1.RoomStatus_ROOM_STATUS_LIVE,
+					ActiveMicUids: []string{"guest-1"},
+				}}
+				uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+				ctx := middleware.WithUserClaims(context.Background(), middleware.UserClaims{UserID: "anchor-1"})
+				resp, err := uc.LeaveLinkMic(ctx, "room_link", tc.target, tc.muteOnly)
+				if err != nil {
+					t.Fatalf("LeaveLinkMic %s failed: %v", tc.name, err)
+				}
+				if resp.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
+					t.Fatalf("unexpected response status: %v", resp.GetStatus())
+				}
+				wantTarget := tc.target
+				if tc.name == "mute" {
+					wantTarget = "guest-7"
+				}
+				if live.leaveReq == nil ||
+					live.leaveReq.GetRoomId() != "room_link" ||
+					live.leaveReq.GetOperatorUid() != "anchor-1" ||
+					live.leaveReq.GetTargetUid() != wantTarget ||
+					live.leaveReq.GetMuteOnly() != tc.muteOnly {
+					t.Fatalf("unexpected %s request: %+v", tc.name, live.leaveReq)
+				}
+			})
+		}
+	})
+
+	t.Run("validation and downstream errors", func(t *testing.T) {
+		live := &bugfixLiveClient{leaveErr: errors.New("live unavailable")}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		ctx := middleware.WithUserClaims(context.Background(), middleware.UserClaims{UserID: "anchor-1"})
+		if _, err := uc.LeaveLinkMic(ctx, "  ", "", false); !commonv1.IsErrorReasonInvalidArgument(err) {
+			t.Fatalf("blank room_id error = %v, want InvalidArgument", err)
+		}
+		if _, err := uc.LeaveLinkMic(ctx, "room_link", "", false); err == nil || !strings.Contains(err.Error(), "live unavailable") {
+			t.Fatalf("downstream error = %v, want live unavailable", err)
+		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
+	livev1 "github.com/media-project/media-project/api/live/v1"
 	"github.com/media-project/media-project/app/bff-web/internal/biz"
 )
 
@@ -77,6 +78,11 @@ func (s *BffService) BuildLiveMasterPlaylist(ctx context.Context, roomID string)
 
 func (s *BffService) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMicRequest) (*bffwebv1.JoinLinkMicResponse, error) {
 	return s.uc.JoinLinkMic(ctx, req)
+}
+
+// LeaveLinkMic thinly forwards a self-leave, anchor kick, or mute request.
+func (s *BffService) LeaveLinkMic(ctx context.Context, roomID, targetUID string, muteOnly bool) (*livev1.LeaveLinkMicResponse, error) {
+	return s.uc.LeaveLinkMic(ctx, roomID, targetUID, muteOnly)
 }
 
 func (s *BffService) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuRequest) (*bffwebv1.SendDanmakuResponse, error) {

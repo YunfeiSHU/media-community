@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import type { Plugin } from 'vite';
+import type { Plugin, ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,18 +8,40 @@ import { createLocalMediaMiddleware } from './src/lib/localMediaServer.ts';
 const portalRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = path.resolve(portalRoot, '../../..');
 
-const srsLiveProxy = {
+type ViteProxyServer = Parameters<NonNullable<ProxyOptions['configure']>>[0];
+
+function attachSrsCacheHeaders(proxy: ViteProxyServer): void {
+  proxy.on('proxyRes', (proxyRes, req) => {
+    const responseRequest = proxyRes as typeof proxyRes & {
+      req?: { url?: string };
+    };
+    const rawUrl = String(responseRequest.req?.url ?? req?.url ?? '');
+    const pathname = rawUrl.split('?')[0] ?? '';
+    if (/\.m3u8$/i.test(pathname)) {
+      proxyRes.headers['cache-control'] =
+        'public, max-age=1, s-maxage=1, stale-while-revalidate=1';
+    } else if (/\.(ts|m4s)$/i.test(pathname)) {
+      proxyRes.headers['cache-control'] = 'public, max-age=60, immutable';
+    } else if (/\.flv$/i.test(pathname)) {
+      proxyRes.headers['cache-control'] = 'no-store';
+    }
+  });
+}
+
+const srsLiveProxy: ProxyOptions = {
   target: process.env.VITE_SRS_TARGET || 'http://127.0.0.1:8080',
   changeOrigin: true,
   rewrite: (requestPath: string) => requestPath.replace(/^\/srs-live/, ''),
+  configure: (proxy) => attachSrsCacheHeaders(proxy),
 };
 
 // SRS HLS playlists/segments use root-relative `/live/...` URLs. Proxy only
 // media requests with an SRS extension so SPA routes like `/live/<roomId>`
 // still fall through to the frontend router.
-const srsRootLiveProxy = {
+const srsRootLiveProxy: ProxyOptions = {
   target: process.env.VITE_SRS_TARGET || 'http://127.0.0.1:8080',
   changeOrigin: true,
+  configure: (proxy) => attachSrsCacheHeaders(proxy),
 };
 
 const srsApiProxy = {
@@ -39,6 +61,13 @@ const centrifugoWsProxy = {
   changeOrigin: true,
   ws: true,
   rewrite: (requestPath: string) => requestPath.replace(/^\/centrifugo-ws/, ''),
+};
+
+const livekitWsProxy = {
+  target: process.env.VITE_LIVEKIT_TARGET || 'ws://127.0.0.1:7880',
+  ws: true,
+  changeOrigin: true,
+  rewrite: (requestPath: string) => requestPath.replace(/^\/livekit-ws/, ''),
 };
 
 function localMediaPlugin(): Plugin {
@@ -90,6 +119,7 @@ export default defineConfig({
       '/srs-api': srsApiProxy,
       '/minio-vod': minioVodProxy,
       '/centrifugo-ws': centrifugoWsProxy,
+      '/livekit-ws': livekitWsProxy,
     },
   },
   preview: {
@@ -114,6 +144,7 @@ export default defineConfig({
       '/srs-api': srsApiProxy,
       '/minio-vod': minioVodProxy,
       '/centrifugo-ws': centrifugoWsProxy,
+      '/livekit-ws': livekitWsProxy,
     },
   },
 });

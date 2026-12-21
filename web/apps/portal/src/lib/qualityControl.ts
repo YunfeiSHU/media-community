@@ -86,6 +86,28 @@ export interface LivePlaybackTarget {
   effectiveProtocol: 'flv' | 'hls';
 }
 
+export interface InitialLiveProtocolInput {
+  flvSupported: boolean;
+  hasFlvUrl: boolean;
+  hasHlsUrl: boolean;
+}
+
+/**
+ * Picks the initial live playback protocol.
+ *
+ * HTTP-FLV is the default whenever the browser supports MSE/FLV and an FLV
+ * line exists. LL-HLS is only used as a fallback when FLV is unsupported or
+ * unavailable.
+ */
+export function resolveInitialLiveProtocol(
+  input: InitialLiveProtocolInput,
+): 'flv' | 'hls' {
+  if (input?.flvSupported === true && input?.hasFlvUrl === true) {
+    return 'flv';
+  }
+  return 'hls';
+}
+
 function finitePositive(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }

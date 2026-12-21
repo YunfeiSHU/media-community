@@ -2,10 +2,12 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -434,11 +436,16 @@ func TestBffHTTPServer_VodMultipartRoutes(t *testing.T) {
 
 type routeMockLive struct {
 	livev1.LiveServiceClient
-	room        *livev1.LiveRoom
-	getRoomErr  error
-	ensureErr   error
-	ensureResp  *livev1.EnsureLiveABRResponse
-	ensureCalls atomic.Int32
+	room         *livev1.LiveRoom
+	getRoomErr   error
+	ensureErr    error
+	ensureResp   *livev1.EnsureLiveABRResponse
+	ensureCalls  atomic.Int32
+	leaveMu      sync.Mutex
+	leaveResp    *livev1.LeaveLinkMicResponse
+	leaveErr     error
+	lastLeaveReq *livev1.LeaveLinkMicRequest
+	leaveCalls   atomic.Int32
 }
 
 func (m *routeMockLive) GetRoom(_ context.Context, _ *livev1.GetRoomRequest, _ ...grpc.CallOption) (*livev1.GetRoomResponse, error) {
@@ -464,6 +471,36 @@ func (m *routeMockLive) EnsureLiveABR(_ context.Context, _ *livev1.EnsureLiveABR
 			{Quality: "origin", Width: 1920, Height: 1080, BitrateKbps: 5000, Codec: commonv1.VideoCodec_VIDEO_CODEC_H264, PlaylistPath: "/live/room.m3u8"},
 		},
 	}, nil
+}
+
+func (m *routeMockLive) LeaveLinkMic(_ context.Context, req *livev1.LeaveLinkMicRequest, _ ...grpc.CallOption) (*livev1.LeaveLinkMicResponse, error) {
+	m.leaveCalls.Add(1)
+	m.leaveMu.Lock()
+	m.lastLeaveReq = req
+	resp := m.leaveResp
+	err := m.leaveErr
+	m.leaveMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil {
+		return resp, nil
+	}
+	return &livev1.LeaveLinkMicResponse{
+		Status:        livev1.RoomStatus_ROOM_STATUS_LIVE,
+		ActiveMicUids: []string{},
+	}, nil
+}
+
+func (m *routeMockLive) lastLeave() *livev1.LeaveLinkMicRequest {
+	m.leaveMu.Lock()
+	defer m.leaveMu.Unlock()
+	return m.lastLeaveReq
+}
+
+type leaveLinkMicJSON struct {
+	Status        string   `json:"status"`
+	ActiveMicUIDs []string `json:"activeMicUids"`
 }
 
 type routeProber struct {
@@ -509,8 +546,14 @@ func TestBffHTTPServer_MasterPlaylistRoute(t *testing.T) {
 		if got := rec.Header().Get("Content-Type"); got != "application/vnd.apple.mpegurl; charset=utf-8" {
 			t.Fatalf("unexpected Content-Type: %q", got)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "no-cache, no-store, must-revalidate" {
+		if got := rec.Header().Get("Cache-Control"); got != "public, max-age=1, s-maxage=1, stale-while-revalidate=1" {
 			t.Fatalf("unexpected Cache-Control: %q", got)
+		}
+		if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+			t.Fatalf("unexpected Vary: %q", got)
+		}
+		if got := rec.Header().Get("Link"); got != "</srs-live/live/r200.m3u8>; rel=preload; as=fetch; crossorigin" {
+			t.Fatalf("unexpected Link preload header: %q", got)
 		}
 		body := rec.Body.String()
 		if !strings.HasPrefix(body, "#EXTM3U\n") {
@@ -582,12 +625,173 @@ func TestBffHTTPServer_MasterPlaylistRoute(t *testing.T) {
 		if rec.Header().Get("Content-Type") != "application/vnd.apple.mpegurl; charset=utf-8" {
 			t.Fatalf("unexpected Content-Type: %q", rec.Header().Get("Content-Type"))
 		}
-		if rec.Header().Get("Cache-Control") != "no-cache, no-store, must-revalidate" {
+		if rec.Header().Get("Cache-Control") != "public, max-age=1, s-maxage=1, stale-while-revalidate=1" {
 			t.Fatalf("unexpected Cache-Control: %q", rec.Header().Get("Cache-Control"))
+		}
+		if rec.Header().Get("Vary") != "Accept-Encoding" {
+			t.Fatalf("unexpected Vary: %q", rec.Header().Get("Vary"))
+		}
+		if rec.Header().Get("Link") != "</srs-live/live/r_origin.m3u8>; rel=preload; as=fetch; crossorigin" {
+			t.Fatalf("unexpected Link header: %q", rec.Header().Get("Link"))
 		}
 		body := rec.Body.String()
 		if strings.Count(body, "#EXT-X-STREAM-INF:") != 1 || !strings.Contains(body, "/srs-live/live/r_origin.m3u8") {
 			t.Fatalf("expected origin-only fallback, got:\n%s", body)
+		}
+	})
+}
+
+func TestBffHTTPServer_LinkMicLeaveRoute(t *testing.T) {
+	const secret = "http-linkmic-leave-secret"
+	newServer := func(live *routeMockLive, optionalAuth bool) *httptest.Server {
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		srv := server.NewHTTPServer(":0", secret, optionalAuth, service.NewBffService(uc))
+		return httptest.NewServer(http.HandlerFunc(srv.ServeHTTP))
+	}
+	doLeave := func(t *testing.T, srvURL, token, roomID, body string) *http.Response {
+		t.Helper()
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req, err := http.NewRequest(http.MethodPost, srvURL+"/api/v1/live/rooms/"+roomID+"/link-mic/leave", reader)
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		return resp
+	}
+
+	t.Run("401 without JWT and no downstream call", func(t *testing.T) {
+		live := &routeMockLive{}
+		srv := newServer(live, false)
+		defer srv.Close()
+		resp := doLeave(t, srv.URL, "", "room_leave", "")
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		if live.leaveCalls.Load() != 0 {
+			t.Fatalf("unauthenticated request must not call downstream")
+		}
+	})
+
+	t.Run("self leave with empty body", func(t *testing.T) {
+		live := &routeMockLive{leaveResp: &livev1.LeaveLinkMicResponse{
+			Status:        livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+			ActiveMicUids: []string{"guest-2"},
+		}}
+		srv := newServer(live, false)
+		defer srv.Close()
+		token := signVodRouteToken(t, secret, "viewer-self")
+		resp := doLeave(t, srv.URL, token, "room_leave", "")
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		var parsed leaveLinkMicJSON
+		if err := json.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if parsed.Status != "ROOM_STATUS_LINK_MIC" || len(parsed.ActiveMicUIDs) != 1 || parsed.ActiveMicUIDs[0] != "guest-2" {
+			t.Fatalf("unexpected response body: %+v", parsed)
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetRoomId() != "room_leave" || last.GetOperatorUid() != "viewer-self" ||
+			last.GetTargetUid() != "viewer-self" || last.GetMuteOnly() {
+			t.Fatalf("unexpected self-leave downstream request: %+v", last)
+		}
+	})
+
+	t.Run("anchor kicks guest with camelCase JSON", func(t *testing.T) {
+		live := &routeMockLive{leaveResp: &livev1.LeaveLinkMicResponse{
+			Status:        livev1.RoomStatus_ROOM_STATUS_LIVE,
+			ActiveMicUids: []string{},
+		}}
+		srv := newServer(live, false)
+		defer srv.Close()
+		token := signVodRouteToken(t, secret, "anchor-1")
+		resp := doLeave(t, srv.URL, token, "room_leave", `{"targetUid":"guest-9","muteOnly":false}`)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		bodyBytes := readAll(t, resp)
+		var parsed leaveLinkMicJSON
+		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+			t.Fatalf("decode response failed: %v body=%s", err, bodyBytes)
+		}
+		if parsed.Status != "ROOM_STATUS_LIVE" || parsed.ActiveMicUIDs == nil || len(parsed.ActiveMicUIDs) != 0 {
+			t.Fatalf("unexpected kick response: %+v body=%s", parsed, bodyBytes)
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetOperatorUid() != "anchor-1" || last.GetTargetUid() != "guest-9" || last.GetMuteOnly() {
+			t.Fatalf("unexpected anchor kick request: %+v", last)
+		}
+	})
+
+	t.Run("anchor mutes guest with snake_case JSON", func(t *testing.T) {
+		live := &routeMockLive{leaveResp: &livev1.LeaveLinkMicResponse{
+			Status:        livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+			ActiveMicUids: []string{"guest-7"},
+		}}
+		srv := newServer(live, false)
+		defer srv.Close()
+		token := signVodRouteToken(t, secret, "anchor-1")
+		resp := doLeave(t, srv.URL, token, "room_leave", `{"target_uid":"guest-7","mute_only":true}`)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		var parsed leaveLinkMicJSON
+		if err := json.Unmarshal(readAll(t, resp), &parsed); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if parsed.Status != "ROOM_STATUS_LINK_MIC" || len(parsed.ActiveMicUIDs) != 1 || parsed.ActiveMicUIDs[0] != "guest-7" {
+			t.Fatalf("unexpected mute response: %+v", parsed)
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetOperatorUid() != "anchor-1" || last.GetTargetUid() != "guest-7" || !last.GetMuteOnly() {
+			t.Fatalf("unexpected anchor mute request: %+v", last)
+		}
+	})
+
+	t.Run("malformed JSON returns 400", func(t *testing.T) {
+		live := &routeMockLive{}
+		srv := newServer(live, false)
+		defer srv.Close()
+		token := signVodRouteToken(t, secret, "viewer-bad-json")
+		resp := doLeave(t, srv.URL, token, "room_leave", `{"targetUid":`)
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		if live.leaveCalls.Load() != 0 {
+			t.Fatalf("malformed body must not call downstream")
+		}
+	})
+
+	t.Run("optional auth passes guest through middleware chain", func(t *testing.T) {
+		live := &routeMockLive{}
+		srv := newServer(live, true)
+		defer srv.Close()
+		resp := doLeave(t, srv.URL, "", "room_leave", "")
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 with optionalAuth, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetOperatorUid() != "guest" || last.GetTargetUid() != "guest" {
+			t.Fatalf("optionalAuth guest request = %+v", last)
 		}
 	})
 }

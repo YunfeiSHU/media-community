@@ -153,5 +153,6 @@ func NewLiveABRManagerFromEnv() *biz.LiveABRManager {
 		UseNVENC:      useNVENC,
 		RTMPBaseURL:   rtmpURL,
 	}
-	return biz.NewLiveABRManager(cfg, NewSRSStreamProber(srsAPIURL), NewFFmpegLiveRunner(ffmpegBin))
+	return biz.NewLiveABRManager(cfg, NewSRSStreamProber(srsAPIURL), NewFFmpegLiveRunner(ffmpegBin)).
+		WithPrewarmer(NewHTTPCDNPrewarmerFromEnv())
 }

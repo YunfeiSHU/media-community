@@ -655,6 +655,32 @@ func (uc *BffUsecase) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMic
 	}, nil
 }
 
+// LeaveLinkMic forwards a self-leave, anchor kick, or mute request to live-ctrl.
+// The authenticated caller is always forwarded as operator_uid; an empty
+// targetUID defaults to the operator for self-leave/mute.
+func (uc *BffUsecase) LeaveLinkMic(ctx context.Context, roomID, targetUID string, muteOnly bool) (*livev1.LeaveLinkMicResponse, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	target := strings.TrimSpace(targetUID)
+	if target == "" {
+		target = uid
+	}
+	return uc.clients.Live.LeaveLinkMic(ctx, &livev1.LeaveLinkMicRequest{
+		RoomId:      roomID,
+		OperatorUid: uid,
+		TargetUid:   target,
+		MuteOnly:    muteOnly,
+	})
+}
+
 // SendDanmaku forwards danmaku to interact service.
 func (uc *BffUsecase) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuRequest) (*bffwebv1.SendDanmakuResponse, error) {
 	if uc.clients.Interact == nil {

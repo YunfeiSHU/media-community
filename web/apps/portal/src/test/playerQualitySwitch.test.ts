@@ -142,3 +142,20 @@ test('live HLS config never enables ClearKey EME even when DRM options are passe
   assert.equal(config.drmSystems, undefined);
   assert.equal(config.lowLatencyMode, true);
 });
+
+test('live HLS config adds conservative ABR params while preserving LL-HLS buffering', () => {
+  const live = buildHlsPlayerConfig('live');
+  assert.equal(live.abrEwmaFastLive, 2.0);
+  assert.equal(live.abrEwmaSlowLive, 9.0);
+  assert.equal(live.abrBandWidthFactor, 0.85);
+  assert.equal(live.abrBandWidthUpFactor, 0.65);
+  assert.equal(live.abrMaxWithRealBitrate, true);
+  assert.equal(live.lowLatencyMode, true);
+  assert.equal(live.backBufferLength, 0);
+  assert.equal(live.liveSyncDurationCount, 2);
+  assert.equal(live.liveMaxLatencyDurationCount, 4);
+
+  const vod = buildHlsPlayerConfig('vod');
+  assert.equal(vod.abrEwmaFastLive, undefined);
+  assert.equal(vod.abrMaxWithRealBitrate, undefined);
+});

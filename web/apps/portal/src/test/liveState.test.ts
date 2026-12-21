@@ -271,3 +271,34 @@ test('formatMicSlotSummary honors real maxMicSlots and falls back to MAX_MIC_SEA
   assert.equal(formatMicSlotSummary(state, -2), '3/9');
   assert.equal(formatMicSlotSummary(state, Number.NaN), '3/9');
 });
+
+test('host approval queue flow: pending applicant needs approval, reject or leave', () => {
+  const initial = hydrateRoomUiStateFromBackend(
+    { anchorUid: 'anchor-1', activeMicUids: [], maxMicSlots: 4 },
+    { selfUid: 'guest', selfName: '夜航星', now: 1000 },
+  );
+  const pending = applyForMic(
+    initial,
+    { uid: 'guest', name: '夜航星', level: 24, note: '观众申请连麦（待房主审批授权）' },
+    2000,
+  );
+  assert.equal(pending.seats.length, 1);
+  assert.equal(pending.applicants.length, 1);
+  assert.equal(pending.applicants[0]?.status, 'pending');
+  assert.equal(pending.applicants[0]?.uid, 'guest');
+
+  const rejected = ignoreApplicant(pending, 'guest');
+  assert.equal(rejected.applicants[0]?.status, 'ignored');
+  assert.equal(rejected.seats.length, 1);
+
+  const reapplied = applyForMic(rejected, { uid: 'guest', name: '夜航星', level: 24 }, 3000);
+  const approved = approveApplicant(reapplied, 'guest', 4000);
+  assert.equal(approved.approved, true);
+  assert.equal(approved.state.applicants[0]?.status, 'approved');
+  assert.equal(approved.state.seats.some((seat) => seat.uid === 'guest'), true);
+  assert.equal(approved.state.seats.find((seat) => seat.uid === 'guest')?.role, 'guest');
+
+  const afterLeave = removeSeat(approved.state, 'guest');
+  assert.equal(afterLeave.seats.some((seat) => seat.uid === 'guest'), false);
+  assert.equal(formatMicSlotSummary(afterLeave, 4), '1/4');
+});

@@ -52,7 +52,8 @@ export default defineConfig({
     timeout: 15_000,
   },
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL:
+      process.env.PLAYWRIGHT_BASE_URL?.trim() || 'http://127.0.0.1:5173',
     trace: 'on',
     screenshot: 'only-on-failure',
     launchOptions: cachedChromium ? { executablePath: cachedChromium } : undefined,

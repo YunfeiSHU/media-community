@@ -34,6 +34,7 @@ const (
 	defaultLiveABRApp         = "live"
 	fallbackOriginWidth       = 1920
 	fallbackOriginHeight      = 1080
+	liveABRSegmentDurationSec = 2
 	liveABRTargetFPS          = 30
 	liveABRTargetGOP          = 60
 	liveABRIdleReapWait       = 2 * time.Second
@@ -86,6 +87,11 @@ type LiveStreamProber interface {
 // LiveTranscodeRunner starts and supervises a MOT transcode job until ctx is canceled.
 type LiveTranscodeRunner interface {
 	Run(ctx context.Context, job LiveTranscodeJob) error
+}
+
+// LiveCDNPrewarmer optionally pre-warms CDN edge caches for live HLS renditions.
+type LiveCDNPrewarmer interface {
+	PrewarmLiveStreams(ctx context.Context, app string, streams []string) error
 }
 
 // LiveABRController is the optional ABR lifecycle controller attached to LiveUsecase.
@@ -174,9 +180,10 @@ func BuildLiveMOTArgs(inputURL string, targets []LiveABRTarget, useNVENC bool) [
 	}
 	args = append(args, "-filter_complex", filter)
 
-	forceKeyFrames := fmt.Sprintf("expr:gte(t,n_forced*%d)", liveABRTargetGOP/liveABRTargetFPS)
+	forceKeyFrames := fmt.Sprintf("expr:gte(t,n_forced*%d)", liveABRSegmentDurationSec)
 	frameRate := strconv.Itoa(liveABRTargetFPS)
 	gop := strconv.Itoa(liveABRTargetGOP)
+	x264Params := fmt.Sprintf("keyint=%d:min-keyint=%d:scenecut=0:open_gop=0:no-scenecut=1", liveABRTargetGOP, liveABRTargetGOP)
 	for i, target := range targets {
 		args = append(args,
 			"-map", fmt.Sprintf("[v%d]", i),
@@ -188,6 +195,10 @@ func BuildLiveMOTArgs(inputURL string, targets []LiveABRTarget, useNVENC bool) [
 				"-preset", "p1",
 				"-tune", "ull",
 				"-zerolatency", "1",
+				"-pix_fmt", "yuv420p",
+				"-bf", "0",
+				"-no-scenecut", "1",
+				"-forced-idr", "1",
 			)
 		} else {
 			args = append(args,
@@ -196,6 +207,8 @@ func BuildLiveMOTArgs(inputURL string, targets []LiveABRTarget, useNVENC bool) [
 				"-tune", "zerolatency",
 				"-profile:v", "main",
 				"-pix_fmt", "yuv420p",
+				"-bf", "0",
+				"-x264-params", x264Params,
 			)
 		}
 		args = append(args,
@@ -249,10 +262,11 @@ type liveABRTask struct {
 
 // LiveABRManager implements per-room on-demand ABR lifecycle management.
 type LiveABRManager struct {
-	cfg    LiveABRConfig
-	prober LiveStreamProber
-	runner LiveTranscodeRunner
-	now    func() time.Time
+	cfg       LiveABRConfig
+	prober    LiveStreamProber
+	runner    LiveTranscodeRunner
+	now       func() time.Time
+	prewarmer LiveCDNPrewarmer
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -316,6 +330,17 @@ func (m *LiveABRManager) InternalToken() string {
 		return ""
 	}
 	return m.cfg.InternalToken
+}
+
+// WithPrewarmer attaches an optional CDN edge prewarmer used after transcode jobs launch.
+func (m *LiveABRManager) WithPrewarmer(p LiveCDNPrewarmer) *LiveABRManager {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.prewarmer = p
+	m.mu.Unlock()
+	return m
 }
 
 // OnOriginPublished records an origin publish and eagerly starts transcoding only in push_eager mode.
@@ -479,9 +504,39 @@ func (m *LiveABRManager) EnsureRoomABR(ctx context.Context, room *livev1.LiveRoo
 				UseNVENC: m.cfg.UseNVENC,
 			}
 			go m.runTask(task, job)
+			m.triggerPrewarm(task)
 		}
 		return resp, nil
 	}
+}
+
+func (m *LiveABRManager) triggerPrewarm(task *liveABRTask) {
+	if m == nil || task == nil {
+		return
+	}
+	m.mu.Lock()
+	prewarmer := m.prewarmer
+	m.mu.Unlock()
+	if prewarmer == nil {
+		return
+	}
+	streams := make([]string, 0, 1+len(task.targets))
+	if stream := strings.TrimSpace(task.stream); stream != "" {
+		streams = append(streams, stream)
+	}
+	for _, target := range task.targets {
+		if stream := strings.TrimSpace(target.StreamName); stream != "" {
+			streams = append(streams, stream)
+		}
+	}
+	if len(streams) == 0 {
+		return
+	}
+	app := task.app
+	ctx := task.ctx
+	go func() {
+		_ = prewarmer.PrewarmLiveStreams(ctx, app, streams)
+	}()
 }
 
 func (m *LiveABRManager) runTask(task *liveABRTask, job LiveTranscodeJob) {

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -322,6 +323,68 @@ func (r *Registry) Get(provider string) (Signer, bool) {
 	defer r.mu.RUnlock()
 	signer, ok := r.signers[strings.TrimSpace(provider)]
 	return signer, ok
+}
+
+// NormalizeCacheKey converts a signed or unsigned CDN URL into a canonical
+// object path suitable for a shared edge cache key. It strips query strings
+// carrying Type-A auth/nonce parameters (auth_key, sign, t, token, uid, rand,
+// etc.) and removes the Type-C /<hex_ts>/<md5>/ signature path prefix while
+// preserving the underlying object path.
+func NormalizeCacheKey(rawURL string) (string, error) {
+	value := strings.TrimSpace(rawURL)
+	if value == "" {
+		return "", ErrMalformedURL
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrMalformedURL, err)
+	}
+	if parsed.Scheme != "" {
+		if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+			return "", ErrMalformedURL
+		}
+		if parsed.Host == "" {
+			return "", ErrMalformedURL
+		}
+	}
+	objectPath := parsed.Path
+	if objectPath == "" {
+		return "", ErrInvalidPath
+	}
+	if strings.ContainsAny(objectPath, " \t\r\n") {
+		return "", ErrInvalidPath
+	}
+
+	trimmed := strings.TrimPrefix(objectPath, "/")
+	segments := strings.Split(trimmed, "/")
+	if len(segments) >= 3 && isHexSegment(segments[0], 1, 16) && isHexSegment(segments[1], 32, 32) {
+		objectPath = "/" + strings.Join(segments[2:], "/")
+	}
+
+	cleaned := path.Clean(objectPath)
+	if cleaned == "." || cleaned == "/" || cleaned == "" {
+		return "", ErrInvalidPath
+	}
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned, nil
+}
+
+func isHexSegment(value string, minLen, maxLen int) bool {
+	if len(value) < minLen || len(value) > maxLen {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		case r >= 'A' && r <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func buildSecret(authKey, salt string) string {

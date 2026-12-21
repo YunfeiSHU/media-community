@@ -262,6 +262,108 @@ func TestSigners_RejectMissingConfigAndInvalidInput(t *testing.T) {
 	}
 }
 
+func TestNormalizeCacheKey_TypeAAndTypeC(t *testing.T) {
+	now := time.Date(2026, 6, 7, 8, 9, 10, 0, time.UTC)
+	clock := now
+	signerA, err := cdn.NewTypeASigner(cdn.SignerConfig{
+		AuthKey: "unit-test-key-a",
+		Now:     fixedClock(&clock),
+		Rand:    bytes.NewReader([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
+	})
+	if err != nil {
+		t.Fatalf("NewTypeASigner failed: %v", err)
+	}
+	signerC, err := cdn.NewTypeCSigner(cdn.SignerConfig{
+		AuthKey: "unit-test-key-c",
+		Now:     fixedClock(&clock),
+	})
+	if err != nil {
+		t.Fatalf("NewTypeCSigner failed: %v", err)
+	}
+
+	const objectPath = "/live/room_1_720p.m3u8"
+	signedA1, _, err := signerA.Sign("aliyun-cdn.test", objectPath, "viewer-1", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("Type-A Sign failed: %v", err)
+	}
+	signedA2, _, err := signerA.Sign("aliyun-cdn.test", objectPath, "viewer-2", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("Type-A Sign for second viewer failed: %v", err)
+	}
+	signedC, _, err := signerC.Sign("tencent-cdn.test", objectPath, "viewer-3", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("Type-C Sign failed: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "type-a viewer 1", raw: signedA1},
+		{name: "type-a viewer 2", raw: signedA2},
+		{name: "type-c", raw: signedC},
+		{
+			name: "type-a explicit auth and random params",
+			raw:  "https://cdn.example.com/live/room_1_720p.m3u8?auth_key=123-abc-0-def&sign=xyz&t=999&token=tok&uid=u1&rand=17",
+		},
+		{
+			name: "type-a query only sign params",
+			raw:  "https://cdn.example.com/live/room_1_720p.m3u8?sign=abc&t=1700000000",
+		},
+		{
+			name: "type-c uppercase hex",
+			raw:  "https://cdn.example.com/65F0A1B2/0123456789ABCDEF0123456789ABCDEF/live/room_1_720p.m3u8?token=x",
+		},
+		{
+			name: "relative object path",
+			raw:  "/live/room_1_720p.m3u8?auth_key=ignored",
+		},
+		{
+			name: "without leading slash",
+			raw:  "live/room_1_720p.m3u8?rand=ignored",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := cdn.NormalizeCacheKey(tc.raw)
+			if err != nil {
+				t.Fatalf("NormalizeCacheKey(%q) failed: %v", tc.raw, err)
+			}
+			if got != objectPath {
+				t.Fatalf("NormalizeCacheKey(%q) = %q, want %q", tc.raw, got, objectPath)
+			}
+		})
+	}
+
+	if got, err := cdn.NormalizeCacheKey(signedA1); err != nil || got != objectPath {
+		t.Fatalf("Type-A normalized key = %q err=%v", got, err)
+	}
+	if got, err := cdn.NormalizeCacheKey(signedC); err != nil || got != objectPath {
+		t.Fatalf("Type-C normalized key = %q err=%v", got, err)
+	}
+}
+
+func TestNormalizeCacheKey_Errors(t *testing.T) {
+	if _, err := cdn.NormalizeCacheKey(""); !errors.Is(err, cdn.ErrMalformedURL) {
+		t.Fatalf("expected ErrMalformedURL for empty input, got %v", err)
+	}
+	if _, err := cdn.NormalizeCacheKey("   "); !errors.Is(err, cdn.ErrMalformedURL) {
+		t.Fatalf("expected ErrMalformedURL for blank input, got %v", err)
+	}
+	if _, err := cdn.NormalizeCacheKey("https://cdn.test"); !errors.Is(err, cdn.ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for missing path, got %v", err)
+	}
+	if _, err := cdn.NormalizeCacheKey("ftp://cdn.test/live/a.m3u8"); !errors.Is(err, cdn.ErrMalformedURL) {
+		t.Fatalf("expected ErrMalformedURL for unsupported scheme, got %v", err)
+	}
+	if _, err := cdn.NormalizeCacheKey("https://cdn.test/"); !errors.Is(err, cdn.ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for root path, got %v", err)
+	}
+	if _, err := cdn.NormalizeCacheKey("https://cdn.test/0123456789abcdef/0123456789abcdef0123456789abcdef/"); !errors.Is(err, cdn.ErrInvalidPath) {
+		t.Fatalf("expected ErrInvalidPath for Type-C signature with empty object path, got %v", err)
+	}
+}
+
 func TestTypeASigner_NonceRandomizationAndAnonymousUID(t *testing.T) {
 	now := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	clock := now
