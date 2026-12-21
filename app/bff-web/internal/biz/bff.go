@@ -80,6 +80,9 @@ func callerIdentity(ctx context.Context) (uid string, isVIP bool, authenticated 
 	if c, ok := middleware.UserClaimsFromContext(ctx); ok && c.UserID != "" {
 		return c.UserID, c.IsVIP, true
 	}
+	if guestID := middleware.GuestIDFromContext(ctx); guestID != "" {
+		return guestID, false, false
+	}
 	return "guest", false, false
 }
 

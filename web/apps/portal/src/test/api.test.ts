@@ -206,6 +206,45 @@ test('PortalApiClient surfaces structured HTTP errors', async () => {
   );
 });
 
+test('PortalApiClient forwards X-LinkMic-Guest-ID only for valid guest_* ids', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({ status: 'ROOM_STATUS_LIVE', activeMicUids: [] });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  await client.joinLinkMic('room_1');
+  assert.equal(new Headers(calls[0]?.init?.headers).get('x-linkmic-guest-id'), null);
+
+  await client.joinLinkMic('room_1', { guestId: 'guest' });
+  assert.equal(new Headers(calls[1]?.init?.headers).get('x-linkmic-guest-id'), null);
+
+  await client.joinLinkMic('room_1', { guestId: 'guest_peer-2' });
+  assert.equal(
+    new Headers(calls[2]?.init?.headers).get('x-linkmic-guest-id'),
+    'guest_peer-2',
+  );
+
+  await client.joinLinkMic('room_1', { guestId: 'anchor_1' });
+  assert.equal(new Headers(calls[3]?.init?.headers).get('x-linkmic-guest-id'), null);
+
+  await client.leaveLinkMic('room_1', {
+    targetUid: 'guest_peer-2',
+    guestId: 'guest_peer-2',
+  });
+  assert.equal(
+    new Headers(calls[4]?.init?.headers).get('x-linkmic-guest-id'),
+    'guest_peer-2',
+  );
+  assert.deepEqual(JSON.parse(String(calls[4]?.init?.body)), {
+    targetUid: 'guest_peer-2',
+  });
+
+  await client.leaveLinkMic('room_1');
+  assert.equal(new Headers(calls[5]?.init?.headers).get('x-linkmic-guest-id'), null);
+});
+
 test('PortalApiClient maps network failures and timeouts to ApiError', async () => {
   const networkClient = new PortalApiClient({
     fetchImpl: async () => {

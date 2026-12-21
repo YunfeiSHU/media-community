@@ -56,6 +56,12 @@ export default defineConfig({
       process.env.PLAYWRIGHT_BASE_URL?.trim() || 'http://127.0.0.1:5173',
     trace: 'on',
     screenshot: 'only-on-failure',
-    launchOptions: cachedChromium ? { executablePath: cachedChromium } : undefined,
+    launchOptions: {
+      ...(cachedChromium ? { executablePath: cachedChromium } : {}),
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+      ],
+    },
   },
 });

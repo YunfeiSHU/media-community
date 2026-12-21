@@ -78,8 +78,12 @@ import type { ActiveHlsLevel, HlsLevelInfo } from '../lib/qualityControl.ts';
 import {
   LinkMicRtcController,
   createIdleLinkMicSnapshot,
+  resolveLinkMicDisplayName,
+  resolveLinkMicGuestId,
+  resolveLinkMicStorageKey,
 } from '../lib/linkMicRtc.ts';
 import type {
+  LinkMicAudioProcessingOptions,
   LinkMicRtcSnapshot,
 } from '../lib/linkMicRtc.ts';
 import {
@@ -118,8 +122,16 @@ const FALLBACK_COVER: CoverSpec = {
 };
 
 const LINK_MIC_STORAGE_PREFIX = 'media_portal_linkmic:';
-const SELF_LINK_MIC_UID = 'guest';
-const SELF_DISPLAY_NAME = '夜航星';
+const DEFAULT_SELF_LINK_MIC_UID = 'guest';
+
+const AUDIO_PROCESSING_OPTIONS: ReadonlyArray<{
+  key: keyof LinkMicAudioProcessingOptions;
+  label: string;
+}> = [
+  { key: 'echoCancellation', label: '回声消除 AEC' },
+  { key: 'noiseSuppression', label: '降噪 NS' },
+  { key: 'autoGainControl', label: '自动增益 AGC' },
+];
 
 interface StoredLinkMicCredential extends JoinLinkMicResult {
   roomId: string;
@@ -133,18 +145,25 @@ function getSessionStorage(): Storage | null {
   }
 }
 
-function linkMicStorageKey(roomId: string): string {
-  return `${LINK_MIC_STORAGE_PREFIX}${roomId}`;
+function linkMicStorageKey(
+  roomId: string,
+  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
+): string {
+  const key = resolveLinkMicStorageKey(roomId, guestId);
+  return key !== '' ? key : `${LINK_MIC_STORAGE_PREFIX}${roomId.trim()}`;
 }
 
-function readStoredLinkMicCredential(roomId: string): StoredLinkMicCredential | null {
+function readStoredLinkMicCredential(
+  roomId: string,
+  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
+): StoredLinkMicCredential | null {
   const id = roomId.trim();
   const storage = getSessionStorage();
   if (id === '' || !storage) {
     return null;
   }
   try {
-    const raw = storage.getItem(linkMicStorageKey(id));
+    const raw = storage.getItem(linkMicStorageKey(id, guestId));
     if (!raw) {
       return null;
     }
@@ -168,6 +187,7 @@ function readStoredLinkMicCredential(roomId: string): StoredLinkMicCredential | 
 function writeStoredLinkMicCredential(
   roomId: string,
   credential: JoinLinkMicResult,
+  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
 ): void {
   const id = roomId.trim();
   const storage = getSessionStorage();
@@ -180,20 +200,23 @@ function writeStoredLinkMicCredential(
       livekitRoomName: credential.livekitRoomName,
       rtcToken: credential.rtcToken,
     };
-    storage.setItem(linkMicStorageKey(id), JSON.stringify(payload));
+    storage.setItem(linkMicStorageKey(id, guestId), JSON.stringify(payload));
   } catch {
     // Session storage errors (private mode / quota) are non-fatal.
   }
 }
 
-function removeStoredLinkMicCredential(roomId: string): void {
+function removeStoredLinkMicCredential(
+  roomId: string,
+  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
+): void {
   const id = roomId.trim();
   const storage = getSessionStorage();
   if (id === '' || !storage) {
     return;
   }
   try {
-    storage.removeItem(linkMicStorageKey(id));
+    storage.removeItem(linkMicStorageKey(id, guestId));
   } catch {
     // Session storage errors (private mode / quota) are non-fatal.
   }
@@ -243,7 +266,11 @@ function resolveSessionInitialProtocol(
   });
 }
 
-function hydrateLiveStateFromSession(session: LiveRoomSession): LiveRoomUiState {
+function hydrateLiveStateFromSession(
+  session: LiveRoomSession,
+  selfUid: string,
+  selfName: string,
+): LiveRoomUiState {
   if (session.source === 'demo') {
     return createInitialRoomState('林晨', '沐沐');
   }
@@ -254,8 +281,8 @@ function hydrateLiveStateFromSession(session: LiveRoomSession): LiveRoomUiState 
       maxMicSlots: session.room.maxMicSlots,
     },
     {
-      selfUid: SELF_LINK_MIC_UID,
-      selfName: SELF_DISPLAY_NAME,
+      selfUid,
+      selfName,
     },
   );
 }
@@ -284,6 +311,14 @@ interface PkState {
 
 export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPageProps) {
   const routeRoomId = (route.params.roomId ?? '').trim();
+  const selfMicUid = useMemo(
+    () => resolveLinkMicGuestId(route.query.micUid),
+    [route.query.micUid],
+  );
+  const selfDisplayName = useMemo(
+    () => resolveLinkMicDisplayName(selfMicUid),
+    [selfMicUid],
+  );
   const { toasts, push, dismiss } = useToast();
 
   const [session, setSession] = useState<LiveRoomSession | null>(null);
@@ -343,6 +378,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const rtcControllerRef = useRef<LinkMicRtcController | null>(null);
+  const originalPlayerMutedRef = useRef<boolean | null>(null);
+  const autoMutedForMicRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -733,6 +770,35 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     };
   }, [linkMicResult?.livekitRoomName, linkMicResult?.rtcToken]);
 
+  // REQ-2.2: mute the CDN live player while the microphone is actively
+  // publishing so speaker output cannot loop back into the microphone.
+  const micPublishingActive = rtcSnapshot.publishingSource === 'microphone';
+  useEffect(() => {
+    if (micPublishingActive) {
+      if (!autoMutedForMicRef.current) {
+        autoMutedForMicRef.current = true;
+        originalPlayerMutedRef.current = muted;
+        if (!muted) {
+          setMuted(true);
+        }
+        push({
+          tone: 'warning',
+          title: '麦克风上麦防回声',
+          message: '麦克风上麦中，已自动静音直播画面防回声',
+        });
+      }
+      return;
+    }
+    if (autoMutedForMicRef.current) {
+      autoMutedForMicRef.current = false;
+      const originalMuted = originalPlayerMutedRef.current;
+      originalPlayerMutedRef.current = null;
+      if (typeof originalMuted === 'boolean') {
+        setMuted(originalMuted);
+      }
+    }
+  }, [micPublishingActive, muted, push]);
+
   // Probe SRS active streams, then load / auto-create the real BFF live room.
   useEffect(() => {
     let cancelled = false;
@@ -799,12 +865,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             : null);
         setMatchedSrsStream(matched);
         setSession(result.session);
-        setLiveState(hydrateLiveStateFromSession(result.session));
+        setLiveState(hydrateLiveStateFromSession(result.session, selfMicUid, selfDisplayName));
         setLiveProtocol(resolveSessionInitialProtocol(result.session, matched));
         setQualityId('origin');
         setLinkMicResult(
           readStoredLinkMicCredential(
             result.session.room.roomId || result.effectiveRoomId,
+            selfMicUid,
           ),
         );
         const startSec = result.session.room.startedAtUnix > 0
@@ -855,8 +922,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           requestedRoomId: targetRoomId,
         };
         setSession(fallbackSession);
-        setLiveState(hydrateLiveStateFromSession(fallbackSession));
-        setLinkMicResult(readStoredLinkMicCredential(targetRoomId));
+        setLiveState(hydrateLiveStateFromSession(fallbackSession, selfMicUid, selfDisplayName));
+        setLinkMicResult(readStoredLinkMicCredential(targetRoomId, selfMicUid));
         setCurrentTime(0);
         setLoadError(
           [errorText(error, 'BFF 直播接口不可用'), srsProbeError]
@@ -878,7 +945,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     return () => {
       cancelled = true;
     };
-  }, [routeRoomId, push]);
+  }, [routeRoomId, push, selfMicUid, selfDisplayName]);
 
   const syncGiftQueueRef = useRef<(() => void) | null>(null);
 
@@ -1169,12 +1236,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           : null);
       setMatchedSrsStream(matched);
       setSession(result.session);
-      setLiveState(hydrateLiveStateFromSession(result.session));
+      setLiveState(hydrateLiveStateFromSession(result.session, selfMicUid, selfDisplayName));
       setLiveProtocol(resolveSessionInitialProtocol(result.session, matched));
       setQualityId('origin');
       setLinkMicResult(
         readStoredLinkMicCredential(
           result.session.room.roomId || result.effectiveRoomId,
+          selfMicUid,
         ),
       );
       setLoadError(null);
@@ -1206,7 +1274,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         setRetrying(false);
       }
     }
-  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push]);
+  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, selfMicUid, selfDisplayName]);
 
   const handleStreamError = useCallback(
     (message: string): void => {
@@ -1403,7 +1471,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
     const message: ChatMessage = {
       id: messageId || `self-chat-${Date.now()}`,
-      user: '夜航星',
+      user: selfDisplayName,
       level: 24,
       text,
       kind: 'chat',
@@ -1429,7 +1497,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     queue.enqueue(
       {
         senderUid: 'uid_me',
-        senderName: '夜航星',
+        senderName: selfDisplayName,
         giftId: gift.id,
         giftName: gift.name,
         count: 1,
@@ -1482,7 +1550,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setBalanceCents((prev) => (remaining !== null ? remaining : Math.max(0, prev - gift.priceCents)));
     const giftMessage = createGiftMessage({
       id: ledgerId ? `gift-msg-${ledgerId}` : `gift-msg-${Date.now()}`,
-      user: '夜航星',
+      user: selfDisplayName,
       level: 24,
       giftName: gift.name,
       giftCount: 1,
@@ -1492,7 +1560,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     giftMessage.isSelf = true;
     setMessages((prev) => appendChatMessage(prev, giftMessage));
     setContributions((prev) =>
-      addContribution(prev, { uid: 'uid_me', name: '夜航星', amountCents: gift.priceCents, hue: 340 }),
+      addContribution(prev, { uid: 'uid_me', name: selfDisplayName, amountCents: gift.priceCents, hue: 340 }),
     );
     setPk((prev) => ({ ...prev, homeScore: prev.homeScore + Math.max(1, Math.round(gift.priceCents / 100)) }));
     triggerGiftEffect(gift);
@@ -1554,7 +1622,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           activeMicUids: refreshed.room.activeMicUids,
           maxMicSlots: refreshed.room.maxMicSlots,
         },
-        { selfUid: SELF_LINK_MIC_UID, selfName: SELF_DISPLAY_NAME },
+        { selfUid: selfMicUid, selfName: selfDisplayName },
       ),
     );
   };
@@ -1570,7 +1638,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     let result: JoinLinkMicResult;
     let degraded = false;
     try {
-      const raw = await api.joinLinkMic(effectiveRoomId);
+      const raw = await api.joinLinkMic(effectiveRoomId, { guestId: selfMicUid });
       result = normalizeJoinLinkMic(raw);
       if (result.livekitRoomName === '' && result.rtcToken === '') {
         throw new Error('BFF 返回了空的 RTC 凭证');
@@ -1593,17 +1661,17 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           }
         }
         return applyForMic(prev, {
-          uid: applicantUid === SELF_LINK_MIC_UID ? 'uid_me' : applicantUid,
-          name: applicantUid === SELF_LINK_MIC_UID ? SELF_DISPLAY_NAME : applicantUid,
+          uid: applicantUid === selfMicUid ? 'uid_me' : applicantUid,
+          name: applicantUid === selfMicUid ? selfDisplayName : applicantUid,
           level: 24,
           note: '观众申请连麦',
         });
       });
     } else {
-      writeStoredLinkMicCredential(effectiveRoomId, result);
+      writeStoredLinkMicCredential(effectiveRoomId, result, selfMicUid);
       if (session) {
         const optimisticUids = Array.from(
-          new Set([...(session.room.activeMicUids ?? []), SELF_LINK_MIC_UID]),
+          new Set([...(session.room.activeMicUids ?? []), selfMicUid]),
         );
         setLiveState(
           hydrateRoomUiStateFromBackend(
@@ -1612,7 +1680,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               activeMicUids: optimisticUids,
               maxMicSlots: session.room.maxMicSlots,
             },
-            { selfUid: SELF_LINK_MIC_UID, selfName: SELF_DISPLAY_NAME },
+            { selfUid: selfMicUid, selfName: selfDisplayName },
           ),
         );
       }
@@ -1644,8 +1712,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     if (requireApproval) {
       setLiveState((prev) =>
         applyForMic(prev, {
-          uid: SELF_LINK_MIC_UID,
-          name: SELF_DISPLAY_NAME,
+          uid: selfMicUid,
+          name: selfDisplayName,
           level: 24,
           note: '观众申请连麦（待房主审批授权）',
         }),
@@ -1664,7 +1732,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   };
 
   const confirmLinkMic = async (): Promise<void> => {
-    await performJoinLinkMic(SELF_LINK_MIC_UID, false);
+    await performJoinLinkMic(selfMicUid, false);
   };
 
   const handleApproveApplicant = async (uid: string): Promise<void> => {
@@ -1704,12 +1772,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     try {
       await api.leaveLinkMic(
         effectiveRoomId,
-        targetUid ? { targetUid } : {},
+        targetUid ? { targetUid, guestId: selfMicUid } : { guestId: selfMicUid },
       );
     } catch (error) {
       leaveError = error;
     }
-    removeStoredLinkMicCredential(effectiveRoomId);
+    removeStoredLinkMicCredential(effectiveRoomId, selfMicUid);
     setLinkMicResult(null);
     setLinkMicDegraded(false);
     setLinkMicStep((prev) => (prev === 'result' ? null : prev));
@@ -1814,22 +1882,84 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     controller.setMonitorEnabled(!rtcSnapshot.monitorEnabled);
   };
 
-  const handleRtcUseMicrophone = async (): Promise<void> => {
+  const handleRtcToggleMicrophone = async (): Promise<void> => {
     const controller = rtcControllerRef.current;
     if (!controller) {
       push({ tone: 'error', title: 'LiveKit 语音不可用', message: '请先获取连麦 RTC 凭证' });
       return;
     }
+    const stopping = rtcSnapshot.publishingSource === 'microphone';
     try {
-      await controller.setMicrophoneEnabled(true);
-      push({ tone: 'success', title: '麦克风已上麦' });
+      await controller.setMicrophoneEnabled(!stopping);
+      if (stopping) {
+        push({
+          tone: 'info',
+          title: '麦克风已停止采集',
+          message: '已释放麦克风硬件占用并保持 LiveKit 语音连接',
+        });
+      } else {
+        push({
+          tone: 'success',
+          title: '麦克风已上麦',
+          message: '麦克风实时采集已接入 LiveKit',
+        });
+      }
     } catch (error) {
       push({
         tone: 'error',
-        title: '麦克风上麦失败',
+        title: stopping ? '停止麦克风失败' : '麦克风上麦失败',
         message: errorText(error),
       });
     }
+  };
+
+  const handleRtcSelectDevice = async (deviceId: string): Promise<void> => {
+    const controller = rtcControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    try {
+      await controller.selectAudioInputDevice(deviceId);
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '切换麦克风设备失败',
+        message: errorText(error),
+      });
+    }
+  };
+
+  const handleRtcToggleAudioProcessing = async (
+    key: keyof LinkMicAudioProcessingOptions,
+    enabled: boolean,
+  ): Promise<void> => {
+    const controller = rtcControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    try {
+      await controller.setAudioProcessing({ [key]: enabled });
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '更新麦克风处理参数失败',
+        message: errorText(error),
+      });
+    }
+  };
+
+  const handleCopyPeerLink = async (): Promise<void> => {
+    const peerGuestId = randomToken('guest');
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const peerLink = `${origin}/live/${encodeURIComponent(effectiveRoomId)}?micUid=${peerGuestId}`;
+    const copied = await copyToClipboard(peerLink);
+    push({
+      tone: copied ? 'success' : 'error',
+      title: copied ? '双人互麦链接已复制' : '复制失败',
+      message: copied
+        ? '新开标签页粘贴打开并上麦即可实测双端真人互听'
+        : peerLink,
+    });
   };
 
   const handleRtcToggleMute = async (): Promise<void> => {
@@ -1871,6 +2001,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       : rtcSnapshot.publishingSource === 'microphone'
         ? '麦克风实时采集'
         : '未上麦';
+  const selfRtcStateLabel = rtcSnapshot.localMuted
+    ? '已闭麦'
+    : rtcSnapshot.publishingSource === 'microphone'
+      ? '麦克风实时采集'
+      : rtcSnapshot.publishingSource === 'file'
+        ? '本地音频推流中'
+        : '未上麦';
 
   const renderRtcConsole = (surface: 'modal' | 'queue') => {
     if (!linkMicResult) {
@@ -1908,8 +2045,32 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           </p>
         ) : null}
         <div className="linkmic-members">
+          <div className="linkmic-members-title">本端成员</div>
+          <ul className="linkmic-member-list">
+            <li className="linkmic-member-row is-self" data-linkmic-self="true">
+              <span className="linkmic-member-name">
+                我 · {selfDisplayName} · {selfRtcStateLabel}
+              </span>
+              <span
+                className="linkmic-level-track"
+                role="meter"
+                aria-label="本端音量电平"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={rtcSnapshot.localLevel}
+              >
+                <span
+                  className="linkmic-level-fill"
+                  style={{ width: `${rtcSnapshot.localLevel}%` }}
+                />
+              </span>
+              <span className="linkmic-level-value tabular-nums">
+                {rtcSnapshot.localLevel}%
+              </span>
+            </li>
+          </ul>
           <div className="linkmic-members-title">
-            在线连麦成员（{rtcSnapshot.remoteMembers.length}）
+            远端连麦成员（{rtcSnapshot.remoteMembers.length}）
           </div>
           {rtcSnapshot.remoteMembers.length === 0 ? (
             <p className="linkmic-members-empty">
@@ -1945,6 +2106,48 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             </ul>
           )}
         </div>
+        <div className="linkmic-device-row">
+          <label className="linkmic-device-field">
+            <span>麦克风设备</span>
+            <select
+              className="linkmic-device-select"
+              aria-label="选择麦克风设备"
+              value={rtcSnapshot.selectedDeviceId}
+              onChange={(event) => void handleRtcSelectDevice(event.target.value)}
+            >
+              <option value="">系统默认麦克风</option>
+              {rtcSnapshot.audioInputDevices.map((device) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div
+          className="linkmic-processing-row"
+          role="group"
+          aria-label="麦克风 3A 音频处理"
+        >
+          {AUDIO_PROCESSING_OPTIONS.map((option) => (
+            <label key={option.key} className="linkmic-processing-toggle">
+              <input
+                type="checkbox"
+                aria-label={option.label}
+                checked={rtcSnapshot.audioProcessing[option.key]}
+                onChange={(event) =>
+                  void handleRtcToggleAudioProcessing(option.key, event.target.checked)
+                }
+              />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </div>
+        {rtcSnapshot.publishingSource === 'microphone' ? (
+          <p className="linkmic-console-hint linkmic-monitor-hint">
+            麦克风默认关耳返防啸叫，戴耳机可开启本地监听试音
+          </p>
+        ) : null}
         <div className="linkmic-console-actions">
           <button
             type="button"
@@ -2002,10 +2205,19 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void handleRtcUseMicrophone()}
+            aria-pressed={rtcSnapshot.publishingSource === 'microphone'}
+            onClick={() => void handleRtcToggleMicrophone()}
           >
-            <Mic size={14} aria-hidden="true" />
-            <span>麦克风上麦</span>
+            {rtcSnapshot.publishingSource === 'microphone' ? (
+              <Square size={13} aria-hidden="true" />
+            ) : (
+              <Mic size={14} aria-hidden="true" />
+            )}
+            <span>
+              {rtcSnapshot.publishingSource === 'microphone'
+                ? '停止麦克风'
+                : '麦克风上麦'}
+            </span>
           </button>
           <button
             type="button"
@@ -2021,8 +2233,16 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           </button>
           <button
             type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleCopyPeerLink()}
+          >
+            <Copy size={14} aria-hidden="true" />
+            <span>复制双人互麦链接</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-danger btn-sm"
-            onClick={() => void handleLeaveLinkMic(SELF_LINK_MIC_UID)}
+            onClick={() => void handleLeaveLinkMic(selfMicUid)}
             disabled={linkMicBusy}
           >
             <PhoneOff size={14} aria-hidden="true" />
@@ -2435,7 +2655,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                       <span className={`seat-mic ${seat.micEnabled ? 'is-on' : 'is-off'}`.trim()}>
                         {seat.micEnabled ? <Mic size={15} aria-label="麦克风开启" /> : <Mic size={15} aria-label="已闭麦" />}
                       </span>
-                      {seat.uid === SELF_LINK_MIC_UID ? (
+                      {seat.uid === selfMicUid ? (
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm seat-leave-btn"

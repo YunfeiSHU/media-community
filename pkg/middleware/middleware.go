@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,9 @@ import (
 )
 
 type claimsContextKey struct{}
+type guestIDContextKey struct{}
+
+var linkMicGuestIDPattern = regexp.MustCompile(`^guest(_[a-zA-Z0-9-]{1,32})?$`)
 
 // UserClaims represents verified caller identity propagated through Kratos context.
 type UserClaims struct {
@@ -38,6 +42,21 @@ func WithUserClaims(ctx context.Context, claims UserClaims) context.Context {
 func UserClaimsFromContext(ctx context.Context) (UserClaims, bool) {
 	c, ok := ctx.Value(claimsContextKey{}).(UserClaims)
 	return c, ok
+}
+
+// WithGuestID attaches a validated anonymous link-mic guest identity to ctx.
+// Values that do not strictly match guest or guest_<1..32 safe chars are ignored.
+func WithGuestID(ctx context.Context, guestID string) context.Context {
+	if !linkMicGuestIDPattern.MatchString(guestID) {
+		return ctx
+	}
+	return context.WithValue(ctx, guestIDContextKey{}, guestID)
+}
+
+// GuestIDFromContext extracts an anonymous link-mic guest identity from ctx.
+func GuestIDFromContext(ctx context.Context) string {
+	guestID, _ := ctx.Value(guestIDContextKey{}).(string)
+	return guestID
 }
 
 // SignJWT creates a compact HS256 JWT token for local/service authentication.
@@ -101,6 +120,9 @@ func JWTAuth(secret string, optional bool, nowFn func() time.Time) kratosmiddlew
 			authHeader := tr.RequestHeader().Get("Authorization")
 			if authHeader == "" {
 				if optional {
+					if guestID := tr.RequestHeader().Get("X-LinkMic-Guest-ID"); linkMicGuestIDPattern.MatchString(guestID) {
+						ctx = WithGuestID(ctx, guestID)
+					}
 					return handler(ctx, req)
 				}
 				return nil, commonv1.ErrorErrorReasonUnauthorized("missing authorization header")

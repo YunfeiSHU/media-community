@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,127 @@ func TestJWTAuth_SignVerifyAndMiddleware(t *testing.T) {
 	if ke := kratoserrors.FromError(err); ke == nil || ke.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized for expired token, got: %v", err)
 	}
+}
+
+func TestJWTAuth_OptionalGuestIDIdentityBoundary(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	const secret = "test-jwt-secret"
+	token, err := SignJWT(UserClaims{
+		UserID:  "u-1001",
+		Role:    "anchor",
+		IsVIP:   true,
+		ExpUnix: now.Add(time.Minute).Unix(),
+	}, secret)
+	if err != nil {
+		t.Fatalf("SignJWT failed: %v", err)
+	}
+
+	type captured struct {
+		guestID      string
+		claims       UserClaims
+		hasClaims    bool
+		handlerCalls int
+	}
+	runOptional := func(t *testing.T, headers fakeHeader) captured {
+		t.Helper()
+		mw := JWTAuth(secret, true, func() time.Time { return now })
+		ctx := transport.NewServerContext(context.Background(), fakeTransporter{reqHeader: headers})
+		var got captured
+		_, err := mw(func(ctx context.Context, _ any) (any, error) {
+			got.handlerCalls++
+			got.guestID = GuestIDFromContext(ctx)
+			got.claims, got.hasClaims = UserClaimsFromContext(ctx)
+			return "ok", nil
+		})(ctx, nil)
+		if err != nil {
+			t.Fatalf("optional JWT middleware rejected request: %v", err)
+		}
+		if got.handlerCalls != 1 {
+			t.Fatalf("expected handler once, got %d", got.handlerCalls)
+		}
+		return got
+	}
+
+	t.Run("valid guest_* header is propagated without authenticated claims", func(t *testing.T) {
+		got := runOptional(t, fakeHeader{"X-LinkMic-Guest-ID": "guest_peer2"})
+		if got.guestID != "guest_peer2" {
+			t.Fatalf("guest id = %q, want guest_peer2", got.guestID)
+		}
+		if got.hasClaims {
+			t.Fatalf("anonymous guest must not receive JWT user claims")
+		}
+	})
+
+	t.Run("plain guest header is accepted", func(t *testing.T) {
+		got := runOptional(t, fakeHeader{"X-LinkMic-Guest-ID": "guest"})
+		if got.guestID != "guest" {
+			t.Fatalf("guest id = %q, want guest", got.guestID)
+		}
+		if got.hasClaims {
+			t.Fatalf("anonymous guest must not receive JWT user claims")
+		}
+	})
+
+	t.Run("forged or malformed guest ids are ignored", func(t *testing.T) {
+		for _, forged := range []string{
+			"anchor_1",
+			"admin",
+			"guest_",
+			"guest_bad space",
+			"guest_" + strings.Repeat("a", 33),
+			"guest_peer/../anchor",
+		} {
+			got := runOptional(t, fakeHeader{"X-LinkMic-Guest-ID": forged})
+			if got.guestID != "" {
+				t.Fatalf("forged guest id %q must be ignored, got %q", forged, got.guestID)
+			}
+			if got.hasClaims {
+				t.Fatalf("forged guest id %q must not carry user claims", forged)
+			}
+		}
+	})
+
+	t.Run("valid JWT takes precedence and ignores guest header", func(t *testing.T) {
+		got := runOptional(t, fakeHeader{
+			"Authorization":      "Bearer " + token,
+			"X-LinkMic-Guest-ID": "guest_peer2",
+		})
+		if got.guestID != "" {
+			t.Fatalf("guest header must be ignored when JWT is present, got %q", got.guestID)
+		}
+		if !got.hasClaims || got.claims.UserID != "u-1001" || !got.claims.IsVIP {
+			t.Fatalf("expected verified JWT claims, got %+v (has=%v)", got.claims, got.hasClaims)
+		}
+	})
+
+	t.Run("optional=false rejects missing JWT even with guest header", func(t *testing.T) {
+		mw := JWTAuth(secret, false, func() time.Time { return now })
+		ctx := transport.NewServerContext(context.Background(), fakeTransporter{
+			reqHeader: fakeHeader{"X-LinkMic-Guest-ID": "guest_peer2"},
+		})
+		called := false
+		_, err := mw(func(ctx context.Context, _ any) (any, error) {
+			called = true
+			return "ok", nil
+		})(ctx, nil)
+		if called {
+			t.Fatalf("handler must not run when JWT is required and missing")
+		}
+		if ke := kratoserrors.FromError(err); ke == nil || ke.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 Unauthorized, got: %v", err)
+		}
+	})
+
+	t.Run("WithGuestID rejects invalid values directly", func(t *testing.T) {
+		ctx := WithGuestID(context.Background(), "anchor_1")
+		if got := GuestIDFromContext(ctx); got != "" {
+			t.Fatalf("WithGuestID must ignore forged id, got %q", got)
+		}
+		ctx = WithGuestID(context.Background(), "guest_ok-1")
+		if got := GuestIDFromContext(ctx); got != "guest_ok-1" {
+			t.Fatalf("WithGuestID valid id = %q", got)
+		}
+	})
 }
 
 func TestReplayGuard_BlocksDuplicateAndExpired(t *testing.T) {

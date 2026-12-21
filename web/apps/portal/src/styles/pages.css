@@ -1596,6 +1596,66 @@
   text-align: right;
 }
 
+.linkmic-member-row.is-self {
+  padding: 5px 6px;
+  border-radius: 7px;
+  background: rgba(6, 182, 212, 0.07);
+  border: 1px solid rgba(6, 182, 212, 0.24);
+}
+
+.linkmic-device-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.linkmic-device-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.linkmic-device-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(49, 46, 129, 0.45);
+  background: #111115;
+  color: #e2e8f0;
+  font-size: 11px;
+}
+
+.linkmic-processing-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.linkmic-processing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.linkmic-processing-toggle input {
+  accent-color: #06b6d4;
+  width: 13px;
+  height: 13px;
+}
+
+.linkmic-monitor-hint {
+  color: #fbbf24;
+}
+
 .linkmic-console-actions {
   display: flex;
   flex-wrap: wrap;

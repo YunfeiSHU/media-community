@@ -279,3 +279,205 @@ func TestBffUsecase_GetVodPlaybackRejectsNonReadyStatuses(t *testing.T) {
 		})
 	}
 }
+
+type multiGuestLiveClient struct {
+	livev1.LiveServiceClient
+	mu       sync.Mutex
+	rooms    map[string][]string
+	joinReqs []*livev1.JoinLinkMicRequest
+	leaveReq []*livev1.LeaveLinkMicRequest
+}
+
+func newMultiGuestLiveClient() *multiGuestLiveClient {
+	return &multiGuestLiveClient{rooms: make(map[string][]string)}
+}
+
+func (c *multiGuestLiveClient) JoinLinkMic(_ context.Context, req *livev1.JoinLinkMicRequest, _ ...grpc.CallOption) (*livev1.JoinLinkMicResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.joinReqs = append(c.joinReqs, req)
+	uid := req.GetUserUid()
+	roomID := req.GetRoomId()
+	active := c.rooms[roomID]
+	if !slices.Contains(active, uid) {
+		active = append(active, uid)
+		c.rooms[roomID] = active
+	}
+	return &livev1.JoinLinkMicResponse{
+		LivekitRoomName: "lk_" + roomID,
+		RtcToken:        "rtc_" + uid,
+	}, nil
+}
+
+func (c *multiGuestLiveClient) LeaveLinkMic(_ context.Context, req *livev1.LeaveLinkMicRequest, _ ...grpc.CallOption) (*livev1.LeaveLinkMicResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.leaveReq = append(c.leaveReq, req)
+	roomID := req.GetRoomId()
+	target := req.GetTargetUid()
+	if target == "" {
+		target = req.GetOperatorUid()
+	}
+	active := slices.DeleteFunc(c.rooms[roomID], func(uid string) bool {
+		return uid == target
+	})
+	c.rooms[roomID] = active
+	status := livev1.RoomStatus_ROOM_STATUS_LIVE
+	if len(active) > 0 {
+		status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
+	}
+	return &livev1.LeaveLinkMicResponse{
+		Status:        status,
+		ActiveMicUids: append([]string(nil), active...),
+	}, nil
+}
+
+func (c *multiGuestLiveClient) activeUIDs(roomID string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.rooms[roomID]...)
+}
+
+func (c *multiGuestLiveClient) joinUIDs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	uids := make([]string, 0, len(c.joinReqs))
+	for _, req := range c.joinReqs {
+		uids = append(uids, req.GetUserUid())
+	}
+	return uids
+}
+
+func TestBffUsecase_CallerIdentityGuestBoundary(t *testing.T) {
+	t.Run("valid guest header identity is forwarded and unauthenticated", func(t *testing.T) {
+		live := newMultiGuestLiveClient()
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		ctx := middleware.WithGuestID(context.Background(), "guest_peer1")
+		resp, err := uc.JoinLinkMic(ctx, &bffwebv1.JoinLinkMicRequest{RoomId: "room_guest_boundary"})
+		if err != nil {
+			t.Fatalf("JoinLinkMic failed: %v", err)
+		}
+		if resp.GetRtcToken() != "rtc_guest_peer1" {
+			t.Fatalf("unexpected guest token: %q", resp.GetRtcToken())
+		}
+		if got := live.joinUIDs(); !slices.Equal(got, []string{"guest_peer1"}) {
+			t.Fatalf("forwarded join uids = %v, want [guest_peer1]", got)
+		}
+
+		// A guest whose UID happens to equal the anchor_uid is still anonymous
+		// and must never receive the stream key.
+		room := &livev1.LiveRoom{
+			RoomId:    "room_guest_anchor",
+			AnchorUid: "guest_peer1",
+			Title:     "guest anchor boundary",
+			StreamKey: "sk_guest_boundary",
+			Status:    livev1.RoomStatus_ROOM_STATUS_IDLE,
+			SrsApp:    "live",
+			SrsStream: "room_guest_anchor",
+		}
+		enterUC := biz.NewBffUsecase(biz.DownstreamClients{Live: &bugfixLiveClient{room: room}})
+		enterResp, err := enterUC.EnterLiveRoom(ctx, &bffwebv1.EnterLiveRoomRequest{RoomId: room.GetRoomId()})
+		if err != nil {
+			t.Fatalf("EnterLiveRoom failed: %v", err)
+		}
+		if enterResp.GetRoom().GetStreamKey() != "" {
+			t.Fatalf("guest identity must be unauthenticated and redacted, got stream_key %q", enterResp.GetRoom().GetStreamKey())
+		}
+	})
+
+	t.Run("invalid forged guest id falls back to legacy guest", func(t *testing.T) {
+		live := newMultiGuestLiveClient()
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		ctx := middleware.WithGuestID(context.Background(), "anchor_1")
+		if _, err := uc.JoinLinkMic(ctx, &bffwebv1.JoinLinkMicRequest{RoomId: "room_forged"}); err != nil {
+			t.Fatalf("JoinLinkMic failed: %v", err)
+		}
+		if got := live.joinUIDs(); !slices.Equal(got, []string{"guest"}) {
+			t.Fatalf("forged guest id must fall back to guest, got %v", got)
+		}
+	})
+
+	t.Run("verified JWT claims take precedence over guest header context", func(t *testing.T) {
+		live := newMultiGuestLiveClient()
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		ctx := middleware.WithGuestID(
+			middleware.WithUserClaims(context.Background(), middleware.UserClaims{UserID: "user-77", IsVIP: true}),
+			"guest_peer9",
+		)
+		resp, err := uc.JoinLinkMic(ctx, &bffwebv1.JoinLinkMicRequest{RoomId: "room_jwt_priority"})
+		if err != nil {
+			t.Fatalf("JoinLinkMic failed: %v", err)
+		}
+		if resp.GetRtcToken() != "rtc_user-77" {
+			t.Fatalf("JWT identity must win, token = %q", resp.GetRtcToken())
+		}
+		if got := live.joinUIDs(); !slices.Equal(got, []string{"user-77"}) {
+			t.Fatalf("forwarded join uids = %v, want [user-77]", got)
+		}
+	})
+
+	t.Run("two guest_* identities occupy and release mic slots independently", func(t *testing.T) {
+		live := newMultiGuestLiveClient()
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		const roomID = "room_two_guests"
+		ctxA := middleware.WithGuestID(context.Background(), "guest_peerA")
+		ctxB := middleware.WithGuestID(context.Background(), "guest_peerB")
+
+		var wg sync.WaitGroup
+		joinErrs := make([]error, 2)
+		tokens := make([]string, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			resp, err := uc.JoinLinkMic(ctxA, &bffwebv1.JoinLinkMicRequest{RoomId: roomID})
+			joinErrs[0] = err
+			if resp != nil {
+				tokens[0] = resp.GetRtcToken()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			resp, err := uc.JoinLinkMic(ctxB, &bffwebv1.JoinLinkMicRequest{RoomId: roomID})
+			joinErrs[1] = err
+			if resp != nil {
+				tokens[1] = resp.GetRtcToken()
+			}
+		}()
+		wg.Wait()
+		for index, err := range joinErrs {
+			if err != nil {
+				t.Fatalf("concurrent JoinLinkMic[%d] failed: %v", index, err)
+			}
+		}
+		if slices.Contains(tokens, "") || tokens[0] == tokens[1] {
+			t.Fatalf("expected distinct tokens per guest, got %v", tokens)
+		}
+		if active := live.activeUIDs(roomID); !slices.Contains(active, "guest_peerA") || !slices.Contains(active, "guest_peerB") || len(active) != 2 {
+			t.Fatalf("expected both guest slots active, got %v", active)
+		}
+
+		leaveA, err := uc.LeaveLinkMic(ctxA, roomID, "", false)
+		if err != nil {
+			t.Fatalf("LeaveLinkMic guest_peerA failed: %v", err)
+		}
+		if slices.Contains(leaveA.GetActiveMicUids(), "guest_peerA") || !slices.Contains(leaveA.GetActiveMicUids(), "guest_peerB") {
+			t.Fatalf("guest_peerA leave must only release its own slot, got %v", leaveA.GetActiveMicUids())
+		}
+		leaveB, err := uc.LeaveLinkMic(ctxB, roomID, "", false)
+		if err != nil {
+			t.Fatalf("LeaveLinkMic guest_peerB failed: %v", err)
+		}
+		if len(leaveB.GetActiveMicUids()) != 0 {
+			t.Fatalf("guest_peerB leave must release last slot, got %v", leaveB.GetActiveMicUids())
+		}
+
+		live.mu.Lock()
+		leaveReqs := append([]*livev1.LeaveLinkMicRequest(nil), live.leaveReq...)
+		live.mu.Unlock()
+		if len(leaveReqs) != 2 ||
+			leaveReqs[0].GetOperatorUid() != "guest_peerA" || leaveReqs[0].GetTargetUid() != "guest_peerA" ||
+			leaveReqs[1].GetOperatorUid() != "guest_peerB" || leaveReqs[1].GetTargetUid() != "guest_peerB" {
+			t.Fatalf("unexpected leave requests: %+v", leaveReqs)
+		}
+	})
+}

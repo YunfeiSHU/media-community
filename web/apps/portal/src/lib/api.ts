@@ -155,11 +155,25 @@ export interface QoeReportEvent {
 export interface LeaveLinkMicBody {
   targetUid?: string;
   muteOnly?: boolean;
+  guestId?: string;
 }
 
 export interface LeaveLinkMicResponse {
   status: string;
   activeMicUids: string[];
+}
+
+const LINK_MIC_GUEST_ID_HEADER = 'X-LinkMic-Guest-ID';
+const LINK_MIC_GUEST_ID_PATTERN = /^guest_[a-zA-Z0-9-]{1,32}$/;
+
+function linkMicGuestHeaders(
+  guestId: string | undefined,
+): Record<string, string> | undefined {
+  const value = typeof guestId === 'string' ? guestId.trim() : '';
+  if (!LINK_MIC_GUEST_ID_PATTERN.test(value)) {
+    return undefined;
+  }
+  return { [LINK_MIC_GUEST_ID_HEADER]: value };
 }
 
 export class PortalApiClient {
@@ -400,12 +414,17 @@ export class PortalApiClient {
     );
   }
 
-  async joinLinkMic(roomId: string): Promise<RawJoinLinkMicResponse> {
+  async joinLinkMic(
+    roomId: string,
+    options: { guestId?: string } = {},
+  ): Promise<RawJoinLinkMicResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
     return this.request<RawJoinLinkMicResponse>(
       `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/join`,
       {
         method: 'POST',
         body: JSON.stringify({}),
+        ...(headers ? { headers } : {}),
       },
     );
   }
@@ -421,11 +440,13 @@ export class PortalApiClient {
     if (body.muteOnly === true) {
       payload.muteOnly = true;
     }
+    const headers = linkMicGuestHeaders(body.guestId);
     const raw = await this.request<Partial<LeaveLinkMicResponse>>(
       `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/leave`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
+        ...(headers ? { headers } : {}),
       },
     );
     return {

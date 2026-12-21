@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 
 const BFF_BASE = 'http://127.0.0.1:18080';
 const SRS_HOOK_BASE = 'http://127.0.0.1:8001';
@@ -1076,6 +1076,388 @@ test('场景 7：真实直播暂停丢弃旧缓冲，恢复后追帧至最新直
     .toBeGreaterThan(pausedAt);
   await expect(page.locator('.player-offline-mask')).toHaveCount(0);
 
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3A/耳返/防回声/设备热切换', async ({
+  page,
+  context,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const room = requireAcceptanceRoom();
+  const roomId = room.roomId;
+  const enterPath = `/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter`;
+  const joinPath = `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/join`;
+  const leavePath = `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/leave`;
+
+  // Best-effort idempotent cleanup for previously interrupted runs.
+  await request.post(`${BFF_BASE}${leavePath}`, {
+    headers: { 'X-LinkMic-Guest-ID': 'guest_peer2' },
+    data: {},
+  });
+  await request.post(`${BFF_BASE}${leavePath}`, {
+    headers: { 'X-LinkMic-Guest-ID': 'guest' },
+    data: {},
+  });
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  const trackPageErrors = (target: Page, label: string): void => {
+    target.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(`[${label}] ${message.text()}`);
+      }
+    });
+    target.on('pageerror', (error) => {
+      pageErrors.push(`[${label}] ${error.message}`);
+    });
+  };
+  trackPageErrors(page, 'window-A');
+
+  // Window A (default guest) applies and gets approved through real BFF.
+  await page.goto(`/live/${encodeURIComponent(roomId)}`);
+  await expect(
+    page.getByRole('heading', { level: 1, name: room.title, exact: true }),
+  ).toBeVisible();
+  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
+  const queueA = page.getByRole('tabpanel', { name: '连麦队列' });
+  await expect(queueA).toBeVisible();
+  const approvalToggleA = queueA.getByLabel('需房主审批授权', { exact: true });
+  await approvalToggleA.check();
+  await expect(approvalToggleA).toBeChecked();
+  await queueA.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const applicantRowA = queueA.locator('.applicant-row').filter({ hasText: '夜航星' });
+  await expect(applicantRowA).toBeVisible();
+
+  const joinResponsePromiseA = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === joinPath &&
+      response.request().method() === 'POST'
+    );
+  });
+  const refreshEnterPromiseA = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await applicantRowA
+    .getByRole('button', { name: '同意上麦（房主授权）', exact: true })
+    .click();
+  const joinResponseA = await joinResponsePromiseA;
+  expect(joinResponseA.status()).toBe(200);
+  expect((await refreshEnterPromiseA).status()).toBe(200);
+  const dialogA = page.getByRole('dialog');
+  await expect(
+    dialogA.getByRole('heading', { name: '连麦申请已提交', exact: true }),
+  ).toBeVisible();
+  await dialogA.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(dialogA).toBeHidden();
+  const consoleA = queueA.locator('.linkmic-console');
+  await expect(consoleA).toBeVisible();
+  await expect(consoleA.locator('.linkmic-member-row.is-self')).toContainText(
+    '我 · 夜航星',
+  );
+  await expect(
+    consoleA.getByRole('button', { name: '复制双人互麦链接', exact: true }),
+  ).toBeVisible();
+
+  // Window B uses a custom guest identity through ?micUid=guest_peer2.
+  const pageB = await context.newPage();
+  trackPageErrors(pageB, 'window-B');
+  const enterResponsePromiseB = pageB.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await pageB.goto(`/live/${encodeURIComponent(roomId)}?micUid=guest_peer2`);
+  expect((await enterResponsePromiseB).status()).toBe(200);
+  await pageB.getByRole('tab', { name: '连麦队列', exact: true }).click();
+  const queueB = pageB.getByRole('tabpanel', { name: '连麦队列' });
+  await expect(queueB).toBeVisible();
+  const approvalToggleB = queueB.getByLabel('需房主审批授权', { exact: true });
+  await approvalToggleB.check();
+  await expect(approvalToggleB).toBeChecked();
+  await queueB.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const applicantRowB = queueB
+    .locator('.applicant-row')
+    .filter({ hasText: '夜航星 (guest_peer2)' });
+  await expect(applicantRowB).toBeVisible();
+
+  const joinRequestPromiseB = pageB.waitForRequest((joinRequest) => {
+    return (
+      new URL(joinRequest.url()).pathname === joinPath &&
+      joinRequest.method() === 'POST'
+    );
+  });
+  const joinResponsePromiseB = pageB.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === joinPath &&
+      response.request().method() === 'POST'
+    );
+  });
+  const refreshEnterPromiseB = pageB.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await applicantRowB
+    .getByRole('button', { name: '同意上麦（房主授权）', exact: true })
+    .click();
+  const joinRequestB = await joinRequestPromiseB;
+  expect(joinRequestB.headers()['x-linkmic-guest-id']).toBe('guest_peer2');
+  const joinResponseB = await joinResponsePromiseB;
+  expect(joinResponseB.status()).toBe(200);
+  expect((await refreshEnterPromiseB).status()).toBe(200);
+
+  const afterBothJoin = await fetchEnterRoom(request, roomId);
+  expect(afterBothJoin.status).toBe(200);
+  const activeAfterBothJoin = Array.isArray(
+    afterBothJoin.body.room?.activeMicUids,
+  )
+    ? (afterBothJoin.body.room.activeMicUids as string[])
+    : [];
+  expect(activeAfterBothJoin).toContain('guest');
+  expect(activeAfterBothJoin).toContain('guest_peer2');
+
+  const dialogB = pageB.getByRole('dialog');
+  await expect(
+    dialogB.getByRole('heading', { name: '连麦申请已提交', exact: true }),
+  ).toBeVisible();
+  await dialogB.getByRole('button', { name: '关闭', exact: true }).click();
+  const consoleB = queueB.locator('.linkmic-console');
+  await expect(consoleB).toBeVisible();
+  await expect(consoleB.locator('.linkmic-member-row.is-self')).toContainText(
+    '我 · 夜航星 (guest_peer2)',
+  );
+  const storedDefaultKeyB = await pageB.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, `media_portal_linkmic:${roomId}`);
+  expect(storedDefaultKeyB).toBeNull();
+  const storedCustomKeyB = await pageB.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, `media_portal_linkmic:${roomId}:guest_peer2`);
+  expect(storedCustomKeyB).not.toBeNull();
+
+  // Window A connects to LiveKit and publishes real microphone audio.
+  await page.bringToFront();
+  const videoA = page.locator('video.player-video');
+  await expect(videoA).toBeVisible();
+  await page.locator('.player-stage').hover();
+  const cancelMuteButton = page
+    .locator('.player-stage')
+    .getByRole('button', { name: '取消静音', exact: true });
+  if ((await cancelMuteButton.count()) > 0) {
+    await cancelMuteButton.click();
+  }
+  await expect
+    .poll(async () =>
+      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
+    )
+    .toBe(false);
+
+  await consoleA
+    .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
+    .click();
+  await expect(consoleA.locator('.linkmic-rtc-status')).toContainText('已连接', {
+    timeout: 20_000,
+  });
+  await expect(consoleA.getByLabel('回声消除 AEC', { exact: true })).toBeChecked();
+  await expect(consoleA.getByLabel('降噪 NS', { exact: true })).toBeChecked();
+  await expect(consoleA.getByLabel('自动增益 AGC', { exact: true })).toBeChecked();
+
+  const micButtonA = consoleA.getByRole('button', {
+    name: '麦克风上麦',
+    exact: true,
+  });
+  await expect(micButtonA).toBeVisible();
+  await micButtonA.click();
+  await expect(consoleA).toContainText('麦克风实时采集', { timeout: 20_000 });
+  await expect(
+    consoleA.getByRole('button', { name: '停止麦克风', exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('麦克风上麦中，已自动静音直播画面防回声', { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(async () =>
+      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
+    )
+    .toBe(true);
+
+  const deviceSelectA = consoleA.getByLabel('选择麦克风设备', { exact: true });
+  await expect(deviceSelectA).toBeVisible();
+  await expect
+    .poll(async () => deviceSelectA.locator('option').count(), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(1);
+
+  const localMeterA = consoleA.locator(
+    '.linkmic-member-row.is-self [role="meter"]',
+  );
+  await expect
+    .poll(
+      async () => Number((await localMeterA.getAttribute('aria-valuenow')) ?? '0'),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
+
+  const monitorButtonA = consoleA.getByRole('button', {
+    name: '本地监听开/关',
+    exact: true,
+  });
+  await expect(monitorButtonA).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    consoleA.getByText('麦克风默认关耳返防啸叫，戴耳机可开启本地监听试音', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await monitorButtonA.click();
+  await expect(monitorButtonA).toHaveAttribute('aria-pressed', 'true');
+
+  await consoleA.getByRole('button', { name: '闭麦', exact: true }).click();
+  await expect(consoleA.locator('.linkmic-member-row.is-self')).toContainText(
+    '已闭麦',
+  );
+  await expect(localMeterA).toHaveAttribute('aria-valuenow', '0');
+  await expect(consoleA.getByRole('button', { name: '开麦', exact: true })).toBeVisible();
+  await consoleA.getByRole('button', { name: '开麦', exact: true }).click();
+  await expect(consoleA.getByRole('button', { name: '闭麦', exact: true })).toBeVisible();
+
+  // Window B connects to LiveKit and publishes real microphone audio.
+  await pageB.bringToFront();
+  await consoleB
+    .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
+    .click();
+  await expect(consoleB.locator('.linkmic-rtc-status')).toContainText('已连接', {
+    timeout: 20_000,
+  });
+  await consoleB
+    .getByRole('button', { name: '麦克风上麦', exact: true })
+    .click();
+  await expect(consoleB).toContainText('麦克风实时采集', { timeout: 20_000 });
+  await expect(
+    consoleB.getByRole('button', { name: '停止麦克风', exact: true }),
+  ).toBeVisible();
+
+  // Both windows really subscribe to each other's LiveKit microphone tracks.
+  await page.bringToFront();
+  await expect(
+    page.locator('audio[data-linkmic-identity="guest_peer2"]'),
+  ).toHaveCount(1, { timeout: 25_000 });
+  await expect(
+    consoleA.getByText('远端连麦成员（1）', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    consoleA
+      .locator('.linkmic-member-row:not(.is-self)')
+      .filter({ hasText: 'guest_peer2' }),
+  ).toBeVisible();
+
+  await pageB.bringToFront();
+  await expect(pageB.locator('audio[data-linkmic-identity="guest"]')).toHaveCount(
+    1,
+    { timeout: 25_000 },
+  );
+  await expect(
+    consoleB.getByText('远端连麦成员（1）', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    consoleB
+      .locator('.linkmic-member-row:not(.is-self)')
+      .filter({ hasText: 'guest' }),
+  ).toBeVisible();
+
+  // Window A stops microphone: capture stops, button resets, player unmutes.
+  await page.bringToFront();
+  await consoleA
+    .getByRole('button', { name: '停止麦克风', exact: true })
+    .click();
+  await expect(
+    consoleA.getByRole('button', { name: '麦克风上麦', exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(consoleA).not.toContainText('麦克风实时采集', {
+    timeout: 15_000,
+  });
+  await expect
+    .poll(async () =>
+      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
+    )
+    .toBe(false);
+
+  // Leave both windows and verify PostgreSQL activeMicUids are released.
+  const leaveResponsePromiseA = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === leavePath &&
+      response.request().method() === 'POST'
+    );
+  });
+  const leaveRefreshEnterPromiseA = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await consoleA
+    .getByRole('button', { name: '下麦并断开', exact: true })
+    .click();
+  const leaveResponseA = await leaveResponsePromiseA;
+  expect(leaveResponseA.status()).toBe(200);
+  const leavePayloadA = (await leaveResponseA.json()) as {
+    activeMicUids?: string[];
+  };
+  expect(leavePayloadA.activeMicUids ?? []).not.toContain('guest');
+  expect((await leaveRefreshEnterPromiseA).status()).toBe(200);
+  await expect(queueA.locator('.linkmic-console')).toHaveCount(0);
+
+  await pageB.bringToFront();
+  const leaveResponsePromiseB = pageB.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === leavePath &&
+      response.request().method() === 'POST'
+    );
+  });
+  const leaveRefreshEnterPromiseB = pageB.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await consoleB
+    .getByRole('button', { name: '下麦并断开', exact: true })
+    .click();
+  const leaveResponseB = await leaveResponsePromiseB;
+  expect(leaveResponseB.status()).toBe(200);
+  const leavePayloadB = (await leaveResponseB.json()) as {
+    activeMicUids?: string[];
+  };
+  expect(leavePayloadB.activeMicUids ?? []).not.toContain('guest_peer2');
+  expect((await leaveRefreshEnterPromiseB).status()).toBe(200);
+  await expect(queueB.locator('.linkmic-console')).toHaveCount(0);
+
+  const afterLeaveAll = await fetchEnterRoom(request, roomId);
+  expect(afterLeaveAll.status).toBe(200);
+  const activeAfterLeaveAll = Array.isArray(afterLeaveAll.body.room?.activeMicUids)
+    ? (afterLeaveAll.body.room.activeMicUids as string[])
+    : [];
+  expect(activeAfterLeaveAll).not.toContain('guest');
+  expect(activeAfterLeaveAll).not.toContain('guest_peer2');
+
+  const storedDefaultAfterLeave = await page.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, `media_portal_linkmic:${roomId}`);
+  expect(storedDefaultAfterLeave).toBeNull();
+  const storedCustomAfterLeave = await pageB.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, `media_portal_linkmic:${roomId}:guest_peer2`);
+  expect(storedCustomAfterLeave).toBeNull();
+
+  await pageB.close();
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

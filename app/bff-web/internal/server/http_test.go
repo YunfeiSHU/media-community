@@ -794,4 +794,59 @@ func TestBffHTTPServer_LinkMicLeaveRoute(t *testing.T) {
 			t.Fatalf("optionalAuth guest request = %+v", last)
 		}
 	})
+
+	t.Run("optional auth forwards valid link-mic guest header identity", func(t *testing.T) {
+		live := &routeMockLive{}
+		srv := newServer(live, true)
+		defer srv.Close()
+		req, err := http.NewRequest(
+			http.MethodPost,
+			srv.URL+"/api/v1/live/rooms/room_leave/link-mic/leave",
+			strings.NewReader(`{"targetUid":"guest_peer2"}`),
+		)
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-LinkMic-Guest-ID", "guest_peer2")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 with optionalAuth, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetOperatorUid() != "guest_peer2" || last.GetTargetUid() != "guest_peer2" {
+			t.Fatalf("guest header leave request = %+v", last)
+		}
+	})
+
+	t.Run("optional auth ignores forged link-mic guest header identity", func(t *testing.T) {
+		live := &routeMockLive{}
+		srv := newServer(live, true)
+		defer srv.Close()
+		req, err := http.NewRequest(
+			http.MethodPost,
+			srv.URL+"/api/v1/live/rooms/room_leave/link-mic/leave",
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("new request failed: %v", err)
+		}
+		req.Header.Set("X-LinkMic-Guest-ID", "anchor_1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 with optionalAuth, got %d body=%s", resp.StatusCode, readAll(t, resp))
+		}
+		last := live.lastLeave()
+		if last == nil || last.GetOperatorUid() != "guest" || last.GetTargetUid() != "guest" {
+			t.Fatalf("forged guest header must fall back to guest, got %+v", last)
+		}
+	})
 }
