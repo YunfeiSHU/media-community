@@ -1,32 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import type { FormEvent } from 'react';
 import {
-  BadgeCheck,
   Check,
-  CheckCircle,
-  Copy,
-  FileAudio,
   Gift,
-  Headphones,
   Heart,
   Info,
   MessageSquare,
-  Mic,
-  MicOff,
-  PhoneOff,
   Plus,
-  Radio,
   Send,
   Share2,
   Smile,
-  Square,
   Users,
   X,
 } from 'lucide-react';
 import mpegts from 'mpegts.js';
 import type { RouteMatch } from '../lib/routes.ts';
+import { buildLinkMicPath } from '../lib/routes.ts';
 import type { LiveRoomSession } from '../lib/types.ts';
-import type { JoinLinkMicResult } from '../lib/types.ts';
 import type { RawGetRoomContributionsResponse } from '../lib/types.ts';
 import {
   GIFT_CATALOG,
@@ -36,20 +26,14 @@ import {
   DANMAKU_COLORS,
   appendChatMessage,
   addContribution,
-  applyForMic,
   createGiftMessage,
   formatLevelBadge,
-  formatMicSlotSummary,
-  hydrateRoomUiStateFromBackend,
-  ignoreApplicant,
 } from '../lib/liveState.ts';
-import type { ChatMessage, ContributionEntry, LiveRoomUiState } from '../lib/liveState.ts';
+import type { ChatMessage, ContributionEntry } from '../lib/liveState.ts';
 import { api } from '../lib/api.ts';
 import {
-  normalizeEnterLiveRoomResponse,
   normalizeDanmakuResult,
   normalizeGiftResult,
-  normalizeJoinLinkMic,
 } from '../lib/adapters.ts';
 import { getSafeStorage, resolveLiveRoomSession } from '../lib/sessions.ts';
 import {
@@ -70,15 +54,8 @@ import {
 } from '../lib/qualityControl.ts';
 import type { ActiveHlsLevel, HlsLevelInfo } from '../lib/qualityControl.ts';
 import {
-  LinkMicRtcController,
-  createIdleLinkMicSnapshot,
   resolveLinkMicDisplayName,
   resolveLinkMicGuestId,
-  resolveLinkMicStorageKey,
-} from '../lib/linkMicRtc.ts';
-import type {
-  LinkMicAudioProcessingOptions,
-  LinkMicRtcSnapshot,
 } from '../lib/linkMicRtc.ts';
 import {
   DedupTracker,
@@ -95,7 +72,6 @@ import { PlayerStage } from '../components/PlayerStage.tsx';
 import type { LineOption, QualityOption } from '../components/PlayerStage.tsx';
 import type { DanmakuItem } from '../components/DanmakuLayer.tsx';
 import { Avatar } from '../components/Avatar.tsx';
-import { Modal } from '../components/Modal.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { LiveBadge, Spinner } from '../components/ui.tsx';
 import { giftIconForKey } from '../components/giftIcons.ts';
@@ -113,107 +89,6 @@ const FALLBACK_COVER: CoverSpec = {
   secondary: '#06B6D4',
   seed: 'live-room-stage',
 };
-
-const LINK_MIC_STORAGE_PREFIX = 'media_portal_linkmic:';
-const DEFAULT_SELF_LINK_MIC_UID = 'guest';
-
-const AUDIO_PROCESSING_OPTIONS: ReadonlyArray<{
-  key: keyof LinkMicAudioProcessingOptions;
-  label: string;
-}> = [
-  { key: 'echoCancellation', label: '回声消除 AEC' },
-  { key: 'noiseSuppression', label: '降噪 NS' },
-  { key: 'autoGainControl', label: '自动增益 AGC' },
-];
-
-interface StoredLinkMicCredential extends JoinLinkMicResult {
-  roomId: string;
-}
-
-function getSessionStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function linkMicStorageKey(
-  roomId: string,
-  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
-): string {
-  const key = resolveLinkMicStorageKey(roomId, guestId);
-  return key !== '' ? key : `${LINK_MIC_STORAGE_PREFIX}${roomId.trim()}`;
-}
-
-function readStoredLinkMicCredential(
-  roomId: string,
-  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
-): StoredLinkMicCredential | null {
-  const id = roomId.trim();
-  const storage = getSessionStorage();
-  if (id === '' || !storage) {
-    return null;
-  }
-  try {
-    const raw = storage.getItem(linkMicStorageKey(id, guestId));
-    if (!raw) {
-      return null;
-    }
-    const parsed = JSON.parse(raw) as Partial<StoredLinkMicCredential> | null;
-    const livekitRoomName =
-      typeof parsed?.livekitRoomName === 'string' ? parsed.livekitRoomName.trim() : '';
-    const rtcToken = typeof parsed?.rtcToken === 'string' ? parsed.rtcToken.trim() : '';
-    if (livekitRoomName === '' && rtcToken === '') {
-      return null;
-    }
-    return {
-      roomId: typeof parsed?.roomId === 'string' && parsed.roomId.trim() !== '' ? parsed.roomId : id,
-      livekitRoomName,
-      rtcToken,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredLinkMicCredential(
-  roomId: string,
-  credential: JoinLinkMicResult,
-  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
-): void {
-  const id = roomId.trim();
-  const storage = getSessionStorage();
-  if (id === '' || !storage) {
-    return;
-  }
-  try {
-    const payload: StoredLinkMicCredential = {
-      roomId: id,
-      livekitRoomName: credential.livekitRoomName,
-      rtcToken: credential.rtcToken,
-    };
-    storage.setItem(linkMicStorageKey(id, guestId), JSON.stringify(payload));
-  } catch {
-    // Session storage errors (private mode / quota) are non-fatal.
-  }
-}
-
-function removeStoredLinkMicCredential(
-  roomId: string,
-  guestId: string = DEFAULT_SELF_LINK_MIC_UID,
-): void {
-  const id = roomId.trim();
-  const storage = getSessionStorage();
-  if (id === '' || !storage) {
-    return;
-  }
-  try {
-    storage.removeItem(linkMicStorageKey(id, guestId));
-  } catch {
-    // Session storage errors (private mode / quota) are non-fatal.
-  }
-}
 
 function lineProtocolFor(line: Pick<LineOption, 'id' | 'url'>): 'flv' | 'hls' {
   const id = typeof line.id === 'string' ? line.id : '';
@@ -257,24 +132,6 @@ function resolveSessionInitialProtocol(
     hasFlvUrl: sources.flvUrl !== '',
     hasHlsUrl: master !== '' || sources.hlsUrl !== '',
   });
-}
-
-function hydrateLiveStateFromSession(
-  session: LiveRoomSession,
-  selfUid: string,
-  selfName: string,
-): LiveRoomUiState {
-  return hydrateRoomUiStateFromBackend(
-    {
-      anchorUid: session.room.anchorUid,
-      activeMicUids: session.room.activeMicUids ?? [],
-      maxMicSlots: session.room.maxMicSlots,
-    },
-    {
-      selfUid,
-      selfName,
-    },
-  );
 }
 
 function uidHue(uid: string): number {
@@ -359,8 +216,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [chatInput, setChatInput] = useState('');
   const [colorIndex, setColorIndex] = useState(0);
   const [sendingDanmaku, setSendingDanmaku] = useState(false);
-  const [activeTab, setActiveTab] = useState<'chat' | 'rank' | 'queue'>('chat');
-  const [liveState, setLiveState] = useState<LiveRoomUiState>(() => ({ seats: [], applicants: [] }));
+  const [activeTab, setActiveTab] = useState<'chat' | 'rank'>('chat');
   const [followed, setFollowed] = useState(false);
   const [likes, setLikes] = useState(0);
   const [selectedGiftId, setSelectedGiftId] = useState('heart');
@@ -368,19 +224,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [sendingGift, setSendingGift] = useState(false);
   const [recharging, setRecharging] = useState(false);
 
-  const [linkMicStep, setLinkMicStep] = useState<'confirm' | 'result' | null>(null);
-  const [linkMicBusy, setLinkMicBusy] = useState(false);
-  const [linkMicResult, setLinkMicResult] = useState<JoinLinkMicResult | null>(null);
-  const [requireApproval, setRequireApproval] = useState(false);
-  const [rtcSnapshot, setRtcSnapshot] = useState<LinkMicRtcSnapshot>(() =>
-    createIdleLinkMicSnapshot(),
-  );
-
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
-  const rtcControllerRef = useRef<LinkMicRtcController | null>(null);
-  const originalPlayerMutedRef = useRef<boolean | null>(null);
-  const autoMutedForMicRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -768,68 +613,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     return null;
   }, [session, isRoomLive, liveVideoSrc, streamError, rtmpPushUrl]);
 
-  // LiveKit RTC controller lifecycle: created whenever a real RTC credential
-  // is held for this room, and fully torn down on credential change/leave.
-  useEffect(() => {
-    const credential = linkMicResult;
-    if (
-      !credential ||
-      credential.rtcToken.trim() === '' ||
-      credential.livekitRoomName.trim() === ''
-    ) {
-      setRtcSnapshot(createIdleLinkMicSnapshot());
-      return undefined;
-    }
-    let cancelled = false;
-    const controller = new LinkMicRtcController({
-      roomName: credential.livekitRoomName,
-      token: credential.rtcToken,
-      onStateChange: (snapshot) => {
-        if (!cancelled) {
-          setRtcSnapshot(snapshot);
-        }
-      },
-    });
-    rtcControllerRef.current = controller;
-    setRtcSnapshot(controller.getSnapshot());
-    return () => {
-      cancelled = true;
-      if (rtcControllerRef.current === controller) {
-        rtcControllerRef.current = null;
-      }
-      void controller.disconnect();
-    };
-  }, [linkMicResult?.livekitRoomName, linkMicResult?.rtcToken]);
-
-  // REQ-2.2: mute the CDN live player while the microphone is actively
-  // publishing so speaker output cannot loop back into the microphone.
-  const micPublishingActive = rtcSnapshot.publishingSource === 'microphone';
-  useEffect(() => {
-    if (micPublishingActive) {
-      if (!autoMutedForMicRef.current) {
-        autoMutedForMicRef.current = true;
-        originalPlayerMutedRef.current = muted;
-        if (!muted) {
-          setMuted(true);
-        }
-        push({
-          tone: 'warning',
-          title: '麦克风上麦防回声',
-          message: '麦克风上麦中，已自动静音直播画面防回声',
-        });
-      }
-      return;
-    }
-    if (autoMutedForMicRef.current) {
-      autoMutedForMicRef.current = false;
-      const originalMuted = originalPlayerMutedRef.current;
-      originalPlayerMutedRef.current = null;
-      if (typeof originalMuted === 'boolean') {
-        setMuted(originalMuted);
-      }
-    }
-  }, [micPublishingActive, muted, push]);
-
   // Probe SRS active streams, then load / auto-create the real BFF live room.
   useEffect(() => {
     let cancelled = false;
@@ -843,13 +626,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setStreamError(null);
     setLiveProtocol('flv');
     setQualityId('origin');
-    setRequireApproval(false);
     setDanmakuItems([]);
     setMessages([]);
     setContributions([]);
-    setLiveState({ seats: [], applicants: [] });
-    setLinkMicResult(null);
-    setLinkMicStep(null);
     setFollowed(false);
     setLikes(0);
     setBalanceCents(0);
@@ -902,15 +681,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             : null);
         setMatchedSrsStream(matched);
         setSession(result.session);
-        setLiveState(hydrateLiveStateFromSession(result.session, selfMicUid, selfDisplayName));
         setLiveProtocol(resolveSessionInitialProtocol(result.session, matched));
         setQualityId('origin');
-        setLinkMicResult(
-          readStoredLinkMicCredential(
-            result.session.room.roomId || result.effectiveRoomId,
-            selfMicUid,
-          ),
-        );
         const startSec = result.session.room.startedAtUnix > 0
           ? Math.max(0, Math.floor(Date.now() / 1000) - result.session.room.startedAtUnix)
           : 0;
@@ -963,8 +735,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           requestedRoomId: targetRoomId,
         };
         setSession(fallbackSession);
-        setLiveState(hydrateLiveStateFromSession(fallbackSession, selfMicUid, selfDisplayName));
-        setLinkMicResult(readStoredLinkMicCredential(targetRoomId, selfMicUid));
         setCurrentTime(0);
         void loadRoomFinancials(
           targetRoomId,
@@ -1276,15 +1046,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           : null);
       setMatchedSrsStream(matched);
       setSession(result.session);
-      setLiveState(hydrateLiveStateFromSession(result.session, selfMicUid, selfDisplayName));
       setLiveProtocol(resolveSessionInitialProtocol(result.session, matched));
       setQualityId('origin');
-      setLinkMicResult(
-        readStoredLinkMicCredential(
-          result.session.room.roomId || result.effectiveRoomId,
-          selfMicUid,
-        ),
-      );
       void loadRoomFinancials(result.session.room.roomId || result.effectiveRoomId, () => !mountedRef.current);
       setLoadError(null);
       if (matched) {
@@ -1315,7 +1078,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         setRetrying(false);
       }
     }
-  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, selfMicUid, selfDisplayName, loadRoomFinancials]);
+  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, loadRoomFinancials]);
 
   const handleStreamError = useCallback(
     (message: string): void => {
@@ -1707,355 +1470,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     });
   };
 
-  const applyEnteredRoomMicState = (
-    rawEnter: Awaited<ReturnType<typeof api.enterLiveRoom>>,
-  ): void => {
-    const refreshed = normalizeEnterLiveRoomResponse(rawEnter, requestedRoomId);
-    if (refreshed.room.roomId === '') {
-      return;
-    }
-    setSession((prev) =>
-      prev
-        ? {
-            ...prev,
-            room: {
-              ...prev.room,
-              activeMicUids: refreshed.room.activeMicUids,
-              maxMicSlots: refreshed.room.maxMicSlots,
-            },
-          }
-        : prev,
-    );
-    setLiveState(
-      hydrateRoomUiStateFromBackend(
-        {
-          anchorUid: refreshed.room.anchorUid,
-          activeMicUids: refreshed.room.activeMicUids,
-          maxMicSlots: refreshed.room.maxMicSlots,
-        },
-        { selfUid: selfMicUid, selfName: selfDisplayName },
-      ),
-    );
-  };
-
-  const performJoinLinkMic = async (): Promise<void> => {
-    if (linkMicBusy) {
-      return;
-    }
-    setLinkMicBusy(true);
-    let result: JoinLinkMicResult;
-    try {
-      const raw = await api.joinLinkMic(effectiveRoomId, { guestId: selfMicUid });
-      result = normalizeJoinLinkMic(raw);
-      if (result.livekitRoomName === '' && result.rtcToken === '') {
-        throw new Error('BFF 返回了空的 RTC 凭证');
-      }
-    } catch (error) {
-      setLinkMicBusy(false);
-      push({
-        tone: 'error',
-        title: '连麦申请失败',
-        message: errorText(error, '无法获取 LiveKit RTC 凭证'),
-      });
-      return;
-    }
-    setLinkMicResult(result);
-    writeStoredLinkMicCredential(effectiveRoomId, result, selfMicUid);
-    if (session) {
-      const optimisticUids = Array.from(
-        new Set([...(session.room.activeMicUids ?? []), selfMicUid]),
-      );
-      setLiveState(
-        hydrateRoomUiStateFromBackend(
-          {
-            anchorUid: session.room.anchorUid,
-            activeMicUids: optimisticUids,
-            maxMicSlots: session.room.maxMicSlots,
-          },
-          { selfUid: selfMicUid, selfName: selfDisplayName },
-        ),
-      );
-    }
-    try {
-      const rawEnter = await api.enterLiveRoom(effectiveRoomId);
-      applyEnteredRoomMicState(rawEnter);
-    } catch {
-      // Keep the optimistic hydrated seat when the refresh request fails.
-    }
-    setLinkMicBusy(false);
-    setLinkMicStep('result');
-    push({
-      tone: 'success',
-      title: 'LiveKit RTC 凭证已签发',
-      message: '已获上麦授权，可直接接入语音或用本地语音文件上麦',
-    });
-  };
-
-  const openLinkMicModal = (): void => {
-    if (requireApproval) {
-      setLiveState((prev) =>
-        applyForMic(prev, {
-          uid: selfMicUid,
-          name: selfDisplayName,
-          level: 24,
-          note: '观众申请连麦（待房主审批授权）',
-        }),
-      );
-      setActiveTab('queue');
-      setLinkMicStep(null);
-      push({
-        tone: 'info',
-        title: '已提交连麦申请',
-        message: '等待房主审批授权后签发 RTC 凭证',
-      });
-      return;
-    }
-    setLinkMicStep('confirm');
-  };
-
-  const confirmLinkMic = async (): Promise<void> => {
-    await performJoinLinkMic();
-  };
-
-  const handleApproveApplicant = async (uid: string): Promise<void> => {
-    if (linkMicBusy) {
-      return;
-    }
-    const applicant = liveState.applicants.find((item) => item.uid === uid);
-    if (!applicant) {
-      push({ tone: 'error', title: '审批失败', message: '未找到该连麦申请' });
-      return;
-    }
-    await performJoinLinkMic();
-  };
-
-  const handleRejectApplicant = (uid: string): void => {
-    setLiveState((prev) => ignoreApplicant(prev, uid));
-    push({ tone: 'info', title: '已拒绝连麦申请' });
-  };
-
-  const handleLeaveLinkMic = async (targetUid?: string): Promise<void> => {
-    if (linkMicBusy) {
-      return;
-    }
-    setLinkMicBusy(true);
-    const controller = rtcControllerRef.current;
-    if (controller) {
-      // Gracefully close the client WebRTC connection before calling backend
-      // leave so LiveKit does not forcibly abort an open DataChannel. The
-      // backend treats already-absent participants (404) as idempotent.
-      try {
-        await controller.disconnect();
-      } catch {
-        // RTC teardown errors must not block releasing the backend mic slot.
-      }
-    }
-    let leaveError: unknown = null;
-    try {
-      await api.leaveLinkMic(
-        effectiveRoomId,
-        targetUid ? { targetUid, guestId: selfMicUid } : { guestId: selfMicUid },
-      );
-    } catch (error) {
-      leaveError = error;
-    }
-    removeStoredLinkMicCredential(effectiveRoomId, selfMicUid);
-    setLinkMicResult(null);
-    setLinkMicStep((prev) => (prev === 'result' ? null : prev));
-    try {
-      const rawEnter = await api.enterLiveRoom(effectiveRoomId);
-      applyEnteredRoomMicState(rawEnter);
-    } catch {
-      // Keep the local state when the refresh request fails.
-    }
-    setLinkMicBusy(false);
-    if (leaveError) {
-      push({
-        tone: 'warning',
-        title: '下麦请求失败',
-        message: errorText(leaveError),
-      });
-    } else {
-      push({ tone: 'success', title: '已下麦并断开 LiveKit 语音' });
-    }
-  };
-
-  const handleRtcConnect = async (): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      push({ tone: 'error', title: 'LiveKit 语音不可用', message: '请先获取连麦 RTC 凭证' });
-      return;
-    }
-    try {
-      await controller.connect();
-      push({ tone: 'success', title: 'LiveKit 语音已接入' });
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: 'LiveKit 语音接入失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleRtcPublishFile = async (file: File): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      push({ tone: 'error', title: 'LiveKit 语音不可用', message: '请先获取连麦 RTC 凭证' });
-      return;
-    }
-    try {
-      await controller.publishAudioFile(file, file.name);
-      const loopEnabled = controller.getSnapshot().fileLoopEnabled;
-      push({
-        tone: 'success',
-        title: loopEnabled ? '本地音频已上麦（循环播放）' : '本地音频已上麦',
-        message: `正在通过 LiveKit 推流：${file.name}`,
-      });
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: '本地音频上麦失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleRtcStopAudio = async (): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    try {
-      await controller.stopAudioFile();
-      push({ tone: 'success', title: '本地音频已停止推流' });
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: '停止本地音频失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleRtcSetFileLoop = (enabled: boolean): void => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    controller.setFileLoopEnabled(enabled);
-  };
-
-  const handleRtcFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const file = event.target.files?.[0] ?? null;
-    event.target.value = '';
-    if (!file) {
-      return;
-    }
-    void handleRtcPublishFile(file);
-  };
-
-  const handleRtcToggleMonitor = (): void => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    controller.setMonitorEnabled(!rtcSnapshot.monitorEnabled);
-  };
-
-  const handleRtcToggleMicrophone = async (): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      push({ tone: 'error', title: 'LiveKit 语音不可用', message: '请先获取连麦 RTC 凭证' });
-      return;
-    }
-    const stopping = rtcSnapshot.publishingSource === 'microphone';
-    try {
-      await controller.setMicrophoneEnabled(!stopping);
-      if (stopping) {
-        push({
-          tone: 'info',
-          title: '麦克风已停止采集',
-          message: '已释放麦克风硬件占用并保持 LiveKit 语音连接',
-        });
-      } else {
-        push({
-          tone: 'success',
-          title: '麦克风已上麦',
-          message: '麦克风实时采集已接入 LiveKit',
-        });
-      }
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: stopping ? '停止麦克风失败' : '麦克风上麦失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleRtcSelectDevice = async (deviceId: string): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    try {
-      await controller.selectAudioInputDevice(deviceId);
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: '切换麦克风设备失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleRtcToggleAudioProcessing = async (
-    key: keyof LinkMicAudioProcessingOptions,
-    enabled: boolean,
-  ): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    try {
-      await controller.setAudioProcessing({ [key]: enabled });
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: '更新麦克风处理参数失败',
-        message: errorText(error),
-      });
-    }
-  };
-
-  const handleCopyPeerLink = async (): Promise<void> => {
-    const peerGuestId = randomToken('guest');
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const peerLink = `${origin}/live/${encodeURIComponent(effectiveRoomId)}?micUid=${peerGuestId}`;
-    const copied = await copyToClipboard(peerLink);
-    push({
-      tone: copied ? 'success' : 'error',
-      title: copied ? '双人互麦链接已复制' : '复制失败',
-      message: copied
-        ? '新开标签页粘贴打开并上麦即可实测双端真人互听'
-        : peerLink,
-    });
-  };
-
-  const handleRtcToggleMute = async (): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      return;
-    }
-    try {
-      const muted = await controller.toggleMute();
-      push({ tone: 'info', title: muted ? '已闭麦' : '已开麦' });
-    } catch (error) {
-      push({ tone: 'error', title: '闭麦/开麦失败', message: errorText(error) });
-    }
-  };
-
   const handleLike = async (): Promise<void> => {
     if (effectiveRoomId === '') {
       return;
@@ -2073,278 +1487,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
   const selectedGift = GIFT_CATALOG.find((item) => item.id === selectedGiftId) ?? GIFT_CATALOG[0];
   const topContributors = [...contributions].sort((left, right) => right.scoreCents - left.scoreCents).slice(0, 3);
-  const guestSeatCount = liveState.seats.filter((seat) => seat.role !== 'host').length;
-  const pendingApplicants = liveState.applicants.filter((item) => item.status === 'pending');
-  const rtcStatusLabel =
-    rtcSnapshot.status === 'connected'
-      ? '已连接'
-      : rtcSnapshot.status === 'connecting'
-        ? '连接中'
-        : rtcSnapshot.status === 'reconnecting'
-          ? '重连中'
-          : rtcSnapshot.status === 'error'
-            ? '连接异常'
-            : rtcSnapshot.status === 'disconnected'
-              ? '已断开'
-              : '未连接';
-  const rtcSourceLabel =
-    rtcSnapshot.publishingSource === 'file'
-      ? `${rtcSnapshot.fileLoopEnabled ? '循环播放' : '单次播放'} · 正在推流：${rtcSnapshot.publishingLabel || '本地音频'}`
-      : rtcSnapshot.publishingSource === 'microphone'
-        ? '麦克风实时采集'
-        : '未上麦';
-  const selfRtcStateLabel = rtcSnapshot.localMuted
-    ? '已闭麦'
-    : rtcSnapshot.publishingSource === 'microphone'
-      ? '麦克风实时采集'
-      : rtcSnapshot.publishingSource === 'file'
-        ? '本地音频推流中'
-        : '未上麦';
-
-  const renderRtcConsole = (surface: 'modal' | 'queue') => {
-    if (!linkMicResult) {
-      return null;
-    }
-    const surfaceLabel = surface === 'modal' ? '结果弹窗' : '连麦队列';
-    return (
-      <section
-        className="linkmic-console"
-        aria-label={`LiveKit 连麦语音控制台（${surfaceLabel}）`}
-      >
-        <div className="linkmic-console-head">
-          <strong>
-            <Radio size={14} aria-hidden="true" /> LiveKit 实时语音连麦
-          </strong>
-          <span
-            className={`linkmic-rtc-status is-${rtcSnapshot.status}`}
-            role="status"
-            aria-live="polite"
-          >
-            LiveKit 状态：{rtcStatusLabel}
-          </span>
-        </div>
-        <div className="linkmic-rtc-meta">
-          <span>
-            <code>{linkMicResult.livekitRoomName}</code>
-          </span>
-          <span className="tabular-nums">本地电平 {rtcSnapshot.localLevel}%</span>
-          <span className="tabular-nums">远端电平 {rtcSnapshot.remoteLevel}%</span>
-          <span>{rtcSourceLabel}</span>
-        </div>
-        {rtcSnapshot.error ? (
-          <p className="linkmic-console-error" role="alert">
-            {rtcSnapshot.error}
-          </p>
-        ) : null}
-        <div className="linkmic-members">
-          <div className="linkmic-members-title">本端成员</div>
-          <ul className="linkmic-member-list">
-            <li className="linkmic-member-row is-self" data-linkmic-self="true">
-              <span className="linkmic-member-name">
-                我 · {selfDisplayName} · {selfRtcStateLabel}
-              </span>
-              <span
-                className="linkmic-level-track"
-                role="meter"
-                aria-label="本端音量电平"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={rtcSnapshot.localLevel}
-              >
-                <span
-                  className="linkmic-level-fill"
-                  style={{ width: `${rtcSnapshot.localLevel}%` }}
-                />
-              </span>
-              <span className="linkmic-level-value tabular-nums">
-                {rtcSnapshot.localLevel}%
-              </span>
-            </li>
-          </ul>
-          <div className="linkmic-members-title">
-            远端连麦成员（{rtcSnapshot.remoteMembers.length}）
-          </div>
-          {rtcSnapshot.remoteMembers.length === 0 ? (
-            <p className="linkmic-members-empty">
-              接入后自动订阅并播放远端连麦成员语音。
-            </p>
-          ) : (
-            <ul className="linkmic-member-list">
-              {rtcSnapshot.remoteMembers.map((member) => (
-                <li key={member.identity} className="linkmic-member-row">
-                  <span className="linkmic-member-name">
-                    {member.name}
-                    {member.speaking ? ' · 发言中' : ''}
-                    {member.muted ? ' · 已闭麦' : ''}
-                  </span>
-                  <span
-                    className="linkmic-level-track"
-                    role="meter"
-                    aria-label={`${member.name} 音量电平`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={member.audioLevel}
-                  >
-                    <span
-                      className="linkmic-level-fill"
-                      style={{ width: `${member.audioLevel}%` }}
-                    />
-                  </span>
-                  <span className="linkmic-level-value tabular-nums">
-                    {member.audioLevel}%
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="linkmic-device-row">
-          <label className="linkmic-device-field">
-            <span>麦克风设备</span>
-            <select
-              className="linkmic-device-select"
-              aria-label="选择麦克风设备"
-              value={rtcSnapshot.selectedDeviceId}
-              onChange={(event) => void handleRtcSelectDevice(event.target.value)}
-            >
-              <option value="">系统默认麦克风</option>
-              {rtcSnapshot.audioInputDevices.map((device) => (
-                <option key={device.deviceId} value={device.deviceId}>
-                  {device.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div
-          className="linkmic-processing-row"
-          role="group"
-          aria-label="麦克风 3A 音频处理"
-        >
-          {AUDIO_PROCESSING_OPTIONS.map((option) => (
-            <label key={option.key} className="linkmic-processing-toggle">
-              <input
-                type="checkbox"
-                aria-label={option.label}
-                checked={rtcSnapshot.audioProcessing[option.key]}
-                onChange={(event) =>
-                  void handleRtcToggleAudioProcessing(option.key, event.target.checked)
-                }
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-        </div>
-        {rtcSnapshot.publishingSource === 'microphone' ? (
-          <p className="linkmic-console-hint linkmic-monitor-hint">
-            麦克风默认关耳返防啸叫，戴耳机可开启本地监听试音
-          </p>
-        ) : null}
-        <div className="linkmic-console-actions">
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => void handleRtcConnect()}
-            disabled={
-              rtcSnapshot.status === 'connecting' ||
-              rtcSnapshot.status === 'connected' ||
-              rtcSnapshot.status === 'reconnecting'
-            }
-          >
-            <Radio size={14} aria-hidden="true" />
-            <span>接入 LiveKit 语音</span>
-          </button>
-          <label className="btn btn-secondary btn-sm linkmic-file-label">
-            <FileAudio size={14} aria-hidden="true" />
-            <span>上传本地音频上麦</span>
-            <input
-              type="file"
-              accept="audio/*"
-              className="linkmic-file-input"
-              aria-label="上传本地音频上麦"
-              onChange={handleRtcFileChange}
-            />
-          </label>
-          <label className="linkmic-loop-toggle">
-            <input
-              type="checkbox"
-              aria-label="循环播放本地音频"
-              checked={rtcSnapshot.fileLoopEnabled}
-              onChange={(event) => handleRtcSetFileLoop(event.target.checked)}
-            />
-            <span>循环播放</span>
-          </label>
-          {rtcSnapshot.publishingSource === 'file' ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => void handleRtcStopAudio()}
-            >
-              <Square size={13} aria-hidden="true" />
-              <span>停止音频</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            aria-label="本地监听开/关"
-            aria-pressed={rtcSnapshot.monitorEnabled}
-            onClick={handleRtcToggleMonitor}
-          >
-            <Headphones size={14} aria-hidden="true" />
-            <span>本地监听：{rtcSnapshot.monitorEnabled ? '开' : '关'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            aria-pressed={rtcSnapshot.publishingSource === 'microphone'}
-            onClick={() => void handleRtcToggleMicrophone()}
-          >
-            {rtcSnapshot.publishingSource === 'microphone' ? (
-              <Square size={13} aria-hidden="true" />
-            ) : (
-              <Mic size={14} aria-hidden="true" />
-            )}
-            <span>
-              {rtcSnapshot.publishingSource === 'microphone'
-                ? '停止麦克风'
-                : '麦克风上麦'}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleRtcToggleMute()}
-          >
-            {rtcSnapshot.localMuted ? (
-              <Mic size={14} aria-hidden="true" />
-            ) : (
-              <MicOff size={14} aria-hidden="true" />
-            )}
-            <span>{rtcSnapshot.localMuted ? '开麦' : '闭麦'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleCopyPeerLink()}
-          >
-            <Copy size={14} aria-hidden="true" />
-            <span>复制双人互麦链接</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={() => void handleLeaveLinkMic(selfMicUid)}
-            disabled={linkMicBusy}
-          >
-            <PhoneOff size={14} aria-hidden="true" />
-            <span>下麦并断开</span>
-          </button>
-        </div>
-      </section>
-    );
-  };
-
   if (loading && !session) {
     return (
       <div className="page live-page live-page-loading">
@@ -2391,10 +1533,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                     <span className="live-ws-dot" aria-hidden="true" />
                     <span>{wsStatusMeta.label}</span>
                   </span>
-                  <span className="live-meta-tag">语音连麦</span>
-                  {guestSeatCount > 0 ? (
-                    <span className="live-meta-tag">连麦中 · {guestSeatCount}人</span>
-                  ) : null}
                 </div>
               </div>
             </div>
@@ -2411,6 +1549,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => void handleShare()}>
                 <Share2 size={15} aria-hidden="true" />
                 <span>分享</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-cyan-outline live-linkmic-entry"
+                onClick={() => navigate(buildLinkMicPath(effectiveRoomId))}
+              >
+                <span>进入连麦测试室</span>
               </button>
               <button
                 type="button"
@@ -2502,9 +1647,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               >
                 <Gift size={20} aria-hidden="true" />
               </button>
-              <button type="button" className="mobile-fab" aria-label="申请连麦" onClick={openLinkMicModal}>
-                <Mic size={20} aria-hidden="true" />
-              </button>
               <button
                 type="button"
                 className="mobile-fab"
@@ -2574,10 +1716,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                 {sendingGift ? <Spinner size={14} /> : <Gift size={15} aria-hidden="true" />}
                 <span>送礼{selectedGift ? ` · ${selectedGift.name}` : ''}</span>
               </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={openLinkMicModal}>
-                <Mic size={15} aria-hidden="true" />
-                <span>申请连麦</span>
-              </button>
             </div>
           </div>
         </section>
@@ -2601,15 +1739,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               onClick={() => setActiveTab('rank')}
             >
               贡献榜
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'queue'}
-              className={`side-tab ${activeTab === 'queue' ? 'is-active' : ''}`.trim()}
-              onClick={() => setActiveTab('queue')}
-            >
-              连麦队列
             </button>
           </div>
 
@@ -2717,217 +1846,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             </div>
           ) : null}
 
-          {activeTab === 'queue' ? (
-            <div className="side-pane queue-pane" role="tabpanel" aria-label="连麦队列">
-              <div className="queue-summary">
-                <span>
-                  <Mic size={15} aria-hidden="true" /> 连麦席位（{formatMicSlotSummary(liveState, session?.room.maxMicSlots)}）
-                </span>
-                <button type="button" className="btn btn-primary btn-sm" onClick={openLinkMicModal}>
-                  <Mic size={14} aria-hidden="true" />
-                  <span>申请上麦</span>
-                </button>
-              </div>
-              <label className="approval-toggle" htmlFor="live-linkmic-approval-toggle">
-                <input
-                  id="live-linkmic-approval-toggle"
-                  type="checkbox"
-                  aria-label="需房主审批授权"
-                  checked={requireApproval}
-                  onChange={(event) => setRequireApproval(event.target.checked)}
-                />
-                <span>需房主审批授权</span>
-                <span className="approval-toggle-state">
-                  {requireApproval ? '开启：申请后需房主同意' : '关闭：开放连麦'}
-                </span>
-              </label>
-              <div className="queue-section">
-                <h3>已上麦</h3>
-                <ul className="seat-list">
-                  {liveState.seats.map((seat) => (
-                    <li key={seat.uid} className="seat-row">
-                      <Avatar name={seat.name} hue={seat.role === 'host' ? 345 : 200} size={32} />
-                      <div className="seat-info">
-                        <span className="seat-name">{seat.name}</span>
-                        <span className="seat-role">
-                          {seat.role === 'host' ? '房主' : seat.role === 'cohost' ? '连麦主播' : '连麦嘉宾'}
-                        </span>
-                      </div>
-                      <span className={`seat-mic ${seat.micEnabled ? 'is-on' : 'is-off'}`.trim()}>
-                        {seat.micEnabled ? <Mic size={15} aria-label="麦克风开启" /> : <Mic size={15} aria-label="已闭麦" />}
-                      </span>
-                      {seat.uid === selfMicUid ? (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm seat-leave-btn"
-                          disabled={linkMicBusy}
-                          onClick={() => void handleLeaveLinkMic(seat.uid)}
-                        >
-                          下麦
-                        </button>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="queue-section">
-                <h3>申请队列（{pendingApplicants.length}）</h3>
-                {pendingApplicants.length === 0 ? (
-                  <p className="queue-empty">暂无待审批申请，点击“申请上麦”加入队列。</p>
-                ) : (
-                  <ul className="applicant-list">
-                    {liveState.applicants.map((applicant) => (
-                      <li key={applicant.uid} className="applicant-row">
-                        <Avatar name={applicant.name} hue={((applicant.level * 37) % 360)} size={30} />
-                        <div className="applicant-info">
-                          <span className="applicant-name">
-                            {applicant.name}
-                            <span className="level-chip tabular-nums">{formatLevelBadge(applicant.level)}</span>
-                          </span>
-                          {applicant.note ? <span className="applicant-note">{applicant.note}</span> : null}
-                        </div>
-                        <span
-                          className={`applicant-status status-${applicant.status}`}
-                        >
-                          {applicant.status === 'pending' ? '待审批' : applicant.status === 'approved' ? '已同意' : '已忽略'}
-                        </span>
-                        {applicant.status === 'pending' ? (
-                          <div className="applicant-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={linkMicBusy}
-                              onClick={() => void handleApproveApplicant(applicant.uid)}
-                            >
-                              同意上麦（房主授权）
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              disabled={linkMicBusy}
-                              onClick={() => handleRejectApplicant(applicant.uid)}
-                            >
-                              拒绝
-                            </button>
-                          </div>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              {linkMicStep !== 'result' ? renderRtcConsole('queue') : null}
-            </div>
-          ) : null}
         </aside>
       </div>
-
-      <Modal
-        open={linkMicStep === 'confirm'}
-        title="申请连麦"
-        onClose={() => {
-          if (!linkMicBusy) {
-            setLinkMicStep(null);
-          }
-        }}
-        footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={() => setLinkMicStep(null)} disabled={linkMicBusy}>
-              取消
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => void confirmLinkMic()} disabled={linkMicBusy}>
-              {linkMicBusy ? <Spinner size={15} /> : <Mic size={15} aria-hidden="true" />}
-              <span>{linkMicBusy ? '正在申请…' : '确认申请'}</span>
-            </button>
-          </>
-        }
-      >
-        <div className="modal-info-list">
-          <p>
-            将向主播 <strong>{anchorName}</strong> 发起连麦申请，并通过 LiveKit RTC 接入双人连麦。
-          </p>
-          <ul>
-            <li>房间：{title}</li>
-            <li>房号：{roomNo} · 最多 {session?.room.maxMicSlots ?? 9} 席</li>
-            <li>接口：POST /api/v1/live/rooms/{effectiveRoomId}/link-mic/join</li>
-            <li>确认后立即签发 LiveKit RTC Token，可直接接入低延迟语音（目标 &lt; 500ms）。</li>
-          </ul>
-        </div>
-      </Modal>
-
-      <Modal
-        open={linkMicStep === 'result'}
-        title="连麦申请已提交"
-        onClose={() => setLinkMicStep(null)}
-        footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={() => setLinkMicStep(null)}>
-              关闭
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setLinkMicStep(null);
-                setActiveTab('queue');
-              }}
-            >
-              <CheckCircle size={15} aria-hidden="true" />
-              <span>进入连麦语音控制台</span>
-            </button>
-          </>
-        }
-      >
-        <div className="linkmic-result">
-          <div className="linkmic-success">
-            <BadgeCheck size={20} aria-hidden="true" />
-            <span>
-              已获上麦授权，LiveKit RTC 凭证已签发，可直接接入语音或用本地语音文件上麦
-            </span>
-          </div>
-          {linkMicResult ? (
-            <>
-              <div className="credential-row">
-                <div className="credential-label">LiveKit 房间</div>
-                <div className="credential-value">
-                  <code>{linkMicResult.livekitRoomName}</code>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="复制 LiveKit 房间名"
-                    onClick={() => {
-                      void copyToClipboard(linkMicResult.livekitRoomName).then((ok) => {
-                        push({ tone: ok ? 'success' : 'error', title: ok ? '已复制房间名' : '复制失败' });
-                      });
-                    }}
-                  >
-                    <Copy size={15} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              <div className="credential-row">
-                <div className="credential-label">RTC Token</div>
-                <div className="credential-value">
-                  <code className="break-all">{linkMicResult.rtcToken}</code>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="复制 RTC Token"
-                    onClick={() => {
-                      void copyToClipboard(linkMicResult.rtcToken).then((ok) => {
-                        push({ tone: ok ? 'success' : 'error', title: ok ? '已复制 RTC Token' : '复制失败' });
-                      });
-                    }}
-                  >
-                    <Copy size={15} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : null}
-          {renderRtcConsole('modal')}
-        </div>
-      </Modal>
 
       <ToastViewport toasts={toasts} onDismiss={dismiss} />
     </div>

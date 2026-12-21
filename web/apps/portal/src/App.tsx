@@ -11,6 +11,7 @@ import { VodUploadStudioPage } from './pages/VodUploadStudioPage.tsx';
 import { LiveAnchorStudioPage } from './pages/LiveAnchorStudioPage.tsx';
 import { QoeMonitorPage } from './pages/QoeMonitorPage.tsx';
 import { WatchHistoryPage } from './pages/WatchHistoryPage.tsx';
+import { LinkMicStudioPage } from './pages/LinkMicStudioPage.tsx';
 
 interface LocationState {
   pathname: string;
@@ -28,6 +29,8 @@ const PAGE_TITLES: Record<string, string> = {
   home: 'STREAMING · 媒体平台',
   live: 'LIVE STREAM · 直播大厅',
   liveRoom: 'LIVE STREAM · 直播间',
+  linkMic: 'LIVE STREAM · 连麦测试室',
+  linkMicRoom: 'LIVE STREAM · 连麦测试室',
   vod: 'CINEVAULT · 4K 点播影院',
   vodDetail: 'CINEVAULT · 播放',
   history: 'CINEVAULT · 观看历史',
@@ -85,6 +88,9 @@ export default function App() {
       case 'live':
       case 'liveRoom':
         return <LiveRoomPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;
+      case 'linkMic':
+      case 'linkMicRoom':
+        return <LinkMicStudioPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;
       case 'vod':
       case 'vodDetail':
         return <VodPlayerPage route={route} navigate={navigate} reducedMotion={reducedMotion} />;

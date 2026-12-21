@@ -366,9 +366,14 @@ test('场景 3：真实浏览器观众进房 /live/<roomId>：多服务聚合 + 
   expect(bodyText).not.toContain(room.streamKey);
 
   // 进行一次真实可见 UI 交互，验证交互面板可切换且内容真实渲染。
-  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  await expect(page.getByRole('tabpanel', { name: '连麦队列' })).toBeVisible();
-  await expect(page.getByText('连麦席位（')).toBeVisible();
+  await expect(page.getByRole('tab', { name: '连麦队列', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '申请连麦', exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: '进入连麦测试室', exact: true }),
+  ).toBeVisible();
+  await page.getByRole('tab', { name: '贡献榜', exact: true }).click();
+  await expect(page.getByRole('tabpanel', { name: '贡献榜' })).toBeVisible();
+  await expect(page.getByText('实时贡献榜')).toBeVisible();
   await page.getByRole('tab', { name: '实时聊天', exact: true }).click();
   await expect(page.getByRole('tabpanel', { name: '实时聊天' })).toBeVisible();
 
@@ -663,7 +668,7 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
   expect(consoleErrors).toEqual([]);
 });
 
-test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与 PG activeMicUids 落库', async ({
+test('场景 6：独立连麦测试室房主审批授权上麦、单次推流与刷新保持、下麦释放 PG 麦位', async ({
   page,
   request,
 }, testInfo) => {
@@ -711,7 +716,7 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     });
 
   const enterResponsePromise = waitEnter();
-  await page.goto(`/live/${encodeURIComponent(room.roomId)}`);
+  await page.goto(`/link-mic/${encodeURIComponent(room.roomId)}`);
   const enterResponse = await enterResponsePromise;
   expect(enterResponse.status()).toBe(200);
   const enterPayload = (await enterResponse.json()) as {
@@ -729,24 +734,44 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
       )
     : [];
 
-  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  const queuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
-  await expect(queuePanel).toBeVisible();
-  const seatList = queuePanel.locator('.seat-list');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'LiveKit 实时语音连麦测试室', exact: true }),
+  ).toBeVisible();
+  await expect(page.locator('.lms-status-pill')).toContainText('LiveKit 状态：未连接');
+  await expect(page.getByText('当前身份：夜航星 (guest)', { exact: true })).toBeVisible();
+  await expect(page.getByText('上传后单次推流，播完自动停止', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '复制双人互麦邀请链接', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '返回直播间', exact: true })).toBeVisible();
+
+  // The studio page must never expose any loop-playback control or wording.
+  const initialStudioText = await page.locator('body').innerText();
+  expect(initialStudioText).not.toContain('循环播放');
+  await expect(page.getByText('循环播放')).toHaveCount(0);
+  await expect(page.getByLabel('循环播放本地音频', { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('上传本地音频上麦', { exact: true })).toHaveAttribute(
+    'accept',
+    'audio/*',
+  );
+
+  const leftPanel = page.locator('.lms-panel-left');
+  const seatList = leftPanel.locator('.seat-list');
   const expectedInitialSeats = new Set([anchorUid, ...initialActiveMicUids]);
   await expect(seatList.locator('.seat-row')).toHaveCount(expectedInitialSeats.size);
   await expect(seatList).toContainText(anchorUid);
-  await expect(queuePanel.locator('.queue-summary')).toContainText(
+  await expect(leftPanel.locator('.lms-seat-summary')).toContainText(
     `/${maxMicSlots}`,
   );
 
-  const approvalToggle = queuePanel.getByLabel('需房主审批授权', { exact: true });
+  const approvalToggle = leftPanel.getByLabel('需房主审批授权', { exact: true });
   await expect(approvalToggle).not.toBeChecked();
   await approvalToggle.check();
   await expect(approvalToggle).toBeChecked();
+  await expect(
+    leftPanel.getByRole('button', { name: '申请上麦', exact: true }),
+  ).toBeVisible();
 
-  await queuePanel.getByRole('button', { name: '申请上麦', exact: true }).click();
-  const applicantRow = queuePanel
+  await leftPanel.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const applicantRow = leftPanel
     .locator('.applicant-row')
     .filter({ hasText: '夜航星' });
   await expect(applicantRow).toBeVisible();
@@ -791,57 +816,15 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     : [];
   expect(refreshedActiveUids).toContain('guest');
 
-  const resultDialog = page.getByRole('dialog');
-  await expect(
-    resultDialog.getByRole('heading', { name: '连麦申请已提交', exact: true }),
-  ).toBeVisible();
-  await expect(
-    resultDialog.getByText(
-      '已获上麦授权，LiveKit RTC 凭证已签发，可直接接入语音或用本地语音文件上麦',
-    ),
-  ).toBeVisible();
-  const resultConsole = resultDialog.locator('.linkmic-console');
-  await expect(resultConsole).toBeVisible();
-  await expect(
-    resultConsole.getByRole('button', { name: '接入 LiveKit 语音', exact: true }),
-  ).toBeVisible();
-  await expect(
-    resultConsole.getByText('上传本地音频上麦', { exact: true }),
-  ).toBeVisible();
-  await expect(
-    resultDialog.getByLabel('上传本地音频上麦', { exact: true }),
-  ).toHaveAttribute('accept', 'audio/*');
-  await expect(
-    resultConsole.getByRole('button', { name: /Botan/i }),
-  ).toHaveCount(0);
-  const resultLoopToggle = resultConsole.getByLabel('循环播放本地音频', {
-    exact: true,
+  // Approval auto-signs credentials, connects LiveKit and unlocks audio playback.
+  await expect(page.locator('.lms-status-pill')).toContainText('已连接', {
+    timeout: 20_000,
   });
-  await expect(resultLoopToggle).toBeVisible();
-  await expect(resultLoopToggle).toBeChecked();
-  await resultLoopToggle.uncheck();
-  await expect(resultLoopToggle).not.toBeChecked();
-  await resultLoopToggle.check();
-  await expect(resultLoopToggle).toBeChecked();
   await expect(
-    resultConsole.getByRole('button', { name: '停止音频', exact: true }),
-  ).toHaveCount(0);
-  const monitorButton = resultConsole.getByRole('button', {
-    name: '本地监听开/关',
-    exact: true,
-  });
-  await expect(monitorButton).toHaveAttribute('aria-pressed', 'false');
-  await monitorButton.click();
-  await expect(monitorButton).toHaveAttribute('aria-pressed', 'true');
-  await expect(
-    resultConsole.getByRole('button', { name: '麦克风上麦', exact: true }),
+    leftPanel.getByRole('button', { name: '下麦并断开', exact: true }),
   ).toBeVisible();
-  await expect(
-    resultConsole.getByRole('button', { name: '闭麦', exact: true }),
-  ).toBeVisible();
-  await expect(
-    resultConsole.getByRole('button', { name: '下麦并断开', exact: true }),
-  ).toBeVisible();
+  await expect(leftPanel.locator('.applicant-row')).toHaveCount(0);
+  expect(await page.locator('body').innerText()).not.toContain('循环播放');
 
   const storedKey = `media_portal_linkmic:${room.roomId}`;
   const storedRaw = await page.evaluate((key) => {
@@ -857,26 +840,14 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
   expect(storedCredential.livekitRoomName).toBe(joinPayload.livekitRoomName);
   expect(storedCredential.rtcToken).toBe(joinPayload.rtcToken);
 
-  await resultDialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(seatList).toContainText('夜航星');
   const expectedAfterJoinSeats = new Set([anchorUid, ...refreshedActiveUids]);
   await expect(seatList.locator('.seat-row')).toHaveCount(expectedAfterJoinSeats.size);
+  await expect(seatList).toContainText('夜航星');
   const selfSeatRow = seatList
     .locator('.seat-row')
     .filter({ hasText: '夜航星' });
   await expect(
     selfSeatRow.getByRole('button', { name: '下麦', exact: true }),
-  ).toBeVisible();
-  const queueConsole = queuePanel.locator('.linkmic-console');
-  await expect(queueConsole).toBeVisible();
-  await expect(
-    queueConsole.getByRole('button', { name: /Botan/i }),
-  ).toHaveCount(0);
-  await expect(
-    queueConsole.getByLabel('上传本地音频上麦', { exact: true }),
-  ).toHaveCount(1);
-  await expect(
-    queueConsole.getByLabel('循环播放本地音频', { exact: true }),
   ).toBeVisible();
 
   await page.getByRole('link', { name: '开播控台', exact: true }).click();
@@ -884,17 +855,15 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
   const backEnterPromise = waitEnter();
   await page.goBack();
   await backEnterPromise;
-  await expect(page).toHaveURL(new RegExp(`/live/${room.roomId}$`));
-
-  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  const backQueuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
-  await expect(backQueuePanel).toBeVisible();
-  const backSeatList = backQueuePanel.locator('.seat-list');
-  await expect(backSeatList).toContainText('夜航星');
-  await expect(backSeatList.locator('.seat-row')).toHaveCount(
+  await expect(page).toHaveURL(new RegExp(`/link-mic/${room.roomId}$`));
+  await expect(seatList).toContainText('夜航星');
+  await expect(seatList.locator('.seat-row')).toHaveCount(
     expectedAfterJoinSeats.size,
   );
-  await expect(backQueuePanel.locator('.linkmic-console')).toBeVisible();
+  await expect(page.locator('.lms-status-pill')).toContainText('LiveKit 状态：未连接');
+  await expect(
+    leftPanel.getByRole('button', { name: '接入 LiveKit 语音', exact: true }),
+  ).toBeVisible();
   const backStoredRaw = await page.evaluate((key) => {
     return window.sessionStorage.getItem(key);
   }, storedKey);
@@ -903,74 +872,59 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
   const reloadEnterPromise = waitEnter();
   await page.reload();
   await reloadEnterPromise;
-  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  const reloadQueuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
-  await expect(reloadQueuePanel).toBeVisible();
-  const reloadSeatList = reloadQueuePanel.locator('.seat-list');
-  await expect(reloadSeatList).toContainText('夜航星');
-  await expect(reloadSeatList.locator('.seat-row')).toHaveCount(
+  await expect(seatList).toContainText('夜航星');
+  await expect(seatList.locator('.seat-row')).toHaveCount(
     expectedAfterJoinSeats.size,
   );
   const reloadStoredRaw = await page.evaluate((key) => {
     return window.sessionStorage.getItem(key);
   }, storedKey);
   expect(reloadStoredRaw).not.toBeNull();
-
-  const reloadQueueConsole = reloadQueuePanel.locator('.linkmic-console');
-  await expect(reloadQueueConsole).toBeVisible();
-  await expect(reloadQueueConsole).not.toContainText(/Botan|cohost-botan/i);
-  await reloadQueueConsole
+  await expect(
+    leftPanel.getByRole('button', { name: '接入 LiveKit 语音', exact: true }),
+  ).toBeVisible();
+  await leftPanel
     .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
     .click();
-  await expect(reloadQueueConsole.locator('.linkmic-rtc-status')).toContainText(
-    '已连接',
-    { timeout: 20_000 },
-  );
-  await expect(reloadQueueConsole.locator('.linkmic-console-actions')).not.toContainText(
-    /Botan/i,
-  );
-  const reloadLoopToggle = reloadQueueConsole.getByLabel('循环播放本地音频', {
-    exact: true,
+  await expect(page.locator('.lms-status-pill')).toContainText('已连接', {
+    timeout: 20_000,
   });
-  await expect(reloadLoopToggle).toBeVisible();
-  await expect(reloadLoopToggle).toBeChecked();
+
+  // Real one-shot WAV upload: no loop option anywhere.
   const wavPath = testInfo.outputPath('linkmic-upload.wav');
   fs.mkdirSync(path.dirname(wavPath), { recursive: true });
   fs.writeFileSync(wavPath, buildTestWav(8, 44100));
-  const uploadInput = reloadQueueConsole.getByLabel('上传本地音频上麦', {
+  const uploadInput = page.getByLabel('上传本地音频上麦', {
     exact: true,
   });
   await expect(uploadInput).toHaveAttribute('accept', 'audio/*');
+  const uploadBodyText = await page.locator('body').innerText();
+  expect(uploadBodyText).not.toContain('循环播放');
   await uploadInput.setInputFiles(wavPath);
-  await expect(reloadQueueConsole).toContainText('正在推流', {
+  await expect(page.locator('.lms-file-status')).toContainText('正在推流', {
     timeout: 20_000,
   });
-  await expect(reloadQueueConsole).toContainText('linkmic-upload.wav', {
-    timeout: 20_000,
-  });
-  const stopAudioButton = reloadQueueConsole.getByRole('button', {
+  await expect(page.locator('.lms-file-status')).toContainText('linkmic-upload.wav');
+  await expect(page.locator('.lms-voice-card-self .lms-voice-state')).toContainText(
+    '正在推流：linkmic-upload.wav',
+    { timeout: 20_000 },
+  );
+  const stopAudioButton = page.getByRole('button', {
     name: '停止音频',
     exact: true,
   });
   await expect(stopAudioButton).toBeVisible();
-  await reloadLoopToggle.uncheck();
-  await expect(reloadLoopToggle).not.toBeChecked();
-  await expect(reloadQueueConsole).toContainText('单次播放');
-  await reloadLoopToggle.check();
-  await expect(reloadLoopToggle).toBeChecked();
-  await expect(reloadQueueConsole).toContainText('循环播放');
+  expect(await page.locator('body').innerText()).not.toContain('循环播放');
   await stopAudioButton.click();
-  await expect(reloadQueueConsole).not.toContainText('正在推流', {
+  await expect(page.locator('.lms-file-status')).toHaveCount(0, {
     timeout: 15_000,
   });
   await expect(
-    reloadQueueConsole.getByRole('button', { name: '停止音频', exact: true }),
+    page.getByRole('button', { name: '停止音频', exact: true }),
   ).toHaveCount(0);
-  await expect(reloadQueueConsole.locator('.linkmic-rtc-status')).toContainText(
-    '已连接',
-  );
+  await expect(page.locator('.lms-status-pill')).toContainText('已连接');
 
-  const reloadSelfSeatRow = reloadSeatList
+  const reloadSelfSeatRow = seatList
     .locator('.seat-row')
     .filter({ hasText: '夜航星' });
   const leaveResponsePromise = page.waitForResponse((response) => {
@@ -995,11 +949,11 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     room?: { activeMicUids?: string[] };
   };
   expect(leaveRefreshPayload.room?.activeMicUids ?? []).not.toContain('guest');
-  await expect(reloadSeatList).not.toContainText('夜航星');
-  await expect(reloadSeatList.locator('.seat-row')).toHaveCount(
+  await expect(seatList).not.toContainText('夜航星');
+  await expect(seatList.locator('.seat-row')).toHaveCount(
     expectedInitialSeats.size,
   );
-  await expect(reloadQueuePanel.locator('.linkmic-console')).toHaveCount(0);
+  await expect(page.locator('.lms-status-pill')).toContainText('LiveKit 状态：未连接');
   const storedAfterLeave = await page.evaluate((key) => {
     return window.sessionStorage.getItem(key);
   }, storedKey);
@@ -1093,12 +1047,12 @@ test('场景 7：真实直播暂停丢弃旧缓冲，恢复后追帧至最新直
   expect(consoleErrors).toEqual([]);
 });
 
-test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3A/耳返/防回声/设备热切换', async ({
+test('场景 8：独立连麦测试室双窗口真人互麦（guest + guest_peer2）3A/耳返/设备热切换与真实下行音频包', async ({
   page,
   context,
   request,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(150_000);
   const room = requireAcceptanceRoom();
   const roomId = room.roomId;
   const enterPath = `/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter`;
@@ -1130,18 +1084,27 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   trackPageErrors(page, 'window-A');
 
   // Window A (default guest) applies and gets approved through real BFF.
-  await page.goto(`/live/${encodeURIComponent(roomId)}`);
+  const enterPromiseA = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await page.goto(`/link-mic/${encodeURIComponent(roomId)}`);
+  expect((await enterPromiseA).status()).toBe(200);
   await expect(
-    page.getByRole('heading', { level: 1, name: room.title, exact: true }),
+    page.getByRole('heading', { level: 1, name: 'LiveKit 实时语音连麦测试室', exact: true }),
   ).toBeVisible();
-  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  const queueA = page.getByRole('tabpanel', { name: '连麦队列' });
-  await expect(queueA).toBeVisible();
-  const approvalToggleA = queueA.getByLabel('需房主审批授权', { exact: true });
+  await expect(page.getByText('当前身份：夜航星 (guest)', { exact: true })).toBeVisible();
+
+  const leftA = page.locator('.lms-panel-left');
+  const approvalToggleA = leftA.getByLabel('需房主审批授权', { exact: true });
   await approvalToggleA.check();
   await expect(approvalToggleA).toBeChecked();
-  await queueA.getByRole('button', { name: '申请上麦', exact: true }).click();
-  const applicantRowA = queueA.locator('.applicant-row').filter({ hasText: '夜航星' });
+  await leftA.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const applicantRowA = leftA
+    .locator('.applicant-row')
+    .filter({ hasText: '夜航星' });
   await expect(applicantRowA).toBeVisible();
 
   const joinResponsePromiseA = page.waitForResponse((response) => {
@@ -1162,20 +1125,17 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   const joinResponseA = await joinResponsePromiseA;
   expect(joinResponseA.status()).toBe(200);
   expect((await refreshEnterPromiseA).status()).toBe(200);
-  const dialogA = page.getByRole('dialog');
+  await expect(page.locator('.lms-status-pill')).toContainText('LiveKit 状态：已连接', {
+    timeout: 20_000,
+  });
   await expect(
-    dialogA.getByRole('heading', { name: '连麦申请已提交', exact: true }),
+    leftA.getByRole('button', { name: '下麦并断开', exact: true }),
   ).toBeVisible();
-  await dialogA.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(dialogA).toBeHidden();
-  const consoleA = queueA.locator('.linkmic-console');
-  await expect(consoleA).toBeVisible();
-  await expect(consoleA.locator('.linkmic-member-row.is-self')).toContainText(
-    '我 · 夜航星',
-  );
-  await expect(
-    consoleA.getByRole('button', { name: '复制双人互麦链接', exact: true }),
-  ).toBeVisible();
+  const storedDefaultKeyA = await page.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, `media_portal_linkmic:${roomId}`);
+  expect(storedDefaultKeyA).not.toBeNull();
+  expect(await page.locator('body').innerText()).not.toContain('循环播放');
 
   // Window B uses a custom guest identity through ?micUid=guest_peer2.
   const pageB = await context.newPage();
@@ -1186,16 +1146,25 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
       response.request().method() === 'GET'
     );
   });
-  await pageB.goto(`/live/${encodeURIComponent(roomId)}?micUid=guest_peer2`);
+  await pageB.goto(
+    `/link-mic/${encodeURIComponent(roomId)}?micUid=guest_peer2`,
+  );
   expect((await enterResponsePromiseB).status()).toBe(200);
-  await pageB.getByRole('tab', { name: '连麦队列', exact: true }).click();
-  const queueB = pageB.getByRole('tabpanel', { name: '连麦队列' });
-  await expect(queueB).toBeVisible();
-  const approvalToggleB = queueB.getByLabel('需房主审批授权', { exact: true });
+  await expect(
+    pageB.getByRole('heading', { level: 1, name: 'LiveKit 实时语音连麦测试室', exact: true }),
+  ).toBeVisible();
+  await expect(
+    pageB.getByText('当前身份：夜航星 (guest_peer2)', { exact: true }),
+  ).toBeVisible();
+  await expect(pageB.locator('.lms-invite-guide')).toContainText('受邀身份');
+  await expect(pageB.locator('.lms-invite-guide')).toContainText('guest_peer2');
+
+  const leftB = pageB.locator('.lms-panel-left');
+  const approvalToggleB = leftB.getByLabel('需房主审批授权', { exact: true });
   await approvalToggleB.check();
   await expect(approvalToggleB).toBeChecked();
-  await queueB.getByRole('button', { name: '申请上麦', exact: true }).click();
-  const applicantRowB = queueB
+  await leftB.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const applicantRowB = leftB
     .locator('.applicant-row')
     .filter({ hasText: '夜航星 (guest_peer2)' });
   await expect(applicantRowB).toBeVisible();
@@ -1226,6 +1195,13 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   const joinResponseB = await joinResponsePromiseB;
   expect(joinResponseB.status()).toBe(200);
   expect((await refreshEnterPromiseB).status()).toBe(200);
+  await expect(pageB.locator('.lms-status-pill')).toContainText('LiveKit 状态：已连接', {
+    timeout: 20_000,
+  });
+  await expect(
+    leftB.getByRole('button', { name: '下麦并断开', exact: true }),
+  ).toBeVisible();
+  await expect(pageB.locator('.lms-invite-guide')).toHaveCount(0);
 
   const afterBothJoin = await fetchEnterRoom(request, roomId);
   expect(afterBothJoin.status).toBe(200);
@@ -1237,16 +1213,6 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   expect(activeAfterBothJoin).toContain('guest');
   expect(activeAfterBothJoin).toContain('guest_peer2');
 
-  const dialogB = pageB.getByRole('dialog');
-  await expect(
-    dialogB.getByRole('heading', { name: '连麦申请已提交', exact: true }),
-  ).toBeVisible();
-  await dialogB.getByRole('button', { name: '关闭', exact: true }).click();
-  const consoleB = queueB.locator('.linkmic-console');
-  await expect(consoleB).toBeVisible();
-  await expect(consoleB.locator('.linkmic-member-row.is-self')).toContainText(
-    '我 · 夜航星 (guest_peer2)',
-  );
   const storedDefaultKeyB = await pageB.evaluate((key) => {
     return window.sessionStorage.getItem(key);
   }, `media_portal_linkmic:${roomId}`);
@@ -1256,53 +1222,15 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   }, `media_portal_linkmic:${roomId}:guest_peer2`);
   expect(storedCustomKeyB).not.toBeNull();
 
-  // Window A connects to LiveKit and publishes real microphone audio.
+  // Window A: 3A defaults, device list, monitor off by default, mute/unmute and stop.
   await page.bringToFront();
-  const videoA = page.locator('video.player-video');
-  await expect(videoA).toBeVisible();
-  await page.locator('.player-stage').hover();
-  const cancelMuteButton = page
-    .locator('.player-stage')
-    .getByRole('button', { name: '取消静音', exact: true });
-  if ((await cancelMuteButton.count()) > 0) {
-    await cancelMuteButton.click();
-  }
-  await expect
-    .poll(async () =>
-      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
-    )
-    .toBe(false);
+  const rightA = page.locator('.lms-panel-right');
+  const selfCardA = page.locator('.lms-voice-card-self');
+  await expect(rightA.getByLabel('回声消除 AEC', { exact: true })).toBeChecked();
+  await expect(rightA.getByLabel('降噪 NS', { exact: true })).toBeChecked();
+  await expect(rightA.getByLabel('自动增益 AGC', { exact: true })).toBeChecked();
 
-  await consoleA
-    .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
-    .click();
-  await expect(consoleA.locator('.linkmic-rtc-status')).toContainText('已连接', {
-    timeout: 20_000,
-  });
-  await expect(consoleA.getByLabel('回声消除 AEC', { exact: true })).toBeChecked();
-  await expect(consoleA.getByLabel('降噪 NS', { exact: true })).toBeChecked();
-  await expect(consoleA.getByLabel('自动增益 AGC', { exact: true })).toBeChecked();
-
-  const micButtonA = consoleA.getByRole('button', {
-    name: '麦克风上麦',
-    exact: true,
-  });
-  await expect(micButtonA).toBeVisible();
-  await micButtonA.click();
-  await expect(consoleA).toContainText('麦克风实时采集', { timeout: 20_000 });
-  await expect(
-    consoleA.getByRole('button', { name: '停止麦克风', exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText('麦克风上麦中，已自动静音直播画面防回声', { exact: true }),
-  ).toBeVisible();
-  await expect
-    .poll(async () =>
-      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
-    )
-    .toBe(true);
-
-  const deviceSelectA = consoleA.getByLabel('选择麦克风设备', { exact: true });
+  const deviceSelectA = rightA.getByLabel('选择麦克风设备', { exact: true });
   await expect(deviceSelectA).toBeVisible();
   await expect
     .poll(async () => deviceSelectA.locator('option').count(), {
@@ -1310,9 +1238,21 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
     })
     .toBeGreaterThan(1);
 
-  const localMeterA = consoleA.locator(
-    '.linkmic-member-row.is-self [role="meter"]',
+  const micButtonA = rightA.getByRole('button', {
+    name: '麦克风上麦',
+    exact: true,
+  });
+  await expect(micButtonA).toBeVisible();
+  await micButtonA.click();
+  await expect(selfCardA.locator('.lms-voice-state')).toContainText(
+    '麦克风实时采集',
+    { timeout: 20_000 },
   );
+  await expect(
+    rightA.getByRole('button', { name: '停止麦克风', exact: true }),
+  ).toBeVisible();
+
+  const localMeterA = selfCardA.getByRole('meter');
   await expect
     .poll(
       async () => Number((await localMeterA.getAttribute('aria-valuenow')) ?? '0'),
@@ -1320,88 +1260,189 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
     )
     .toBeGreaterThan(0);
 
-  const monitorButtonA = consoleA.getByRole('button', {
+  const monitorButtonA = rightA.getByRole('button', {
     name: '本地监听开/关',
     exact: true,
   });
   await expect(monitorButtonA).toHaveAttribute('aria-pressed', 'false');
   await expect(
-    consoleA.getByText('麦克风默认关耳返防啸叫，戴耳机可开启本地监听试音', {
+    rightA.getByText('麦克风默认关耳返防啸叫，戴耳机可开启试音', {
       exact: true,
     }),
   ).toBeVisible();
   await monitorButtonA.click();
   await expect(monitorButtonA).toHaveAttribute('aria-pressed', 'true');
 
-  await consoleA.getByRole('button', { name: '闭麦', exact: true }).click();
-  await expect(consoleA.locator('.linkmic-member-row.is-self')).toContainText(
-    '已闭麦',
-  );
+  await rightA.getByRole('button', { name: '闭麦', exact: true }).click();
+  await expect(selfCardA.locator('.lms-voice-state')).toContainText('已闭麦');
   await expect(localMeterA).toHaveAttribute('aria-valuenow', '0');
-  await expect(consoleA.getByRole('button', { name: '开麦', exact: true })).toBeVisible();
-  await consoleA.getByRole('button', { name: '开麦', exact: true }).click();
-  await expect(consoleA.getByRole('button', { name: '闭麦', exact: true })).toBeVisible();
+  await expect(
+    rightA.getByRole('button', { name: '开麦', exact: true }),
+  ).toBeVisible();
+  await rightA.getByRole('button', { name: '开麦', exact: true }).click();
+  await expect(
+    rightA.getByRole('button', { name: '闭麦', exact: true }),
+  ).toBeVisible();
 
-  // Window B connects to LiveKit and publishes real microphone audio.
+  // Window B publishes real microphone audio.
   await pageB.bringToFront();
-  await consoleB
-    .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
-    .click();
-  await expect(consoleB.locator('.linkmic-rtc-status')).toContainText('已连接', {
-    timeout: 20_000,
-  });
-  await consoleB
+  const rightB = pageB.locator('.lms-panel-right');
+  const selfCardB = pageB.locator('.lms-voice-card-self');
+  await rightB
     .getByRole('button', { name: '麦克风上麦', exact: true })
     .click();
-  await expect(consoleB).toContainText('麦克风实时采集', { timeout: 20_000 });
+  await expect(selfCardB.locator('.lms-voice-state')).toContainText(
+    '麦克风实时采集',
+    { timeout: 20_000 },
+  );
   await expect(
-    consoleB.getByRole('button', { name: '停止麦克风', exact: true }),
+    rightB.getByRole('button', { name: '停止麦克风', exact: true }),
   ).toBeVisible();
 
   // Both windows really subscribe to each other's LiveKit microphone tracks.
   await page.bringToFront();
+  const audioA = page.locator('audio[data-linkmic-identity="guest_peer2"]');
+  await expect(audioA).toHaveCount(1, { timeout: 25_000 });
+  const remoteCardA = page.locator(
+    '.lms-voice-card-remote[data-remote-identity="guest_peer2"]',
+  );
+  await expect(remoteCardA).toBeVisible();
+  await expect(remoteCardA).toContainText('远端成员 · guest_peer2');
+  await expect(remoteCardA).toContainText('正在接收远端音频');
   await expect(
-    page.locator('audio[data-linkmic-identity="guest_peer2"]'),
-  ).toHaveCount(1, { timeout: 25_000 });
-  await expect(
-    consoleA.getByText('远端连麦成员（1）', { exact: true }),
+    page.locator('.lms-playback-bar.is-ok, .lms-playback-bar.is-warning'),
   ).toBeVisible();
-  await expect(
-    consoleA
-      .locator('.linkmic-member-row:not(.is-self)')
-      .filter({ hasText: 'guest_peer2' }),
-  ).toBeVisible();
+  const warningA = page.locator('.lms-playback-bar.is-warning');
+  if ((await warningA.count()) > 0) {
+    await warningA
+      .getByRole('button', { name: '点击开启远端声音', exact: true })
+      .click();
+  }
+  await expect(page.locator('.lms-playback-bar.is-ok')).toContainText(
+    '远端语音输出正常 · 已解锁自动播放',
+  );
+  await expect
+    .poll(
+      async () =>
+        audioA.evaluate((element) => (element as HTMLAudioElement).paused),
+      { timeout: 15_000 },
+    )
+    .toBe(false);
+  await expect
+    .poll(
+      async () =>
+        audioA.evaluate((element) => (element as HTMLAudioElement).muted),
+      { timeout: 15_000 },
+    )
+    .toBe(false);
+  await expect
+    .poll(
+      async () =>
+        audioA.evaluate((element) => (element as HTMLAudioElement).volume),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        Number(
+          await page.locator('[data-linkmic-diagnostic="subscribed-tracks"]').innerText(),
+        ),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(
+      async () =>
+        Number(
+          await page.locator('[data-linkmic-diagnostic="inbound-packets"]').innerText(),
+        ),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        Number(
+          await page.locator('[data-linkmic-diagnostic="outbound-packets"]').innerText(),
+        ),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
 
   await pageB.bringToFront();
-  await expect(pageB.locator('audio[data-linkmic-identity="guest"]')).toHaveCount(
-    1,
-    { timeout: 25_000 },
+  const audioB = pageB.locator('audio[data-linkmic-identity="guest"]');
+  await expect(audioB).toHaveCount(1, { timeout: 25_000 });
+  const remoteCardB = pageB.locator(
+    '.lms-voice-card-remote[data-remote-identity="guest"]',
   );
+  await expect(remoteCardB).toBeVisible();
+  await expect(remoteCardB).toContainText('远端成员 · guest');
+  await expect(remoteCardB).toContainText('正在接收远端音频');
   await expect(
-    consoleB.getByText('远端连麦成员（1）', { exact: true }),
+    pageB.locator('.lms-playback-bar.is-ok, .lms-playback-bar.is-warning'),
   ).toBeVisible();
-  await expect(
-    consoleB
-      .locator('.linkmic-member-row:not(.is-self)')
-      .filter({ hasText: 'guest' }),
-  ).toBeVisible();
+  const warningB = pageB.locator('.lms-playback-bar.is-warning');
+  if ((await warningB.count()) > 0) {
+    await warningB
+      .getByRole('button', { name: '点击开启远端声音', exact: true })
+      .click();
+  }
+  await expect(pageB.locator('.lms-playback-bar.is-ok')).toContainText(
+    '远端语音输出正常 · 已解锁自动播放',
+  );
+  await expect
+    .poll(
+      async () =>
+        audioB.evaluate((element) => (element as HTMLAudioElement).paused),
+      { timeout: 15_000 },
+    )
+    .toBe(false);
+  await expect
+    .poll(
+      async () =>
+        audioB.evaluate((element) => (element as HTMLAudioElement).muted),
+      { timeout: 15_000 },
+    )
+    .toBe(false);
+  await expect
+    .poll(
+      async () =>
+        audioB.evaluate((element) => (element as HTMLAudioElement).volume),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        Number(
+          await pageB.locator('[data-linkmic-diagnostic="inbound-packets"]').innerText(),
+        ),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(
+      async () =>
+        Number(
+          await pageB.locator('[data-linkmic-diagnostic="outbound-packets"]').innerText(),
+        ),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0);
 
-  // Window A stops microphone: capture stops, button resets, player unmutes.
+  // Window A stops microphone capture.
   await page.bringToFront();
-  await consoleA
+  await rightA
     .getByRole('button', { name: '停止麦克风', exact: true })
     .click();
   await expect(
-    consoleA.getByRole('button', { name: '麦克风上麦', exact: true }),
+    rightA.getByRole('button', { name: '麦克风上麦', exact: true }),
   ).toBeVisible({ timeout: 15_000 });
-  await expect(consoleA).not.toContainText('麦克风实时采集', {
+  await expect(selfCardA.locator('.lms-voice-state')).toHaveText('待采集', {
     timeout: 15_000,
   });
-  await expect
-    .poll(async () =>
-      videoA.evaluate((element) => (element as HTMLVideoElement).muted),
-    )
-    .toBe(false);
+  expect(await page.locator('body').innerText()).not.toContain('循环播放');
 
   // Leave both windows and verify PostgreSQL activeMicUids are released.
   const leaveResponsePromiseA = page.waitForResponse((response) => {
@@ -1416,7 +1457,7 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
       response.request().method() === 'GET'
     );
   });
-  await consoleA
+  await leftA
     .getByRole('button', { name: '下麦并断开', exact: true })
     .click();
   const leaveResponseA = await leaveResponsePromiseA;
@@ -1426,7 +1467,8 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   };
   expect(leavePayloadA.activeMicUids ?? []).not.toContain('guest');
   expect((await leaveRefreshEnterPromiseA).status()).toBe(200);
-  await expect(queueA.locator('.linkmic-console')).toHaveCount(0);
+  await expect(page.locator('.lms-status-pill')).toContainText('LiveKit 状态：未连接');
+  await expect(leftA.locator('.seat-list')).not.toContainText('夜航星');
 
   await pageB.bringToFront();
   const leaveResponsePromiseB = pageB.waitForResponse((response) => {
@@ -1441,7 +1483,7 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
       response.request().method() === 'GET'
     );
   });
-  await consoleB
+  await leftB
     .getByRole('button', { name: '下麦并断开', exact: true })
     .click();
   const leaveResponseB = await leaveResponsePromiseB;
@@ -1451,7 +1493,8 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   };
   expect(leavePayloadB.activeMicUids ?? []).not.toContain('guest_peer2');
   expect((await leaveRefreshEnterPromiseB).status()).toBe(200);
-  await expect(queueB.locator('.linkmic-console')).toHaveCount(0);
+  await expect(pageB.locator('.lms-status-pill')).toContainText('LiveKit 状态：未连接');
+  await expect(leftB.locator('.seat-list')).not.toContainText('夜航星');
 
   const afterLeaveAll = await fetchEnterRoom(request, roomId);
   expect(afterLeaveAll.status).toBe(200);
@@ -1541,6 +1584,18 @@ test('场景 9：直播间零假数据 + 真实弹幕/充值/送礼/PG 贡献榜
   await expect(page.locator('.balance-chip')).toContainText(
     `余额 ¥${(initialBalance / 100).toFixed(2)}`,
   );
+  // Pure live watching UI: only chat/rank tabs and a cyan entry to the studio.
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await expect(page.getByRole('tab', { name: '实时聊天', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '贡献榜', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '连麦队列', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '申请连麦', exact: true })).toHaveCount(0);
+  const linkMicEntry = page.getByRole('button', {
+    name: '进入连麦测试室',
+    exact: true,
+  });
+  await expect(linkMicEntry).toBeVisible();
+  await expect(linkMicEntry).toHaveClass(/btn-cyan-outline/);
 
   const pageText = await page.locator('body').innerText();
   for (const forbidden of [

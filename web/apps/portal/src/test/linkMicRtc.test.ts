@@ -99,6 +99,38 @@ class FakeNode {
   }
 }
 
+class FakeBufferSourceNode extends FakeNode {
+  buffer: unknown = null;
+  loop = true;
+  onended: (() => void) | null = null;
+  started = false;
+  stopped = false;
+  private readonly log: string[] | undefined;
+
+  constructor(log?: string[]) {
+    super();
+    this.log = log;
+  }
+
+  start(_offset?: number): void {
+    this.started = true;
+    this.log?.push('start');
+  }
+
+  stop(): void {
+    this.stopped = true;
+  }
+}
+
+class FakeMediaStreamDestinationNode extends FakeNode {
+  stream: FakeMediaStream;
+
+  constructor(stream: FakeMediaStream) {
+    super();
+    this.stream = stream;
+  }
+}
+
 class FakeAnalyserNode extends FakeNode {
   fftSize = 2048;
   samples: number[] = [];
@@ -126,6 +158,10 @@ class FakeAudioContext {
   sources: FakeSourceNode[] = [];
   analysers: FakeAnalyserNode[] = [];
   gains: FakeGainNode[] = [];
+  bufferSources: FakeBufferSourceNode[] = [];
+  destinations: FakeMediaStreamDestinationNode[] = [];
+  resumeCalls = 0;
+  eventLog: string[] = [];
   closed = false;
 
   createMediaStreamSource(_stream: MediaStream): MediaStreamAudioSourceNode {
@@ -146,7 +182,41 @@ class FakeAudioContext {
     return gain as unknown as GainNode;
   }
 
+  createBufferSource(): AudioBufferSourceNode {
+    const source = new FakeBufferSourceNode(this.eventLog);
+    this.bufferSources.push(source);
+    return source as unknown as AudioBufferSourceNode;
+  }
+
+  createMediaStreamDestination(): MediaStreamAudioDestinationNode {
+    const streamTrack = {
+      kind: 'audio',
+      id: 'fake-destination-track',
+      label: 'fake-destination',
+      enabled: true,
+      muted: false,
+      readyState: 'live',
+      stop: () => undefined,
+      getConstraints: () => ({}),
+      getSettings: () => ({}),
+      getCapabilities: () => ({}),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const destination = new FakeMediaStreamDestinationNode(
+      new FakeMediaStream([streamTrack]),
+    );
+    this.destinations.push(destination);
+    return destination as unknown as MediaStreamAudioDestinationNode;
+  }
+
+  async decodeAudioData(_buffer: ArrayBuffer): Promise<AudioBuffer> {
+    return { duration: 1 } as AudioBuffer;
+  }
+
   resume(): Promise<void> {
+    this.resumeCalls += 1;
+    this.eventLog.push('resume');
     return Promise.resolve();
   }
 
@@ -243,6 +313,12 @@ function createFakeRoom(identity = 'guest', audioLevel = 0) {
     state: ConnectionState.Connected,
     remoteParticipants: new Map<string, unknown>(),
     localParticipant,
+    canPlaybackAudio: false,
+    startAudioCalls: 0,
+    startAudio: async () => {
+      room.startAudioCalls += 1;
+      room.canPlaybackAudio = true;
+    },
     published: [] as Array<{ track: unknown; options: unknown }>,
     unpublished: [] as Array<{ track: unknown; stopOnUnpublish: unknown }>,
     disconnectCalls: 0,
@@ -254,6 +330,83 @@ function createFakeRoom(identity = 'guest', audioLevel = 0) {
     },
   };
   return room;
+}
+
+class FakeAudioElement {
+  autoplay = false;
+  controls = true;
+  muted = true;
+  volume = 0;
+  playsInline = false;
+  paused = true;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  playCalls = 0;
+  removeCalls = 0;
+  playHandler: (() => Promise<void>) | null = null;
+
+  play(): Promise<void> {
+    this.playCalls += 1;
+    if (this.playHandler) {
+      return this.playHandler();
+    }
+    this.paused = false;
+    return Promise.resolve();
+  }
+
+  remove(): void {
+    this.removeCalls += 1;
+  }
+}
+
+function createFakeRemoteTrack(
+  identity: string,
+  element: FakeAudioElement,
+  options: {
+    stats?: Map<string, unknown>;
+    onDetach?: () => void;
+  } = {},
+) {
+  const mediaStreamTrack = {
+    kind: 'audio',
+    id: `remote-track-${identity}`,
+    label: `remote-${identity}`,
+    enabled: true,
+    muted: false,
+    readyState: 'live',
+    stop: () => undefined,
+    getConstraints: () => ({}),
+    getSettings: () => ({}),
+    getCapabilities: () => ({}),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  };
+  return {
+    kind: 'audio',
+    sid: `sid-${identity}`,
+    mediaStreamTrack,
+    attach: () => element,
+    detach: () => {
+      options.onDetach?.();
+    },
+    getRTCStatsReport: async () => options.stats,
+  };
+}
+
+function installFakeDocument(): {
+  appended: FakeAudioElement[];
+  restore: () => void;
+} {
+  const appended: FakeAudioElement[] = [];
+  const restore = installGlobal('document', {
+    body: {
+      appendChild: (element: FakeAudioElement) => {
+        appended.push(element);
+        return element;
+      },
+    },
+  });
+  return { appended, restore };
 }
 
 interface ControllerInternals {
@@ -273,6 +426,20 @@ interface ControllerInternals {
   selectedDeviceId: string;
   monitorEnabled: boolean;
   localMuted: boolean;
+  remoteAudioElements: Map<string, FakeAudioElement>;
+  remoteAudioTracks: Map<string, ReturnType<typeof createFakeRemoteTrack>>;
+  remoteAnalysers: Map<
+    string,
+    { identity: string; source: FakeSourceNode; analyser: FakeAnalyserNode }
+  >;
+  attachRemoteAudio: (
+    track: ReturnType<typeof createFakeRemoteTrack>,
+    publication: { trackSid: string; source?: string },
+    participant: { identity: string; name?: string },
+  ) => void;
+  detachRemoteAudio: (trackSid: string) => void;
+  clearRemoteAudio: () => void;
+  sampleRtcStats: () => Promise<void>;
 }
 
 test('idle snapshot exposes full microphone defaults and guest identity helpers', () => {
@@ -285,6 +452,16 @@ test('idle snapshot exposes full microphone defaults and guest identity helpers'
   assert.deepEqual(idle.audioInputDevices, []);
   assert.equal(idle.selectedDeviceId, '');
   assert.equal(idle.monitorEnabled, false);
+  assert.equal(idle.canPlaybackAudio, true);
+  assert.equal(idle.remoteVolume, 1);
+  assert.equal(idle.subscribedAudioTracks, 0);
+  assert.equal(idle.outboundAudioPackets, 0);
+  assert.equal(idle.inboundAudioPackets, 0);
+  assert.equal(idle.inboundAudioBytes, 0);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(idle, 'fileLoopEnabled'),
+    false,
+  );
 
   assert.equal(resolveLinkMicGuestId(undefined), 'guest');
   assert.equal(resolveLinkMicGuestId(''), 'guest');
@@ -614,4 +791,289 @@ test('microphone local level falls back to participant level when analyser has n
   await controller.setMuted(true);
   snapshot = controller.getSnapshot();
   assert.equal(snapshot.localLevel, 0);
+});
+
+test('publishAudioFile is always one-shot, resumes AudioContext before start and auto-stops on ended', async () => {
+  const mediaMock = createMediaDevicesMock([]);
+  const restoreWindow = installGlobal(
+    'window',
+    createWindowMock(mediaMock.mediaDevices),
+  );
+  const restoreAudioContext = installGlobal('AudioContext', FakeAudioContext);
+  const restoreMediaStream = installGlobal('MediaStream', FakeMediaStream);
+  try {
+    const controller = new LinkMicRtcController({
+      roomName: 'lk_file',
+      token: 'token',
+    });
+    const internals = controller as unknown as ControllerInternals;
+    const room = createFakeRoom();
+    internals.room = room;
+
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4])], {
+      type: 'audio/wav',
+    });
+    await controller.publishAudioFile(blob, 'single-shot.wav');
+
+    const audioContext = internals.audioContext;
+    assert.ok(audioContext);
+    assert.equal(audioContext.bufferSources.length, 1);
+    const source = audioContext.bufferSources[0];
+    assert.ok(source);
+    assert.equal(source.loop, false);
+    assert.equal(source.started, true);
+    assert.equal(typeof source.onended, 'function');
+    const lastResumeIndex = audioContext.eventLog.lastIndexOf('resume');
+    const startIndex = audioContext.eventLog.indexOf('start');
+    assert.ok(lastResumeIndex >= 0);
+    assert.ok(startIndex > lastResumeIndex);
+    assert.ok(audioContext.resumeCalls >= 2);
+
+    let snapshot = controller.getSnapshot();
+    assert.equal(snapshot.publishingSource, 'file');
+    assert.equal(snapshot.publishingLabel, 'single-shot.wav');
+    assert.equal(room.published.length, 1);
+    assert.equal(room.unpublished.length, 0);
+
+    // Playback finishing must unpublish and clear the file state.
+    source.onended?.();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    snapshot = controller.getSnapshot();
+    assert.equal(room.unpublished.length, 1);
+    assert.equal(room.unpublished[0]?.track, room.published[0]?.track);
+    assert.equal(room.unpublished[0]?.stopOnUnpublish, true);
+    assert.equal(snapshot.publishingSource, 'none');
+    assert.equal(snapshot.publishingLabel, '');
+    assert.equal(source.stopped, true);
+
+    await controller.disconnect();
+  } finally {
+    restoreWindow();
+    restoreAudioContext();
+    restoreMediaStream();
+  }
+});
+
+test('remote audio playback detects autoplay block, unlocks, syncs volume, fuses analyser level and never routes to destination', async () => {
+  const mediaMock = createMediaDevicesMock([]);
+  const restoreWindow = installGlobal(
+    'window',
+    createWindowMock(mediaMock.mediaDevices),
+  );
+  const restoreAudioContext = installGlobal('AudioContext', FakeAudioContext);
+  const restoreMediaStream = installGlobal('MediaStream', FakeMediaStream);
+  const fakeDocument = installFakeDocument();
+  try {
+    const controller = new LinkMicRtcController({
+      roomName: 'lk_remote',
+      token: 'token',
+    });
+    const internals = controller as unknown as ControllerInternals;
+    const room = createFakeRoom();
+    internals.room = room;
+
+    const element = new FakeAudioElement();
+    element.playHandler = () =>
+      Promise.reject(
+        Object.assign(new Error('play() failed: user gesture required'), {
+          name: 'NotAllowedError',
+        }),
+      );
+    let detachCalls = 0;
+    const stats = new Map<string, unknown>([
+      [
+        'in-audio',
+        {
+          type: 'inbound-rtp',
+          kind: 'audio',
+          packetsReceived: 321,
+          bytesReceived: 4567,
+        },
+      ],
+    ]);
+    const remoteTrack = createFakeRemoteTrack('guest_peer2', element, {
+      stats,
+      onDetach: () => {
+        detachCalls += 1;
+      },
+    });
+    const participant = {
+      identity: 'guest_peer2',
+      name: 'guest_peer2',
+      audioLevel: 0.1,
+      isSpeaking: false,
+      audioTrackPublications: new Map<string, unknown>([
+        ['sid-guest_peer2', { isSubscribed: true, isMuted: false }],
+      ]),
+    };
+    room.remoteParticipants.set('guest_peer2', participant);
+
+    internals.attachRemoteAudio(
+      remoteTrack,
+      { trackSid: 'sid-guest_peer2', source: 'microphone' },
+      participant,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(fakeDocument.appended.length, 1);
+    assert.equal(element.autoplay, true);
+    assert.equal(element.muted, false);
+    assert.equal(element.volume, 1);
+    assert.equal(element.playsInline, true);
+    assert.equal(element.controls, false);
+    assert.equal(element.dataset.linkmicIdentity, 'guest_peer2');
+    assert.equal(element.playCalls, 1);
+
+    let snapshot = controller.getSnapshot();
+    assert.equal(snapshot.canPlaybackAudio, false);
+    assert.equal(snapshot.subscribedAudioTracks, 1);
+    assert.equal(snapshot.remoteMembers.length, 1);
+    const audioContext = internals.audioContext;
+    assert.ok(audioContext);
+    assert.equal(audioContext.analysers.length, 1);
+    const analyser = audioContext.analysers[0];
+    const sourceNode = audioContext.sources[0];
+    assert.ok(analyser);
+    assert.ok(sourceNode);
+    assert.equal(sourceNode.connectedTo[0], analyser);
+    // Read-only metering: remote analyser must never connect to destination.
+    assert.equal(analyser.connectedTo.length, 0);
+    assert.equal(sourceNode.connectedTo.includes(audioContext.destination), false);
+
+    analyser.samples = [0.5, -0.5, 0.5, -0.5];
+    snapshot = controller.getSnapshot();
+    assert.equal(snapshot.remoteMembers[0]?.audioLevel, 50);
+    assert.equal(snapshot.remoteLevel, 50);
+
+    // A real user-gesture unlock resumes audio, calls startAudio and plays all elements.
+    element.playHandler = null;
+    const unlocked = await controller.unlockAudioPlayback();
+    assert.equal(unlocked, true);
+    assert.equal(room.startAudioCalls, 1);
+    assert.ok(audioContext.resumeCalls >= 1);
+    assert.equal(element.paused, false);
+    assert.equal(element.muted, false);
+    assert.equal(element.volume, 1);
+    snapshot = controller.getSnapshot();
+    assert.equal(snapshot.canPlaybackAudio, true);
+
+    controller.setRemoteVolume(0.35);
+    snapshot = controller.getSnapshot();
+    assert.equal(snapshot.remoteVolume, 0.35);
+    assert.equal(element.volume, 0.35);
+    controller.setRemoteVolume(2);
+    assert.equal(controller.getSnapshot().remoteVolume, 1);
+    assert.equal(element.volume, 1);
+    controller.setRemoteVolume(-1);
+    assert.equal(controller.getSnapshot().remoteVolume, 0);
+    assert.equal(element.volume, 0);
+    controller.setRemoteVolume(0.6);
+    assert.equal(controller.getSnapshot().remoteVolume, 0.6);
+    assert.equal(element.volume, 0.6);
+
+    internals.detachRemoteAudio('sid-guest_peer2');
+    assert.equal(element.removeCalls, 1);
+    assert.equal(detachCalls, 1);
+    assert.ok(sourceNode.disconnectCalls > 0);
+    assert.ok(analyser.disconnectCalls > 0);
+    assert.equal(internals.remoteAnalysers.size, 0);
+    assert.equal(internals.remoteAudioElements.size, 0);
+    assert.equal(internals.remoteAudioTracks.size, 0);
+
+    await controller.disconnect();
+  } finally {
+    fakeDocument.restore();
+    restoreWindow();
+    restoreAudioContext();
+    restoreMediaStream();
+  }
+});
+
+test('RTC stats sampling aggregates real outbound and inbound audio packet counters', async () => {
+  const controller = new LinkMicRtcController({
+    roomName: 'lk_stats',
+    token: 'token',
+  });
+  const internals = controller as unknown as ControllerInternals;
+  const room = createFakeRoom();
+  internals.room = room;
+
+  let outboundReport = new Map<string, unknown>([
+    [
+      'out-audio',
+      { type: 'outbound-rtp', kind: 'audio', packetsSent: 120 },
+    ],
+    [
+      'out-video',
+      { type: 'outbound-rtp', kind: 'video', packetsSent: 999 },
+    ],
+  ]);
+  let inboundReport = new Map<string, unknown>([
+    [
+      'in-audio',
+      {
+        type: 'inbound-rtp',
+        mediaType: 'audio',
+        packetsReceived: 80,
+        bytesReceived: 4096,
+      },
+    ],
+    [
+      'in-video',
+      {
+        type: 'inbound-rtp',
+        kind: 'video',
+        packetsReceived: 777,
+        bytesReceived: 99999,
+      },
+    ],
+  ]);
+  const outboundTrack = {
+    getRTCStatsReport: async () => outboundReport,
+  };
+  const inboundTrack = {
+    getRTCStatsReport: async () => inboundReport,
+  };
+  (
+    room.localParticipant.audioTrackPublications as Map<string, unknown>
+  ).set('pub-1', { audioTrack: outboundTrack });
+  (
+    internals.remoteAudioTracks as Map<string, unknown>
+  ).set('remote-1', inboundTrack);
+
+  await internals.sampleRtcStats();
+  let snapshot = controller.getSnapshot();
+  assert.equal(snapshot.outboundAudioPackets, 120);
+  assert.equal(snapshot.inboundAudioPackets, 80);
+  assert.equal(snapshot.inboundAudioBytes, 4096);
+
+  outboundReport = new Map<string, unknown>([
+    [
+      'out-audio',
+      { type: 'outbound-rtp', kind: 'audio', packetsSent: 240 },
+    ],
+  ]);
+  inboundReport = new Map<string, unknown>([
+    [
+      'in-audio',
+      {
+        type: 'inbound-rtp',
+        mediaType: 'audio',
+        packetsReceived: 160,
+        bytesReceived: 8192,
+      },
+    ],
+  ]);
+  await internals.sampleRtcStats();
+  snapshot = controller.getSnapshot();
+  assert.equal(snapshot.outboundAudioPackets, 240);
+  assert.equal(snapshot.inboundAudioPackets, 160);
+  assert.equal(snapshot.inboundAudioBytes, 8192);
+
+  await controller.disconnect();
+  snapshot = controller.getSnapshot();
+  assert.equal(snapshot.outboundAudioPackets, 0);
+  assert.equal(snapshot.inboundAudioPackets, 0);
+  assert.equal(snapshot.inboundAudioBytes, 0);
 });

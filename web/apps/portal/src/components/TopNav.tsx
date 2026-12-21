@@ -25,6 +25,8 @@ function brandFor(route: RouteMatch): { title: string; suffix: string } {
       return { title: 'CINEVAULT', suffix: '' };
     case 'live':
     case 'liveRoom':
+    case 'linkMic':
+    case 'linkMicRoom':
       return { title: 'LIVE STREAM', suffix: '' };
     case 'upload':
       return { title: 'STREAMING', suffix: '创作中心' };

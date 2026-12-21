@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NAV_ITEMS,
+  buildLinkMicPath,
   buildLivePath,
   buildVodPath,
   isNavItemActive,
@@ -57,6 +58,20 @@ test('matchRoute resolves static and dynamic routes', () => {
   assert.equal(matchRoute('/studio/upload').name, 'upload');
   assert.equal(matchRoute('/studio/live').name, 'liveStudio');
   assert.equal(matchRoute('/monitor/qoe').name, 'qoe');
+  const linkMic = matchRoute('/link-mic');
+  assert.equal(linkMic.name, 'linkMic');
+  assert.deepEqual(linkMic.params, {});
+  const linkMicRoom = matchRoute('/link-mic/room_882941/', '?micUid=guest_peer2');
+  assert.equal(linkMicRoom.name, 'linkMicRoom');
+  assert.equal(linkMicRoom.pathname, '/link-mic/room_882941');
+  assert.equal(linkMicRoom.params.roomId, 'room_882941');
+  assert.equal(linkMicRoom.query.micUid, 'guest_peer2');
+  const encodedLinkMic = matchRoute('/link-mic/room%20one');
+  assert.equal(encodedLinkMic.name, 'linkMicRoom');
+  assert.equal(encodedLinkMic.params.roomId, 'room one');
+  const malformedLinkMic = matchRoute('/link-mic/%E0%A4%A');
+  assert.equal(malformedLinkMic.name, 'linkMicRoom');
+  assert.equal(malformedLinkMic.params.roomId, '%E0%A4%A');
   assert.equal(matchRoute('/unknown/path').name, 'notFound');
   assert.equal(matchRoute('').name, 'home');
 });
@@ -97,10 +112,38 @@ test('buildLivePath and buildVodPath generate stable URLs', () => {
   );
 });
 
+test('buildLinkMicPath generates studio root, room and guest invite URLs', () => {
+  assert.equal(buildLinkMicPath(), '/link-mic');
+  assert.equal(buildLinkMicPath(''), '/link-mic');
+  assert.equal(buildLinkMicPath('   '), '/link-mic');
+  assert.equal(buildLinkMicPath('room_882941'), '/link-mic/room_882941');
+  assert.equal(buildLinkMicPath('room/with space'), '/link-mic/room%2Fwith%20space');
+  assert.equal(
+    buildLinkMicPath('room_882941', 'guest_peer2'),
+    '/link-mic/room_882941?micUid=guest_peer2',
+  );
+  assert.equal(
+    buildLinkMicPath('room_882941', ''),
+    '/link-mic/room_882941',
+  );
+  assert.equal(
+    buildLinkMicPath('room_882941', '   '),
+    '/link-mic/room_882941',
+  );
+  assert.equal(
+    buildLinkMicPath('room_882941', 'guest a/b'),
+    '/link-mic/room_882941?micUid=guest%20a%2Fb',
+  );
+  // guestId without roomId cannot form a room-scoped invite URL.
+  assert.equal(buildLinkMicPath(undefined, 'guest_peer2'), '/link-mic');
+});
+
 test('resolveNavSection maps routes to navigation sections', () => {
   assert.equal(resolveNavSection('home'), 'home');
   assert.equal(resolveNavSection('live'), 'live');
   assert.equal(resolveNavSection('liveRoom'), 'live');
+  assert.equal(resolveNavSection('linkMic'), 'linkMic');
+  assert.equal(resolveNavSection('linkMicRoom'), 'linkMic');
   assert.equal(resolveNavSection('vod'), 'vod');
   assert.equal(resolveNavSection('vodDetail'), 'vod');
   assert.equal(resolveNavSection('history'), 'history');
@@ -111,11 +154,16 @@ test('resolveNavSection maps routes to navigation sections', () => {
 });
 
 test('NAV_ITEMS and isNavItemActive cover all sections', () => {
-  assert.equal(NAV_ITEMS.length, 7);
+  assert.equal(NAV_ITEMS.length, 8);
   assert.deepEqual(
     NAV_ITEMS.map((item) => item.section),
-    ['home', 'live', 'vod', 'history', 'upload', 'liveStudio', 'qoe'],
+    ['home', 'live', 'linkMic', 'vod', 'history', 'upload', 'liveStudio', 'qoe'],
   );
+  const liveIndex = NAV_ITEMS.findIndex((item) => item.section === 'live');
+  const linkMicIndex = NAV_ITEMS.findIndex((item) => item.section === 'linkMic');
+  assert.equal(linkMicIndex, liveIndex + 1);
+  assert.equal(NAV_ITEMS[linkMicIndex]?.label, '连麦测试');
+  assert.equal(NAV_ITEMS[linkMicIndex]?.to, '/link-mic');
   const vodIndex = NAV_ITEMS.findIndex((item) => item.section === 'vod');
   const historyIndex = NAV_ITEMS.findIndex((item) => item.section === 'history');
   const uploadIndex = NAV_ITEMS.findIndex((item) => item.section === 'upload');
@@ -128,6 +176,14 @@ test('NAV_ITEMS and isNavItemActive cover all sections', () => {
     (item) => item.label,
   );
   assert.deepEqual(activeLabels, ['直播']);
+
+  const linkMicRoute = matchRoute('/link-mic/room_1');
+  const linkMicActiveLabels = NAV_ITEMS.filter((item) =>
+    isNavItemActive(item, linkMicRoute),
+  ).map((item) => item.label);
+  assert.deepEqual(linkMicActiveLabels, ['连麦测试']);
+  assert.equal(isNavItemActive(NAV_ITEMS[linkMicIndex]!, matchRoute('/link-mic')), true);
+  assert.equal(isNavItemActive(NAV_ITEMS[linkMicIndex]!, liveRoomRoute), false);
 
   const historyRoute = matchRoute('/history');
   assert.equal(isNavItemActive(NAV_ITEMS[historyIndex]!, historyRoute), true);

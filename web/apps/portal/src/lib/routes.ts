@@ -4,6 +4,8 @@ export type RouteName =
   | 'home'
   | 'live'
   | 'liveRoom'
+  | 'linkMic'
+  | 'linkMicRoom'
   | 'vod'
   | 'vodDetail'
   | 'history'
@@ -12,7 +14,15 @@ export type RouteName =
   | 'qoe'
   | 'notFound';
 
-export type NavSection = 'home' | 'live' | 'vod' | 'history' | 'upload' | 'liveStudio' | 'qoe';
+export type NavSection =
+  | 'home'
+  | 'live'
+  | 'linkMic'
+  | 'vod'
+  | 'history'
+  | 'upload'
+  | 'liveStudio'
+  | 'qoe';
 
 export interface RouteMatch {
   name: RouteName;
@@ -31,6 +41,7 @@ export interface NavItem {
 export const NAV_ITEMS: readonly NavItem[] = [
   { label: '首页', to: '/', section: 'home' },
   { label: '直播', to: '/live', section: 'live' },
+  { label: '连麦测试', to: '/link-mic', section: 'linkMic' },
   { label: '点播', to: '/vod', section: 'vod' },
   { label: '历史', to: '/history', section: 'history' },
   { label: '上传工作台', to: '/studio/upload', section: 'upload' },
@@ -82,6 +93,13 @@ export function matchRoute(pathname: string, search = ''): RouteMatch {
   if (liveMatch?.[1]) {
     return { ...base, name: 'liveRoom', params: { roomId: safeDecode(liveMatch[1]) } };
   }
+  if (normalized === '/link-mic') {
+    return { ...base, name: 'linkMic', params: {} };
+  }
+  const linkMicMatch = /^\/link-mic\/([^/]+)$/.exec(normalized);
+  if (linkMicMatch?.[1]) {
+    return { ...base, name: 'linkMicRoom', params: { roomId: safeDecode(linkMicMatch[1]) } };
+  }
   if (normalized === '/vod') {
     return { ...base, name: 'vod', params: {} };
   }
@@ -111,6 +129,19 @@ export function buildLivePath(roomId?: string): string {
   return `/live/${encodeURIComponent(roomId)}`;
 }
 
+export function buildLinkMicPath(roomId?: string, guestId?: string): string {
+  const id = typeof roomId === 'string' ? roomId.trim() : '';
+  if (id === '') {
+    return '/link-mic';
+  }
+  const base = `/link-mic/${encodeURIComponent(id)}`;
+  const guest = typeof guestId === 'string' ? guestId.trim() : '';
+  if (guest === '') {
+    return base;
+  }
+  return `${base}?micUid=${encodeURIComponent(guest)}`;
+}
+
 export function buildVodPath(videoId?: string, episode?: number, positionSec?: number): string {
   if (!videoId) {
     return '/vod';
@@ -136,6 +167,9 @@ export function resolveNavSection(name: RouteName): NavSection | null {
     case 'live':
     case 'liveRoom':
       return 'live';
+    case 'linkMic':
+    case 'linkMicRoom':
+      return 'linkMic';
     case 'vod':
     case 'vodDetail':
       return 'vod';

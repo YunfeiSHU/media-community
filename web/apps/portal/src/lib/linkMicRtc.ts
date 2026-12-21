@@ -4,10 +4,13 @@
  * Wraps `livekit-client` with:
  * - same-origin `/livekit-ws` signaling proxy resolution (overridable);
  * - automatic subscription + playback of remote link-mic audio tracks;
- * - real audio publishing from a looped local audio file / URL (via WebAudio
+ * - one-shot real audio publishing from a local audio file / URL (via WebAudio
  *   `AudioBufferSourceNode` -> `MediaStreamAudioDestinationNode` ->
  *   `LocalAudioTrack`) or the device microphone (3A controls + device hot
  *   switching + WebAudio analyser/monitor graph);
+ * - remote audio playback unlock, volume control and read-only analyser
+ *   metering (never routed to `AudioContext.destination`, avoiding echo);
+ * - real WebRTC RTP stats sampling through `track.getRTCStatsReport()`;
  * - local monitoring toggle (`GainNode` -> `AudioContext.destination`) with
  *   anti-feedback defaults for the microphone;
  * - mute/unmute and complete resource cleanup on disconnect.
@@ -71,7 +74,12 @@ export interface LinkMicRtcSnapshot {
   audioLevel: number;
   publishingSource: LinkMicPublishingSource;
   publishingLabel: string;
-  fileLoopEnabled: boolean;
+  canPlaybackAudio: boolean;
+  remoteVolume: number;
+  subscribedAudioTracks: number;
+  outboundAudioPackets: number;
+  inboundAudioPackets: number;
+  inboundAudioBytes: number;
   monitorEnabled: boolean;
   audioInputDevices: LinkMicAudioInputDevice[];
   selectedDeviceId: string;
@@ -111,6 +119,12 @@ interface PublishedMicrophoneState {
   label: string;
 }
 
+interface RemoteAnalyserEntry {
+  identity: string;
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+}
+
 type MicrophoneTrackFactory = (
   options: AudioCaptureOptions,
 ) => Promise<LocalAudioTrack>;
@@ -119,6 +133,7 @@ const LINK_MIC_GUEST_ID_PATTERN = /^guest(_[a-zA-Z0-9-]{1,32})?$/;
 const LINK_MIC_PEER_GUEST_ID_PATTERN = /^guest_[a-zA-Z0-9-]{1,32}$/;
 const MICROPHONE_MONITOR_GAIN = 0.85;
 const FILE_MONITOR_GAIN = 1;
+const RTC_STATS_SAMPLE_INTERVAL_MS = 1000;
 
 function clampLevel(value: number): number {
   if (!Number.isFinite(value)) {
@@ -176,6 +191,45 @@ function errorMessage(error: unknown): string {
     }
   }
   return '';
+}
+
+function isAutoplayBlockedError(error: unknown): boolean {
+  const name = errorName(error);
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return true;
+  }
+  const message = errorMessage(error);
+  return /NotAllowed|not allowed|autoplay|user gesture|play\(\) failed/i.test(message);
+}
+
+function iterateStatsReport(
+  report: RTCStatsReport | null | undefined,
+  visit: (record: Record<string, unknown>) => void,
+): void {
+  if (!report) {
+    return;
+  }
+  const maybeForEach = (
+    report as unknown as { forEach?: (callback: (value: unknown) => void) => void }
+  ).forEach;
+  if (typeof maybeForEach === 'function') {
+    maybeForEach.call(report, (value) => {
+      if (value && typeof value === 'object') {
+        visit(value as Record<string, unknown>);
+      }
+    });
+    return;
+  }
+  const iterable = report as unknown as {
+    [Symbol.iterator]?: () => Iterator<unknown>;
+  };
+  if (typeof iterable[Symbol.iterator] === 'function') {
+    for (const value of report as unknown as Iterable<unknown>) {
+      if (value && typeof value === 'object') {
+        visit(value as Record<string, unknown>);
+      }
+    }
+  }
 }
 
 function getMediaDevices(): MediaDevices | undefined {
@@ -329,7 +383,12 @@ export function createIdleLinkMicSnapshot(
     audioLevel: 0,
     publishingSource: 'none',
     publishingLabel: '',
-    fileLoopEnabled: true,
+    canPlaybackAudio: true,
+    remoteVolume: 1,
+    subscribedAudioTracks: 0,
+    outboundAudioPackets: 0,
+    inboundAudioPackets: 0,
+    inboundAudioBytes: 0,
     monitorEnabled: false,
     audioInputDevices: [],
     selectedDeviceId: '',
@@ -358,7 +417,11 @@ export class LinkMicRtcController {
   private monitorPreferenceTouched = false;
   private publishingSource: LinkMicPublishingSource = 'none';
   private publishingLabel = '';
-  private fileLoopEnabled = true;
+  private canPlaybackAudio = true;
+  private remoteVolume = 1;
+  private outboundAudioPackets = 0;
+  private inboundAudioPackets = 0;
+  private inboundAudioBytes = 0;
   private audioInputDevices: LinkMicAudioInputDevice[] = [];
   private selectedDeviceId = '';
   private audioProcessing: LinkMicAudioProcessingOptions = {
@@ -376,7 +439,9 @@ export class LinkMicRtcController {
   private micPublication: LocalTrackPublication | null = null;
   private remoteAudioElements = new Map<string, HTMLAudioElement>();
   private remoteAudioTracks = new Map<string, RemoteAudioTrack>();
+  private remoteAnalysers = new Map<string, RemoteAnalyserEntry>();
   private levelTimer: number | null = null;
+  private statsTimer: number | null = null;
   private connectPromise: Promise<void> | null = null;
 
   constructor(options: LinkMicRtcOptions) {
@@ -402,22 +467,32 @@ export class LinkMicRtcController {
     const connected = room?.state === ConnectionState.Connected;
     const localParticipant = connected ? room?.localParticipant : undefined;
     const remoteMembers: LinkMicRemoteMember[] = [];
+    let subscribedAudioTracks = 0;
     if (room) {
       for (const participant of room.remoteParticipants.values()) {
         const publications = Array.from(
           participant.audioTrackPublications.values(),
         );
         const hasAudio = publications.length > 0;
+        for (const publication of publications) {
+          if (publication.isSubscribed) {
+            subscribedAudioTracks += 1;
+          }
+        }
         const muted =
           hasAudio && publications.every((publication) => publication.isMuted);
+        const remoteAnalyserLevel = this.readRemoteAnalyserLevel(participant.identity);
         remoteMembers.push({
           identity: participant.identity,
           name: participant.name || participant.identity,
-          audioLevel: participantLevel(participant),
+          audioLevel: Math.max(participantLevel(participant), remoteAnalyserLevel),
           muted,
           speaking: participant.isSpeaking === true,
         });
       }
+    }
+    if (subscribedAudioTracks === 0 && this.remoteAudioTracks.size > 0) {
+      subscribedAudioTracks = this.remoteAudioTracks.size;
     }
     remoteMembers.sort(
       (left, right) =>
@@ -445,7 +520,12 @@ export class LinkMicRtcController {
       audioLevel: Math.max(localLevel, remoteLevel),
       publishingSource: this.publishingSource,
       publishingLabel: this.publishingLabel,
-      fileLoopEnabled: this.fileLoopEnabled,
+      canPlaybackAudio: this.canPlaybackAudio,
+      remoteVolume: this.remoteVolume,
+      subscribedAudioTracks,
+      outboundAudioPackets: this.outboundAudioPackets,
+      inboundAudioPackets: this.inboundAudioPackets,
+      inboundAudioBytes: this.inboundAudioBytes,
       monitorEnabled: this.monitorEnabled,
       audioInputDevices: this.audioInputDevices.map((device) => ({ ...device })),
       selectedDeviceId: this.selectedDeviceId,
@@ -588,7 +668,24 @@ export class LinkMicRtcController {
     if (!state) {
       return 0;
     }
-    const analyser = state.analyser;
+    return this.readAnalyserLevel(state.analyser);
+  }
+
+  private readRemoteAnalyserLevel(identity: string): number {
+    let maxLevel = 0;
+    for (const entry of this.remoteAnalysers.values()) {
+      if (entry.identity !== identity) {
+        continue;
+      }
+      const level = this.readAnalyserLevel(entry.analyser);
+      if (level > maxLevel) {
+        maxLevel = level;
+      }
+    }
+    return maxLevel;
+  }
+
+  private readAnalyserLevel(analyser: AnalyserNode): number {
     try {
       const fftSize = analyser.fftSize > 0 ? analyser.fftSize : 256;
       if (typeof analyser.getFloatTimeDomainData === 'function') {
@@ -639,9 +736,11 @@ export class LinkMicRtcController {
       this.status = mapConnectionState(state);
       if (state === ConnectionState.Connected) {
         this.startLevelPolling();
+        this.startStatsPolling();
       }
       if (state === ConnectionState.Disconnected) {
         this.stopLevelPolling();
+        this.stopStatsPolling();
       }
       this.emit();
     });
@@ -649,7 +748,9 @@ export class LinkMicRtcController {
       this.status = 'connected';
       this.connectionState = String(ConnectionState.Connected);
       this.error = '';
+      this.syncCanPlaybackAudio(room);
       this.startLevelPolling();
+      this.startStatsPolling();
       this.attachExistingRemoteAudio();
       void this.refreshAudioInputDevices();
       this.emit();
@@ -662,24 +763,34 @@ export class LinkMicRtcController {
     room.on(RoomEvent.Reconnected, () => {
       this.status = 'connected';
       this.connectionState = String(ConnectionState.Connected);
+      this.syncCanPlaybackAudio(room);
+      this.startStatsPolling();
       this.emit();
     });
     room.on(RoomEvent.Disconnected, () => {
       this.status = 'disconnected';
       this.connectionState = String(ConnectionState.Disconnected);
       this.stopLevelPolling();
+      this.stopStatsPolling();
       this.clearRemoteAudio();
+      this.resetRtcStats();
       this.emit();
     });
     room.on(RoomEvent.ParticipantConnected, () => {
       this.emit();
     });
     room.on(RoomEvent.ParticipantDisconnected, (participant) => {
-      for (const [key, element] of Array.from(this.remoteAudioElements.entries())) {
-        if (element.dataset.linkmicIdentity === participant.identity) {
-          element.remove();
-          this.remoteAudioElements.delete(key);
-          this.remoteAudioTracks.delete(key);
+      const keys = new Set<string>([
+        ...this.remoteAudioElements.keys(),
+        ...this.remoteAudioTracks.keys(),
+        ...this.remoteAnalysers.keys(),
+      ]);
+      for (const key of keys) {
+        const identity =
+          this.remoteAudioElements.get(key)?.dataset.linkmicIdentity ??
+          this.remoteAnalysers.get(key)?.identity;
+        if (identity === participant.identity) {
+          this.removeRemoteEntry(key);
         }
       }
       this.emit();
@@ -721,6 +832,10 @@ export class LinkMicRtcController {
     room.on(RoomEvent.ActiveSpeakersChanged, () => {
       this.emit();
     });
+    room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      this.syncCanPlaybackAudio(room);
+      this.emit();
+    });
   }
 
   private attachRemoteAudio(
@@ -741,27 +856,95 @@ export class LinkMicRtcController {
     const element = track.attach() as HTMLAudioElement;
     element.autoplay = true;
     element.controls = false;
+    element.muted = false;
+    element.volume = this.remoteVolume;
+    (element as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
     element.style.display = 'none';
     element.dataset.linkmicIdentity = participant.identity;
     document.body.appendChild(element);
     this.remoteAudioElements.set(key, element);
     this.remoteAudioTracks.set(key, track);
+    this.attachRemoteAnalyser(key, participant.identity, track);
     try {
       const playAttempt = element.play();
       if (playAttempt && typeof playAttempt.catch === 'function') {
-        playAttempt.catch(() => undefined);
+        playAttempt.then(
+          () => {
+            this.markPlaybackSuccessIfAllPlaying();
+          },
+          (error: unknown) => {
+            if (isAutoplayBlockedError(error)) {
+              this.canPlaybackAudio = false;
+              this.emit();
+            }
+          },
+        );
       }
-    } catch {
-      // Autoplay restrictions are handled by LiveKit startAudio on user gesture.
+    } catch (error) {
+      if (isAutoplayBlockedError(error)) {
+        this.canPlaybackAudio = false;
+      }
     }
     this.emit();
   }
 
-  private detachRemoteAudio(trackSid: string): void {
-    const element = this.remoteAudioElements.get(trackSid);
-    const track = this.remoteAudioTracks.get(trackSid);
+  private attachRemoteAnalyser(
+    key: string,
+    identity: string,
+    track: RemoteAudioTrack,
+  ): void {
+    if (this.remoteAnalysers.has(key)) {
+      return;
+    }
+    try {
+      const mediaStreamTrack = track.mediaStreamTrack;
+      if (!mediaStreamTrack || typeof MediaStream === 'undefined') {
+        return;
+      }
+      const audioContext = this.ensureAudioContext();
+      if (audioContext.state === 'suspended') {
+        void audioContext.resume().catch(() => undefined);
+      }
+      const stream = new MediaStream([mediaStreamTrack]);
+      const source = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      // Read-only level metering: never route remote audio to destination or
+      // the remote voice would be played twice (double echo).
+      this.remoteAnalysers.set(key, { identity, source, analyser });
+    } catch {
+      // Remote level falls back to participant.audioLevel when analyser fails.
+    }
+  }
+
+  private cleanupRemoteAnalyser(key: string): void {
+    const entry = this.remoteAnalysers.get(key);
+    if (!entry) {
+      return;
+    }
+    try {
+      entry.source.disconnect();
+    } catch {
+      // Ignore disconnect errors while tearing down.
+    }
+    try {
+      entry.analyser.disconnect();
+    } catch {
+      // Ignore disconnect errors while tearing down.
+    }
+    this.remoteAnalysers.delete(key);
+  }
+
+  private removeRemoteEntry(key: string): void {
+    const element = this.remoteAudioElements.get(key);
+    const track = this.remoteAudioTracks.get(key);
     if (element) {
-      element.remove();
+      try {
+        element.remove();
+      } catch {
+        // Ignore element removal errors while tearing down.
+      }
     }
     if (track) {
       try {
@@ -770,8 +953,13 @@ export class LinkMicRtcController {
         // Ignore detach errors while tearing down.
       }
     }
-    this.remoteAudioElements.delete(trackSid);
-    this.remoteAudioTracks.delete(trackSid);
+    this.cleanupRemoteAnalyser(key);
+    this.remoteAudioElements.delete(key);
+    this.remoteAudioTracks.delete(key);
+  }
+
+  private detachRemoteAudio(trackSid: string): void {
+    this.removeRemoteEntry(trackSid);
     this.emit();
   }
 
@@ -799,18 +987,98 @@ export class LinkMicRtcController {
   }
 
   private clearRemoteAudio(): void {
-    for (const element of this.remoteAudioElements.values()) {
-      element.remove();
-    }
-    for (const track of this.remoteAudioTracks.values()) {
-      try {
-        track.detach();
-      } catch {
-        // Ignore detach errors while tearing down.
-      }
+    const keys = new Set<string>([
+      ...this.remoteAudioElements.keys(),
+      ...this.remoteAudioTracks.keys(),
+      ...this.remoteAnalysers.keys(),
+    ]);
+    for (const key of keys) {
+      this.removeRemoteEntry(key);
     }
     this.remoteAudioElements.clear();
     this.remoteAudioTracks.clear();
+    this.remoteAnalysers.clear();
+  }
+
+  private syncCanPlaybackAudio(room: Room | null): void {
+    if (!room) {
+      return;
+    }
+    const value = (room as unknown as { canPlaybackAudio?: unknown }).canPlaybackAudio;
+    if (typeof value === 'boolean') {
+      this.canPlaybackAudio = value;
+    }
+  }
+
+  private markPlaybackSuccessIfAllPlaying(): void {
+    if (this.remoteAudioElements.size === 0) {
+      return;
+    }
+    for (const element of this.remoteAudioElements.values()) {
+      if (element.paused) {
+        return;
+      }
+    }
+    if (!this.canPlaybackAudio) {
+      this.canPlaybackAudio = true;
+      this.emit();
+    }
+  }
+
+  async unlockAudioPlayback(): Promise<boolean> {
+    let ok = true;
+    let audioContext = this.audioContext;
+    if (!audioContext) {
+      try {
+        audioContext = this.ensureAudioContext();
+      } catch {
+        audioContext = null;
+      }
+    }
+    if (audioContext) {
+      try {
+        await audioContext.resume();
+      } catch {
+        ok = false;
+      }
+    }
+    const room = this.room;
+    if (room) {
+      const startAudio = (room as unknown as { startAudio?: () => Promise<void> }).startAudio;
+      if (typeof startAudio === 'function') {
+        try {
+          await startAudio.call(room);
+        } catch {
+          ok = false;
+        }
+      }
+      this.syncCanPlaybackAudio(room);
+    }
+    for (const element of Array.from(this.remoteAudioElements.values())) {
+      try {
+        element.muted = false;
+        element.volume = this.remoteVolume;
+        await element.play();
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      this.canPlaybackAudio = true;
+    }
+    this.emit();
+    return ok;
+  }
+
+  setRemoteVolume(volume: number): void {
+    const next = Number.isFinite(volume)
+      ? Math.max(0, Math.min(1, volume))
+      : 0;
+    this.remoteVolume = next;
+    for (const element of this.remoteAudioElements.values()) {
+      element.volume = next;
+    }
+    this.emit();
   }
 
   private startLevelPolling(): void {
@@ -829,6 +1097,131 @@ export class LinkMicRtcController {
       window.clearInterval(this.levelTimer);
       this.levelTimer = null;
     }
+  }
+
+  private resetRtcStats(): void {
+    this.outboundAudioPackets = 0;
+    this.inboundAudioPackets = 0;
+    this.inboundAudioBytes = 0;
+  }
+
+  private startStatsPolling(): void {
+    if (this.statsTimer !== null || typeof window === 'undefined') {
+      return;
+    }
+    this.statsTimer = window.setInterval(() => {
+      if (this.room?.state === ConnectionState.Connected) {
+        void this.sampleRtcStats();
+      }
+    }, RTC_STATS_SAMPLE_INTERVAL_MS);
+  }
+
+  private stopStatsPolling(): void {
+    if (this.statsTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+  }
+
+  private collectOutboundAudioTracks(): LocalAudioTrack[] {
+    const tracks: LocalAudioTrack[] = [];
+    const seen = new Set<unknown>();
+    const add = (track: LocalAudioTrack | null | undefined): void => {
+      if (!track || seen.has(track)) {
+        return;
+      }
+      const getter = (track as unknown as { getRTCStatsReport?: unknown }).getRTCStatsReport;
+      if (typeof getter !== 'function') {
+        return;
+      }
+      seen.add(track);
+      tracks.push(track);
+    };
+    add(this.fileState?.localTrack);
+    add(this.micState?.localTrack);
+    const room = this.room;
+    if (room) {
+      for (const publication of room.localParticipant.audioTrackPublications.values()) {
+        add(publication.audioTrack as LocalAudioTrack | undefined);
+      }
+    }
+    return tracks;
+  }
+
+  private async sampleRtcStats(): Promise<void> {
+    let outboundPackets = 0;
+    for (const track of this.collectOutboundAudioTracks()) {
+      try {
+        const getter = (
+          track as unknown as {
+            getRTCStatsReport: () => Promise<RTCStatsReport | undefined>;
+          }
+        ).getRTCStatsReport;
+        const report = await getter.call(track);
+        iterateStatsReport(report, (record) => {
+          if (record.type !== 'outbound-rtp') {
+            return;
+          }
+          const kind = record.kind ?? record.mediaType;
+          if (kind === 'video') {
+            return;
+          }
+          const packets = Number(record.packetsSent);
+          if (Number.isFinite(packets) && packets > 0) {
+            outboundPackets += packets;
+          }
+        });
+      } catch {
+        // Stats reads can fail transiently during renegotiation.
+      }
+    }
+
+    let inboundPackets = 0;
+    let inboundBytes = 0;
+    for (const track of new Set(this.remoteAudioTracks.values())) {
+      try {
+        const getter = (
+          track as unknown as {
+            getRTCStatsReport?: () => Promise<RTCStatsReport | undefined>;
+          }
+        ).getRTCStatsReport;
+        if (typeof getter !== 'function') {
+          continue;
+        }
+        const report = await getter.call(track);
+        iterateStatsReport(report, (record) => {
+          if (record.type !== 'inbound-rtp') {
+            return;
+          }
+          const kind = record.kind ?? record.mediaType;
+          if (kind === 'video') {
+            return;
+          }
+          const packets = Number(record.packetsReceived);
+          if (Number.isFinite(packets) && packets > 0) {
+            inboundPackets += packets;
+          }
+          const bytes = Number(record.bytesReceived);
+          if (Number.isFinite(bytes) && bytes > 0) {
+            inboundBytes += bytes;
+          }
+        });
+      } catch {
+        // Stats reads can fail transiently during renegotiation.
+      }
+    }
+
+    if (
+      outboundPackets === this.outboundAudioPackets &&
+      inboundPackets === this.inboundAudioPackets &&
+      inboundBytes === this.inboundAudioBytes
+    ) {
+      return;
+    }
+    this.outboundAudioPackets = outboundPackets;
+    this.inboundAudioPackets = inboundPackets;
+    this.inboundAudioBytes = inboundBytes;
+    this.emit();
   }
 
   async connect(): Promise<void> {
@@ -873,13 +1266,16 @@ export class LinkMicRtcController {
       this.status = 'connected';
       this.connectionState = String(room.state);
       this.error = '';
+      this.syncCanPlaybackAudio(room);
       try {
         await room.startAudio();
       } catch {
         // Browsers may require an explicit user gesture; playback retries later.
       }
+      this.syncCanPlaybackAudio(room);
       this.attachExistingRemoteAudio();
       this.startLevelPolling();
+      this.startStatsPolling();
       void this.refreshAudioInputDevices();
       this.emit();
     } catch (error) {
@@ -1320,7 +1716,6 @@ export class LinkMicRtcController {
   async publishAudioFile(
     file: File | Blob,
     label?: string,
-    options?: { loop?: boolean },
   ): Promise<void> {
     if (!file) {
       throw new Error('未选择语音文件');
@@ -1335,19 +1730,17 @@ export class LinkMicRtcController {
       await this.stopMicrophone();
     }
     const audioContext = this.ensureAudioContext();
-    if (audioContext.state === 'suspended') {
-      try {
-        await audioContext.resume();
-      } catch {
-        // Resume errors are non-fatal; decodeAudioData still works.
-      }
+    try {
+      await audioContext.resume();
+    } catch {
+      // Resume errors are non-fatal; decodeAudioData still works.
     }
     const arrayBuffer = await file.arrayBuffer();
     const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
     const source = audioContext.createBufferSource();
     source.buffer = decoded;
-    const loop = options?.loop ?? this.fileLoopEnabled;
-    source.loop = loop;
+    // Local audio upload is always a one-shot publish; never loop.
+    source.loop = false;
     const destination = audioContext.createMediaStreamDestination();
     const monitorGain = audioContext.createGain();
     monitorGain.gain.value = FILE_MONITOR_GAIN;
@@ -1419,6 +1812,8 @@ export class LinkMicRtcController {
       throw error;
     }
     try {
+      // Guarantee the AudioContext is resumed before starting playback.
+      await audioContext.resume();
       source.start(0);
     } catch {
       // If start fails, keep the publication alive only if the source is active.
@@ -1629,21 +2024,9 @@ export class LinkMicRtcController {
     this.emit();
   }
 
-  setFileLoopEnabled(enabled: boolean): void {
-    this.fileLoopEnabled = enabled === true;
-    const state = this.fileState;
-    if (state) {
-      try {
-        state.source.loop = this.fileLoopEnabled;
-      } catch {
-        // Ignore source.loop update errors while tearing down.
-      }
-    }
-    this.emit();
-  }
-
   async disconnect(): Promise<void> {
     this.stopLevelPolling();
+    this.stopStatsPolling();
     this.detachMediaDevicesListener();
     await this.stopFileSource();
     await this.stopMicrophone();
@@ -1678,6 +2061,8 @@ export class LinkMicRtcController {
     this.publishingLabel = '';
     this.localMuted = false;
     this.monitorEnabled = false;
+    this.canPlaybackAudio = true;
+    this.resetRtcStats();
     this.status = 'disconnected';
     this.connectionState = String(ConnectionState.Disconnected);
     this.emit();
