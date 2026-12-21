@@ -331,6 +331,9 @@ test('场景 3：真实浏览器观众进房 /live/<roomId>：多服务聚合 + 
     hlsLines?: unknown[];
     ws?: { token?: string } | null;
     degradedModules?: string[];
+    abrMasterHlsUrl?: string;
+    abrProfiles?: Array<{ quality?: string }>;
+    abrMode?: string;
   };
 
   expect(payload.room?.roomId).toBe(room.roomId);
@@ -344,6 +347,11 @@ test('场景 3：真实浏览器观众进房 /live/<roomId>：多服务聚合 + 
   expect((payload.flvLines ?? []).length).toBeGreaterThan(0);
   expect(Array.isArray(payload.hlsLines)).toBe(true);
   expect((payload.hlsLines ?? []).length).toBeGreaterThan(0);
+  expect(payload.abrMasterHlsUrl).toBe(
+    `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/master.m3u8`,
+  );
+  expect(payload.abrMode).toBe('pull_on_demand');
+  expect((payload.abrProfiles ?? []).some((profile) => profile.quality === 'origin')).toBe(true);
   expect(typeof payload.ws?.token).toBe('string');
   expect((payload.ws?.token ?? '').trim().length).toBeGreaterThan(0);
   const degradedModules = Array.isArray(payload.degradedModules)
@@ -473,7 +481,10 @@ test('场景 4：已认证主播 vs 已认证观众 stream_key 权限边界 + �
   expect(missing.status()).toBe(404);
 });
 
-test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢复', async ({ page }) => {
+test('场景 5：策略 C 原画 FLV 零转码 → 点击 720P 懒触发 → 衍生子流自动切换 → HLS/切回 FLV', async ({
+  page,
+  request,
+}) => {
   const room = requireAcceptanceRoom();
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -486,9 +497,52 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
     pageErrors.push(error.message);
   });
 
+  const roomId = room.roomId;
   const enterPath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/enter`;
+  const abrEnsurePath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/abr/ensure`;
   const masterPath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/master.m3u8`;
   const flvPath = `/srs-live/live/${room.roomId}.flv`;
+  let abrEnsureRequestCount = 0;
+  page.on('request', (req) => {
+    if (
+      new URL(req.url()).pathname === abrEnsurePath &&
+      req.method() === 'POST'
+    ) {
+      abrEnsureRequestCount += 1;
+    }
+  });
+
+  // Strategy C: EnterLiveRoom advertises optional ABR profiles read-only and
+  // never triggers transcoding before a viewer requests a derivative or HLS.
+  const enterApi = await fetchEnterRoom(request, roomId);
+  expect(enterApi.status).toBe(200);
+  expect(enterApi.body.abrMode).toBe('pull_on_demand');
+  expect(enterApi.body.abrMasterHlsUrl).toBe(masterPath);
+  const enterProfiles = Array.isArray(enterApi.body.abrProfiles)
+    ? (enterApi.body.abrProfiles as Array<{ quality?: string }>)
+    : [];
+  const enterProfileQualities = enterProfiles.map((profile) => profile.quality ?? '');
+  expect(enterProfileQualities).toContain('origin');
+  expect(enterProfileQualities).toContain('720p');
+  expect(enterProfileQualities).toContain('480p');
+
+  // Fresh room with no previous derivative/master request must have no MOT
+  // derived stream publishing in SRS yet.
+  const srsStreamsResponse = await request.get('http://127.0.0.1:1985/api/v1/streams/');
+  expect(srsStreamsResponse.status()).toBe(200);
+  const srsStreamsPayload = (await srsStreamsResponse.json()) as {
+    streams?: Array<{ name?: string }>;
+  };
+  const derivedNamesBeforeEnter = (srsStreamsPayload.streams ?? [])
+    .map((stream) => stream.name ?? '')
+    .filter(
+      (name) =>
+        name === `${roomId}_720p` ||
+        name === `${roomId}_480p` ||
+        name === `${roomId}_360p`,
+    );
+  expect(derivedNamesBeforeEnter).toEqual([]);
+
   const enterResponsePromise = page.waitForResponse((response) => {
     return (
       new URL(response.url()).pathname === enterPath &&
@@ -504,11 +558,104 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
   expect(enterResponse.status()).toBe(200);
   const firstFlvRequest = await firstFlvRequestPromise;
   expect(new URL(firstFlvRequest.url()).pathname).toBe(flvPath);
+  // Entering the room stays on origin FLV with zero frontend ensure calls.
+  expect(abrEnsureRequestCount).toBe(0);
 
   const lineButton = page.getByRole('button', { name: '切换 CDN 线路' });
   await expect(lineButton).toBeVisible();
   await expect(lineButton).toContainText('FLV 线路1');
   await expect(lineButton.locator('svg.spin')).toHaveCount(0);
+  const qualityButton = page.getByRole('button', { name: '切换清晰度' });
+  await expect(qualityButton).toBeVisible();
+  const qualityMenu = page.getByRole('menu', { name: '清晰度选择' });
+  const qualityBadge = page.locator('.player-badge-quality');
+
+  // Strategy C cold start in FLV mode: clicking 720P must not black-screen or
+  // force an immediate HLS hop. It wakes on-demand transcoding, polls SRS and
+  // auto-switches to the low-latency 720p FLV substream when ready.
+  await page.locator('.player-stage').hover();
+  await qualityButton.click();
+  await expect(qualityMenu).toBeVisible();
+  const option720 = qualityMenu.getByRole('menuitemradio', { name: /720P/i });
+  await expect(option720).toBeVisible();
+  const ensureResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === abrEnsurePath &&
+      response.request().method() === 'POST' &&
+      response.status() === 200
+    );
+  });
+  const flv720RequestPromise = page.waitForRequest(
+    (req) =>
+      new URL(req.url()).pathname === `/srs-live/live/${roomId}_720p.flv`,
+    { timeout: 20_000 },
+  );
+  await option720.click();
+  await expect(
+    page.getByText('正在按需启动多画质转码，先保持原画播放，就绪后自动切换'),
+  ).toBeVisible();
+  const ensureResponse = await ensureResponsePromise;
+  expect(ensureResponse.status()).toBe(200);
+  const ensurePayload = (await ensureResponse.json()) as {
+    mode?: string;
+    transcodingActive?: boolean;
+    readyQualities?: string[];
+    profiles?: Array<{ quality?: string }>;
+  };
+  expect(ensurePayload.mode).toBe('pull_on_demand');
+  expect(Array.isArray(ensurePayload.readyQualities)).toBe(true);
+  expect(Array.isArray(ensurePayload.profiles)).toBe(true);
+  const flv720Request = await flv720RequestPromise;
+  expect(new URL(flv720Request.url()).pathname).toBe(
+    `/srs-live/live/${roomId}_720p.flv`,
+  );
+  await expect(qualityMenu).toBeHidden();
+  await expect(qualityBadge).toContainText('720P', { timeout: 20_000 });
+  expect(abrEnsureRequestCount).toBeGreaterThanOrEqual(1);
+
+  const video = page.locator('video.player-video');
+  await expect(video).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0.2);
+  const timeAfterFlv720 = await video.evaluate(
+    (element) => (element as HTMLVideoElement).currentTime,
+  );
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(timeAfterFlv720 + 0.2);
+  await expect
+    .poll(async () =>
+      video.evaluate((element) => (element as HTMLVideoElement).paused),
+    )
+    .toBe(false);
+
+  // Switch back to origin FLV: stops derived keepalive and restores origin FLV.
+  await page.locator('.player-stage').hover();
+  await qualityButton.click();
+  await expect(qualityMenu).toBeVisible();
+  const backOriginFlvRequestPromise = page.waitForRequest((req) => {
+    return new URL(req.url()).pathname === flvPath;
+  });
+  await qualityMenu
+    .getByRole('menuitemradio', { name: /原画/i })
+    .click();
+  const backOriginFlvRequest = await backOriginFlvRequestPromise;
+  expect(new URL(backOriginFlvRequest.url()).pathname).toBe(flvPath);
 
   await page.locator('.player-stage').hover();
   await lineButton.click();
@@ -561,20 +708,16 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
   expect(proxySegmentResponse.headers()['cache-control'] ?? '').toContain(
     'max-age=60',
   );
+  await page.locator('.player-stage').hover();
   await expect(lineButton).toContainText('HLS 线路1');
 
   // 真实画质切换 720P -> 480P：验证切档后真实请求衍生流清单/切片、状态徽标
   // 更新为 480P 且 <video> currentTime 持续推进，不会停在旧时间点卡死。
-  const qualityButton = page.getByRole('button', { name: '切换清晰度' });
-  await expect(qualityButton).toBeVisible();
-  const qualityMenu = page.getByRole('menu', { name: '清晰度选择' });
-  const qualityBadge = page.locator('.player-badge-quality');
-
   await page.locator('.player-stage').hover();
   await qualityButton.click();
   await expect(qualityMenu).toBeVisible();
-  const option720 = qualityMenu.getByRole('menuitemradio', { name: /720P/i });
-  await expect(option720).toBeVisible({ timeout: 20_000 });
+  const hlsOption720 = qualityMenu.getByRole('menuitemradio', { name: /720P/i });
+  await expect(hlsOption720).toBeVisible({ timeout: 20_000 });
   const request720Promise = page.waitForRequest(
     (request) => {
       const pathname = new URL(request.url()).pathname;
@@ -585,7 +728,7 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
     },
     { timeout: 20_000 },
   );
-  await option720.click();
+  await hlsOption720.click();
   const request720 = await request720Promise;
   expect(new URL(request720.url()).pathname).toContain(`/${room.roomId}_720p`);
   await expect(qualityMenu).toBeHidden();
@@ -612,8 +755,6 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
   await expect(qualityMenu).toBeHidden();
   await expect(qualityBadge).toContainText('480P', { timeout: 20_000 });
 
-  const video = page.locator('video.player-video');
-  await expect(video).toBeVisible();
   await expect
     .poll(
       async () =>

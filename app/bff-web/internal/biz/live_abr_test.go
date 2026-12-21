@@ -321,16 +321,20 @@ func TestBuildLiveMasterPlaylist_PrefixOverrideAndNoProber(t *testing.T) {
 	}
 }
 
-func TestEnterLiveRoom_ABRIntegration(t *testing.T) {
+func TestEnterLiveRoom_ABRProfilesAreReadOnly(t *testing.T) {
 	for _, status := range []livev1.RoomStatus{
 		livev1.RoomStatus_ROOM_STATUS_LIVE,
 		livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+		livev1.RoomStatus_ROOM_STATUS_IDLE,
 	} {
 		live := &abrMockLiveClient{
-			room:       abrTestRoom(status),
-			ensureResp: abrEnsureResponse("origin", "720p"),
+			room:      abrTestRoom(status),
+			ensureErr: errors.New("must not call EnsureLiveABR while entering"),
 		}
-		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		prober := &fakeLiveProber{streams: []srs.StreamInfo{
+			{App: "live", Name: "room_abr", Active: true, Width: 1920, Height: 1080, BitrateKbps: 5000, VideoCodec: "H264"},
+		}}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live}).WithLiveStreamProber(prober)
 		resp, err := uc.EnterLiveRoom(context.Background(), &bffwebv1.EnterLiveRoomRequest{RoomId: "room_abr"})
 		if err != nil {
 			t.Fatalf("EnterLiveRoom status=%v failed: %v", status, err)
@@ -341,22 +345,138 @@ func TestEnterLiveRoom_ABRIntegration(t *testing.T) {
 		if resp.GetAbrMode() != "pull_on_demand" {
 			t.Fatalf("unexpected abr_mode: %q", resp.GetAbrMode())
 		}
-		if len(resp.GetAbrProfiles()) != 2 {
-			t.Fatalf("expected 2 abr_profiles, got %d", len(resp.GetAbrProfiles()))
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("EnterLiveRoom must never call EnsureLiveABR for status=%v, got %d calls",
+				status, live.ensureCalls.Load())
 		}
-		if live.ensureCalls.Load() != 1 {
-			t.Fatalf("expected EnsureLiveABR called once for status=%v, got %d", status, live.ensureCalls.Load())
+		gotQualities := make([]string, 0, len(resp.GetAbrProfiles()))
+		for _, profile := range resp.GetAbrProfiles() {
+			gotQualities = append(gotQualities, profile.GetQuality())
+		}
+		wantQualities := []string{"origin", "720p", "480p", "360p"}
+		if strings.Join(gotQualities, ",") != strings.Join(wantQualities, ",") {
+			t.Fatalf("status=%v abr_profiles qualities = %v, want %v", status, gotQualities, wantQualities)
+		}
+		origin := resp.GetAbrProfiles()[0]
+		if origin.GetWidth() != 1920 || origin.GetHeight() != 1080 ||
+			origin.GetBitrateKbps() != 5000 ||
+			origin.GetCodec() != commonv1.VideoCodec_VIDEO_CODEC_H264 {
+			t.Fatalf("unexpected probed origin profile: %+v", origin)
 		}
 		for _, mod := range resp.GetDegradedModules() {
 			if mod == "live-abr" {
-				t.Fatalf("live-abr must not be degraded on success: %v", resp.GetDegradedModules())
+				t.Fatalf("read-only EnterLiveRoom must not degrade live-abr: %v", resp.GetDegradedModules())
 			}
 		}
 	}
 }
 
-func TestEnterLiveRoom_ABRDegradesGracefully(t *testing.T) {
-	t.Run("ensure error", func(t *testing.T) {
+func TestEnterLiveRoom_ABRProfileLadderFallback(t *testing.T) {
+	cases := []struct {
+		name          string
+		streams       []srs.StreamInfo
+		probeErr      error
+		noProber      bool
+		wantQualities []string
+		wantWidth     int32
+		wantHeight    int32
+	}{
+		{
+			name: "1080p_full_ladder",
+			streams: []srs.StreamInfo{
+				{App: "live", Name: "room_abr", Active: true, Width: 1920, Height: 1080, BitrateKbps: 6000, VideoCodec: "H264"},
+			},
+			wantQualities: []string{"origin", "720p", "480p", "360p"},
+			wantWidth:     1920,
+			wantHeight:    1080,
+		},
+		{
+			name: "720p_skips_720_rung",
+			streams: []srs.StreamInfo{
+				{App: "live", Name: "room_abr", Active: true, Width: 1280, Height: 720, BitrateKbps: 3000, VideoCodec: "HEVC"},
+			},
+			wantQualities: []string{"origin", "480p", "360p"},
+			wantWidth:     1280,
+			wantHeight:    720,
+		},
+		{
+			name: "480p_only_360_rung",
+			streams: []srs.StreamInfo{
+				{App: "live", Name: "room_abr", Active: true, Width: 854, Height: 480, BitrateKbps: 900, VideoCodec: "H264"},
+			},
+			wantQualities: []string{"origin", "360p"},
+			wantWidth:     854,
+			wantHeight:    480,
+		},
+		{
+			name: "360p_origin_only",
+			streams: []srs.StreamInfo{
+				{App: "live", Name: "room_abr", Active: true, Width: 640, Height: 360, BitrateKbps: 500, VideoCodec: "H264"},
+			},
+			wantQualities: []string{"origin"},
+			wantWidth:     640,
+			wantHeight:    360,
+		},
+		{
+			name:          "no_prober_falls_back_1080p",
+			noProber:      true,
+			wantQualities: []string{"origin", "720p", "480p", "360p"},
+			wantWidth:     1920,
+			wantHeight:    1080,
+		},
+		{
+			name:          "probe_error_falls_back_1080p",
+			probeErr:      errors.New("srs unavailable"),
+			wantQualities: []string{"origin", "720p", "480p", "360p"},
+			wantWidth:     1920,
+			wantHeight:    1080,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &abrMockLiveClient{
+				room:      abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE),
+				ensureErr: errors.New("must not call EnsureLiveABR while entering"),
+			}
+			uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+			if !tc.noProber {
+				uc.WithLiveStreamProber(&fakeLiveProber{streams: tc.streams, err: tc.probeErr})
+			}
+			resp, err := uc.EnterLiveRoom(context.Background(), &bffwebv1.EnterLiveRoomRequest{RoomId: "room_abr"})
+			if err != nil {
+				t.Fatalf("EnterLiveRoom failed: %v", err)
+			}
+			if live.ensureCalls.Load() != 0 {
+				t.Fatalf("EnterLiveRoom must not call EnsureLiveABR, got %d", live.ensureCalls.Load())
+			}
+			gotQualities := make([]string, 0, len(resp.GetAbrProfiles()))
+			for _, profile := range resp.GetAbrProfiles() {
+				gotQualities = append(gotQualities, profile.GetQuality())
+			}
+			if strings.Join(gotQualities, ",") != strings.Join(tc.wantQualities, ",") {
+				t.Fatalf("qualities = %v, want %v", gotQualities, tc.wantQualities)
+			}
+			origin := resp.GetAbrProfiles()[0]
+			if origin.GetWidth() != tc.wantWidth || origin.GetHeight() != tc.wantHeight {
+				t.Fatalf("origin resolution = %dx%d, want %dx%d",
+					origin.GetWidth(), origin.GetHeight(), tc.wantWidth, tc.wantHeight)
+			}
+			if origin.GetCodec() != commonv1.VideoCodec_VIDEO_CODEC_H264 &&
+				tc.name != "720p_skips_720_rung" {
+				t.Fatalf("expected H264 origin codec, got %v", origin.GetCodec())
+			}
+			if resp.GetAbrMasterHlsUrl() != "/api/v1/live/rooms/room_abr/master.m3u8" {
+				t.Fatalf("unexpected abr_master_hls_url: %q", resp.GetAbrMasterHlsUrl())
+			}
+			if resp.GetAbrMode() != "pull_on_demand" {
+				t.Fatalf("unexpected abr_mode: %q", resp.GetAbrMode())
+			}
+		})
+	}
+}
+
+func TestEnterLiveRoom_ABRDoesNotDegradeWhenEnsureUnavailable(t *testing.T) {
+	t.Run("ensure error is irrelevant", func(t *testing.T) {
 		live := &abrMockLiveClient{
 			room:      abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE),
 			ensureErr: errors.New("live-ctrl unavailable"),
@@ -369,30 +489,33 @@ func TestEnterLiveRoom_ABRDegradesGracefully(t *testing.T) {
 		if resp.GetAbrMasterHlsUrl() != "/api/v1/live/rooms/room_abr/master.m3u8" {
 			t.Fatalf("unexpected abr_master_hls_url: %q", resp.GetAbrMasterHlsUrl())
 		}
-		if !containsString(resp.GetDegradedModules(), "live-abr") {
-			t.Fatalf("expected live-abr in degraded_modules, got %v", resp.GetDegradedModules())
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("EnsureLiveABR must not be called, got %d", live.ensureCalls.Load())
 		}
-		if len(resp.GetAbrProfiles()) != 1 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
-			t.Fatalf("expected origin fallback profile, got %+v", resp.GetAbrProfiles())
+		if containsString(resp.GetDegradedModules(), "live-abr") {
+			t.Fatalf("live-abr must not be degraded: %v", resp.GetDegradedModules())
+		}
+		if len(resp.GetAbrProfiles()) != 4 {
+			t.Fatalf("expected full fallback ladder, got %+v", resp.GetAbrProfiles())
 		}
 	})
 
-	t.Run("embedded nil client panic", func(t *testing.T) {
+	t.Run("embedded nil client is never touched", func(t *testing.T) {
 		live := &panicLiveClient{room: abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE)}
 		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
 		resp, err := uc.EnterLiveRoom(context.Background(), &bffwebv1.EnterLiveRoomRequest{RoomId: "room_abr"})
 		if err != nil {
-			t.Fatalf("EnterLiveRoom must recover mock panic: %v", err)
+			t.Fatalf("EnterLiveRoom must not touch EnsureLiveABR: %v", err)
 		}
-		if !containsString(resp.GetDegradedModules(), "live-abr") {
-			t.Fatalf("expected live-abr degraded, got %v", resp.GetDegradedModules())
+		if containsString(resp.GetDegradedModules(), "live-abr") {
+			t.Fatalf("live-abr must not be degraded, got %v", resp.GetDegradedModules())
 		}
-		if len(resp.GetAbrProfiles()) != 1 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
-			t.Fatalf("expected origin fallback profile, got %+v", resp.GetAbrProfiles())
+		if len(resp.GetAbrProfiles()) != 4 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
+			t.Fatalf("expected full origin fallback ladder, got %+v", resp.GetAbrProfiles())
 		}
 	})
 
-	t.Run("idle room skips ensure", func(t *testing.T) {
+	t.Run("idle room still advertises profiles without ensure", func(t *testing.T) {
 		live := &abrMockLiveClient{
 			room:       abrTestRoom(livev1.RoomStatus_ROOM_STATUS_IDLE),
 			ensureResp: abrEnsureResponse("origin", "720p"),
@@ -411,8 +534,111 @@ func TestEnterLiveRoom_ABRDegradesGracefully(t *testing.T) {
 		if containsString(resp.GetDegradedModules(), "live-abr") {
 			t.Fatalf("idle room must not degrade live-abr: %v", resp.GetDegradedModules())
 		}
-		if len(resp.GetAbrProfiles()) != 1 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
-			t.Fatalf("expected origin fallback profile for idle room, got %+v", resp.GetAbrProfiles())
+		if len(resp.GetAbrProfiles()) != 4 {
+			t.Fatalf("expected full fallback profiles for idle room, got %+v", resp.GetAbrProfiles())
+		}
+	})
+}
+
+func TestEnsureLiveABR_ExplicitTriggerAndReadyQualities(t *testing.T) {
+	live := &abrMockLiveClient{
+		room:       abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE),
+		ensureResp: abrEnsureResponse("origin", "720p", "480p", "360p"),
+	}
+	prober := &fakeLiveProber{streams: []srs.StreamInfo{
+		{App: "live", Name: "room_abr", Active: true, Width: 1920, Height: 1080, BitrateKbps: 5000, VideoCodec: "H264"},
+		{App: "live", Name: "room_abr_720p", Active: true, Width: 1280, Height: 720, BitrateKbps: 2500, VideoCodec: "H264"},
+		{App: "live", Name: "room_abr_480p", Active: true, Width: 854, Height: 480, BitrateKbps: 1000, VideoCodec: "H264"},
+		{App: "live", Name: "room_abr_360p", Active: false, Width: 640, Height: 360, BitrateKbps: 600, VideoCodec: "H264"},
+		{App: "live", Name: "other_720p", Active: true, Width: 1280, Height: 720, BitrateKbps: 2500},
+		{App: "other-app", Name: "room_abr_360p", Active: true, Width: 640, Height: 360, BitrateKbps: 600},
+	}}
+	uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live}).WithLiveStreamProber(prober)
+
+	result, err := uc.EnsureLiveABR(context.Background(), "room_abr")
+	if err != nil {
+		t.Fatalf("EnsureLiveABR failed: %v", err)
+	}
+	if live.ensureCalls.Load() != 1 {
+		t.Fatalf("EnsureLiveABR calls = %d, want 1", live.ensureCalls.Load())
+	}
+	if result.Mode != "pull_on_demand" || !result.TranscodingActive ||
+		result.SrsApp != "live" || result.MasterStream != "room_abr" {
+		t.Fatalf("unexpected ensure result: %+v", result)
+	}
+	if strings.Join(result.ReadyQualities, ",") != "720p,480p" {
+		t.Fatalf("readyQualities = %v, want [720p 480p]", result.ReadyQualities)
+	}
+	if len(result.Profiles) != 4 || result.Profiles[0].GetQuality() != "origin" {
+		t.Fatalf("unexpected profiles: %+v", result.Profiles)
+	}
+
+	t.Run("no prober yields empty ready qualities", func(t *testing.T) {
+		live := &abrMockLiveClient{
+			room:       abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE),
+			ensureResp: abrEnsureResponse("origin", "720p"),
+		}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		result, err := uc.EnsureLiveABR(context.Background(), "room_abr")
+		if err != nil {
+			t.Fatalf("EnsureLiveABR failed: %v", err)
+		}
+		if result.ReadyQualities == nil || len(result.ReadyQualities) != 0 {
+			t.Fatalf("readyQualities = %#v, want empty non-nil slice", result.ReadyQualities)
+		}
+	})
+}
+
+func TestEnsureLiveABR_ValidationAndErrors(t *testing.T) {
+	t.Run("blank room id", func(t *testing.T) {
+		live := &abrMockLiveClient{room: abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE)}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.EnsureLiveABR(context.Background(), "  "); !commonv1.IsErrorReasonInvalidArgument(err) {
+			t.Fatalf("expected InvalidArgument, got %v", err)
+		}
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("ensure must not be called for blank room_id")
+		}
+	})
+
+	t.Run("room not found", func(t *testing.T) {
+		live := &abrMockLiveClient{getRoomErr: commonv1.ErrorErrorReasonRoomNotFound("not found")}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.EnsureLiveABR(context.Background(), "room_x"); !commonv1.IsErrorReasonRoomNotFound(err) {
+			t.Fatalf("expected RoomNotFound, got %v", err)
+		}
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("ensure must not be called for missing room")
+		}
+	})
+
+	t.Run("banned room", func(t *testing.T) {
+		live := &abrMockLiveClient{room: abrTestRoom(livev1.RoomStatus_ROOM_STATUS_BANNED)}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.EnsureLiveABR(context.Background(), "room_abr"); !commonv1.IsErrorReasonContentModerationBlocked(err) {
+			t.Fatalf("expected ContentModerationBlocked, got %v", err)
+		}
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("ensure must not be called for banned room")
+		}
+	})
+
+	t.Run("ensure failure propagates", func(t *testing.T) {
+		live := &abrMockLiveClient{
+			room:      abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE),
+			ensureErr: errors.New("live-ctrl unavailable"),
+		}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.EnsureLiveABR(context.Background(), "room_abr"); err == nil || !strings.Contains(err.Error(), "live-ctrl unavailable") {
+			t.Fatalf("expected propagated ensure error, got %v", err)
+		}
+	})
+
+	t.Run("embedded nil ensure panic recovers as error", func(t *testing.T) {
+		live := &panicLiveClient{room: abrTestRoom(livev1.RoomStatus_ROOM_STATUS_LIVE)}
+		uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live})
+		if _, err := uc.EnsureLiveABR(context.Background(), "room_abr"); err == nil {
+			t.Fatalf("expected recovered panic error")
 		}
 	})
 }

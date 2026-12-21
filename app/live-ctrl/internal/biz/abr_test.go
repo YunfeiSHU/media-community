@@ -672,41 +672,70 @@ func TestLiveABRManager_IdleTTLReapAndRenewal(t *testing.T) {
 	}
 }
 
-func TestLiveABRManager_ReapIdleRenewsWhenViewersActive(t *testing.T) {
-	cases := []struct {
-		name    string
-		streams []srs.StreamInfo
-	}{
-		{
-			name: "origin_viewer",
-			streams: []srs.StreamInfo{
-				{
-					App: "live", Name: "room_viewers", Active: true, Clients: 2,
-					Width: 1920, Height: 1080, BitrateKbps: 6000,
-				},
+func TestLiveABRManager_ReapIdleOnlyRenewsForDerivedViewers(t *testing.T) {
+	t.Run("origin_only_viewer_is_reaped_after_idle_ttl", func(t *testing.T) {
+		ctx := context.Background()
+		room := abrTestRoom("room_viewers")
+		runner := newFakeABRRunner()
+		prober := &fakeABRProber{streams: []srs.StreamInfo{
+			{
+				App: "live", Name: "room_viewers", Active: true, Clients: 2,
+				Width: 1920, Height: 1080, BitrateKbps: 6000,
 			},
-		},
-		{
-			name: "derived_viewer",
-			streams: []srs.StreamInfo{
+		}}
+		clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+		mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
+			Mode:          biz.LiveABRModePullOnDemand,
+			IdleTTL:       90 * time.Second,
+			InternalToken: "test-abr-token",
+			Now:           clock.Now,
+		}, prober, runner)
+		t.Cleanup(func() { _ = mgr.Close() })
+
+		if _, err := mgr.EnsureRoomABR(ctx, room, false); err != nil {
+			t.Fatalf("EnsureRoomABR failed: %v", err)
+		}
+		runner.waitStarted(t)
+		t0 := clock.Now()
+		probeCallsBefore := prober.callCount()
+
+		// Only the origin FLV stream has viewers (Clients > 1): no derived
+		// viewer is consuming transcoded output, so the idle task must be reaped.
+		if reaped := mgr.ReapIdle(t0.Add(91 * time.Second)); reaped != 1 {
+			t.Fatalf("origin-only viewer must not prevent reap, got %d", reaped)
+		}
+		if prober.callCount() <= probeCallsBefore {
+			t.Fatalf("ReapIdle must probe SRS before reaping")
+		}
+		runner.waitStopped(t)
+		if runner.activeCount() != 0 || runner.stopCount() != 1 {
+			t.Fatalf("task not stopped after reap: active=%d stops=%d",
+				runner.activeCount(), runner.stopCount())
+		}
+	})
+
+	derivedCases := []struct {
+		name        string
+		derivedName string
+	}{
+		{name: "derived_720p_viewer_renews", derivedName: "room_viewers_720p"},
+		{name: "derived_480p_viewer_renews", derivedName: "room_viewers_480p"},
+	}
+	for _, tc := range derivedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			room := abrTestRoom("room_viewers")
+			runner := newFakeABRRunner()
+			prober := &fakeABRProber{streams: []srs.StreamInfo{
 				{
 					App: "live", Name: "room_viewers", Active: true, Clients: 1,
 					Width: 1920, Height: 1080, BitrateKbps: 6000,
 				},
 				{
-					App: "live", Name: "room_viewers_480p", Active: true, Clients: 2,
-					Width: 854, Height: 480, BitrateKbps: 1000,
+					App: "live", Name: tc.derivedName, Active: true, Clients: 2,
+					Width: 1280, Height: 720, BitrateKbps: 2500,
 				},
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			room := abrTestRoom("room_viewers")
-			runner := newFakeABRRunner()
-			prober := &fakeABRProber{streams: tc.streams}
+			}}
 			clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 			mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
 				Mode:          biz.LiveABRModePullOnDemand,
@@ -724,7 +753,7 @@ func TestLiveABRManager_ReapIdleRenewsWhenViewersActive(t *testing.T) {
 			probeCallsBefore := prober.callCount()
 
 			if reaped := mgr.ReapIdle(t0.Add(91 * time.Second)); reaped != 0 {
-				t.Fatalf("active viewers must prevent reap, got %d", reaped)
+				t.Fatalf("active derived viewer must renew transcode, got %d", reaped)
 			}
 			if prober.callCount() <= probeCallsBefore {
 				t.Fatalf("ReapIdle must probe SRS before reaping")
@@ -735,7 +764,7 @@ func TestLiveABRManager_ReapIdleRenewsWhenViewersActive(t *testing.T) {
 			}
 
 			// The viewer check refreshed lastViewerAt to t0+91s, so at t0+120s it is
-			// still within the 90s idle TTL even after viewers leave.
+			// still within the 90s idle TTL even after the derived viewer leaves.
 			prober.setResult([]srs.StreamInfo{
 				{
 					App: "live", Name: "room_viewers", Active: true, Clients: 1,
@@ -746,7 +775,7 @@ func TestLiveABRManager_ReapIdleRenewsWhenViewersActive(t *testing.T) {
 				t.Fatalf("renewed task must stay alive inside TTL, got %d", reaped)
 			}
 			if reaped := mgr.ReapIdle(t0.Add(182 * time.Second)); reaped != 1 {
-				t.Fatalf("task with no viewers should be reaped after renewed TTL, got %d", reaped)
+				t.Fatalf("task with no derived viewers should be reaped after renewed TTL, got %d", reaped)
 			}
 			runner.waitStopped(t)
 			if runner.activeCount() != 0 || runner.stopCount() != 1 {

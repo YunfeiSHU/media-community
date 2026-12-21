@@ -402,3 +402,33 @@ test('PortalApiClient calls multipart sign, list, abort and extended complete en
   await client.completeVodUpload('vod_1', 'raw/a.mp4');
   assert.deepEqual(JSON.parse(String(calls[4]?.init?.body)), { rawObjectKey: 'raw/a.mp4' });
 });
+
+test('PortalApiClient ensureLiveAbr posts to the on-demand ABR endpoint', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({
+      mode: 'pull_on_demand',
+      transcodingActive: true,
+      srsApp: 'live',
+      masterStream: 'room_1',
+      readyQualities: ['720p'],
+      profiles: [],
+    });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  const result = await client.ensureLiveAbr('room/1', '720p');
+  assert.equal(calls[0]?.url, 'http://bff.test/api/v1/live/rooms/room%2F1/abr/ensure');
+  assert.equal(calls[0]?.init?.method, 'POST');
+  assert.equal(new Headers(calls[0]?.init?.headers).get('content-type'), 'application/json');
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { quality: '720p' });
+  assert.equal(result.mode, 'pull_on_demand');
+  assert.equal(result.transcodingActive, true);
+  assert.deepEqual(result.readyQualities, ['720p']);
+
+  await client.ensureLiveAbr('room_1');
+  assert.equal(calls[1]?.url, 'http://bff.test/api/v1/live/rooms/room_1/abr/ensure');
+  assert.equal(calls[1]?.init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {});
+});

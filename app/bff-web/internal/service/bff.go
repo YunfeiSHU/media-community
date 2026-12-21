@@ -76,6 +76,11 @@ func (s *BffService) BuildLiveMasterPlaylist(ctx context.Context, roomID string)
 	return s.uc.BuildLiveMasterPlaylist(ctx, roomID)
 }
 
+// EnsureLiveABR explicitly starts or renews on-demand ABR transcoding for a live room.
+func (s *BffService) EnsureLiveABR(ctx context.Context, roomID string) (*biz.LiveABREnsureResult, error) {
+	return s.uc.EnsureLiveABR(ctx, roomID)
+}
+
 func (s *BffService) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMicRequest) (*bffwebv1.JoinLinkMicResponse, error) {
 	return s.uc.JoinLinkMic(ctx, req)
 }

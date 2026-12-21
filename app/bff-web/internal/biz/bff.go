@@ -518,7 +518,7 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		hlsLines        []*gslbv1.SignedStreamLine
 		wsToken         *interactv1.IssueWsTokenResponse
 		degraded        []string
-		abrMode         = "off"
+		abrMode         = "pull_on_demand"
 		abrProfiles     = []*commonv1.MediaProfile{defaultLiveOriginProfile(room)}
 		abrMasterHLSURL = masterHLSURL
 	)
@@ -597,31 +597,17 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		})
 	}
 
-	roomStatus := room.GetStatus()
-	if roomStatus == livev1.RoomStatus_ROOM_STATUS_LIVE || roomStatus == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
-		if uc.clients.Live != nil {
-			g.Go(func() error {
-				resp, aerr := ensureLiveABRSafe(gctx, uc.clients.Live, room.GetRoomId())
-				mu.Lock()
-				defer mu.Unlock()
-				if aerr != nil || resp == nil {
-					degraded = append(degraded, "live-abr")
-					return nil
-				}
-				if resp.GetMode() != "" {
-					abrMode = resp.GetMode()
-				}
-				if len(resp.GetProfiles()) > 0 {
-					abrProfiles = resp.GetProfiles()
-				}
-				return nil
-			})
-		} else {
-			mu.Lock()
-			degraded = append(degraded, "live-abr")
-			mu.Unlock()
-		}
-	}
+	// Strategy C: entering a live room must stay read-only (0 EnsureLiveABR
+	// calls, 0 transcoding). Advertise the optional downward ABR profiles based
+	// on the probed origin stream so the player can lazily trigger transcoding
+	// only when a viewer actually selects a derived rendition or HLS.
+	g.Go(func() error {
+		profiles := uc.readonlyLiveABRProfiles(gctx, room)
+		mu.Lock()
+		abrProfiles = profiles
+		mu.Unlock()
+		return nil
+	})
 
 	_ = g.Wait()
 

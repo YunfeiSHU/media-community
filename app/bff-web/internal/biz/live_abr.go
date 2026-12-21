@@ -43,6 +43,17 @@ type LiveStreamProber interface {
 	ListActiveStreams(ctx context.Context) ([]srs.StreamInfo, error)
 }
 
+// LiveABREnsureResult is the explicit on-demand ABR ensure response returned
+// by POST /api/v1/live/rooms/{room_id}/abr/ensure.
+type LiveABREnsureResult struct {
+	Mode              string                   `json:"mode"`
+	TranscodingActive bool                     `json:"transcodingActive"`
+	SrsApp            string                   `json:"srsApp"`
+	MasterStream      string                   `json:"masterStream"`
+	ReadyQualities    []string                 `json:"readyQualities"`
+	Profiles          []*commonv1.MediaProfile `json:"profiles"`
+}
+
 // LiveMasterVariant describes one RFC-8216 EXT-X-STREAM-INF variant.
 type LiveMasterVariant struct {
 	Name      string
@@ -148,6 +159,161 @@ func defaultLiveOriginProfile(room *livev1.LiveRoom) *commonv1.MediaProfile {
 	}
 }
 
+type liveAvailableRung struct {
+	quality     string
+	width       int32
+	height      int32
+	bitrateKbps int32
+}
+
+var liveAvailableABRLadder = []liveAvailableRung{
+	{quality: "720p", width: 1280, height: 720, bitrateKbps: 2500},
+	{quality: "480p", width: 854, height: 480, bitrateKbps: 1000},
+	{quality: "360p", width: 640, height: 360, bitrateKbps: 600},
+}
+
+func liveAvailableRungsForHeight(srcHeight int32) []liveAvailableRung {
+	var start int
+	switch {
+	case srcHeight >= 1080:
+		start = 0
+	case srcHeight >= 720:
+		start = 1
+	case srcHeight >= 480:
+		start = 2
+	default:
+		return nil
+	}
+	return append([]liveAvailableRung(nil), liveAvailableABRLadder[start:]...)
+}
+
+func findLiveOriginStream(streams []srs.StreamInfo, app, stream string) *srs.StreamInfo {
+	var fallback *srs.StreamInfo
+	for i := range streams {
+		info := &streams[i]
+		if strings.TrimSpace(info.Name) != stream {
+			continue
+		}
+		if info.App != "" && app != "" && info.App != app {
+			continue
+		}
+		if fallback == nil {
+			fallback = info
+		}
+		if info.Active {
+			return info
+		}
+	}
+	return fallback
+}
+
+func liveProfileCodec(raw string) commonv1.VideoCodec {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "H265", "HEVC":
+		return commonv1.VideoCodec_VIDEO_CODEC_H265
+	default:
+		return commonv1.VideoCodec_VIDEO_CODEC_H264
+	}
+}
+
+// buildLiveAvailableABRProfiles is a read-only capability advertisement: it
+// derives the downward-only ladder from the probed origin stream and never
+// triggers transcoding.
+func buildLiveAvailableABRProfiles(app, stream string, streams []srs.StreamInfo) []*commonv1.MediaProfile {
+	if app == "" {
+		app = liveDefaultApp
+	}
+	width := int32(liveOriginFallbackWidth)
+	height := int32(liveOriginFallbackHeight)
+	bitrate := int32(0)
+	codec := commonv1.VideoCodec_VIDEO_CODEC_H264
+	if origin := findLiveOriginStream(streams, app, stream); origin != nil {
+		if origin.Width > 0 {
+			width = origin.Width
+		}
+		if origin.Height > 0 {
+			height = origin.Height
+		}
+		bitrate = origin.BitrateKbps
+		codec = liveProfileCodec(origin.VideoCodec)
+	}
+	profiles := make([]*commonv1.MediaProfile, 0, 1+len(liveAvailableABRLadder))
+	profiles = append(profiles, &commonv1.MediaProfile{
+		Quality:      liveOriginQuality,
+		Width:        width,
+		Height:       height,
+		BitrateKbps:  bitrate,
+		Codec:        codec,
+		PlaylistPath: fmt.Sprintf(liveOriginPlaylistPathPattern, app, stream),
+	})
+	for _, rung := range liveAvailableRungsForHeight(height) {
+		profiles = append(profiles, &commonv1.MediaProfile{
+			Quality:      rung.quality,
+			Width:        rung.width,
+			Height:       rung.height,
+			BitrateKbps:  rung.bitrateKbps,
+			Codec:        commonv1.VideoCodec_VIDEO_CODEC_H264,
+			PlaylistPath: fmt.Sprintf("/%s/%s_%s.m3u8", app, stream, rung.quality),
+		})
+	}
+	return profiles
+}
+
+func (uc *BffUsecase) readonlyLiveABRProfiles(ctx context.Context, room *livev1.LiveRoom) []*commonv1.MediaProfile {
+	app, stream := liveRoomAppStream(room)
+	var streams []srs.StreamInfo
+	if prober := uc.liveProberValue(); prober != nil {
+		if probed, err := probeActiveStreams(ctx, prober); err == nil {
+			streams = probed
+		}
+	}
+	return buildLiveAvailableABRProfiles(app, stream, streams)
+}
+
+func liveReadyDerivedQualities(streams []srs.StreamInfo, app, stream string) []string {
+	stream = strings.TrimSpace(stream)
+	app = strings.TrimSpace(app)
+	if stream == "" {
+		return []string{}
+	}
+	hasActiveFlag := false
+	for i := range streams {
+		if streams[i].Active {
+			hasActiveFlag = true
+			break
+		}
+	}
+	active := make(map[string]bool)
+	for i := range streams {
+		info := streams[i]
+		if info.App != "" && app != "" && info.App != app {
+			continue
+		}
+		if !info.Active && hasActiveFlag {
+			continue
+		}
+		name := strings.TrimSpace(info.Name)
+		if name == "" || name == stream {
+			continue
+		}
+		base, quality, ok := srs.ParseDerivedStreamName(name)
+		if !ok || base != stream {
+			continue
+		}
+		switch quality {
+		case "720p", "480p", "360p":
+			active[quality] = true
+		}
+	}
+	ready := make([]string, 0, 3)
+	for _, quality := range []string{"720p", "480p", "360p"} {
+		if active[quality] {
+			ready = append(ready, quality)
+		}
+	}
+	return ready
+}
+
 func ensureLiveABRSafe(ctx context.Context, client livev1.LiveServiceClient, roomID string) (resp *livev1.EnsureLiveABRResponse, err error) {
 	if client == nil {
 		return nil, fmt.Errorf("live service is not configured")
@@ -232,6 +398,68 @@ func (uc *BffUsecase) BuildLiveMasterPlaylist(ctx context.Context, roomID string
 	}
 	variants := buildLiveMasterVariants(streams, app, stream, uc.liveHLSPublicPrefixValue(), abrResp)
 	return RenderLiveMasterPlaylist(variants), nil
+}
+
+// EnsureLiveABR explicitly starts or renews on-demand ABR transcoding for a
+// live room after validating the room, then reports which derived renditions
+// are currently active in SRS.
+func (uc *BffUsecase) EnsureLiveABR(ctx context.Context, roomID string) (*LiveABREnsureResult, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+
+	roomResp, err := uc.clients.Live.GetRoom(ctx, &livev1.GetRoomRequest{RoomId: roomID})
+	if err != nil {
+		return nil, err
+	}
+	room := roomResp.GetRoom()
+	if room == nil {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return nil, commonv1.ErrorErrorReasonContentModerationBlocked("room is banned")
+	}
+
+	ensureCtx, ensureCancel := context.WithTimeout(ctx, liveMasterEnsureTimeout)
+	abrResp, ensureErr := ensureLiveABRSafe(ensureCtx, uc.clients.Live, roomID)
+	ensureCancel()
+	if ensureErr != nil {
+		return nil, ensureErr
+	}
+	if abrResp == nil {
+		abrResp = &livev1.EnsureLiveABRResponse{}
+	}
+
+	app, stream := resolveLiveAppStream(room, abrResp, roomID)
+	var streams []srs.StreamInfo
+	if prober := uc.liveProberValue(); prober != nil {
+		streams, _ = probeActiveStreams(ctx, prober)
+	}
+	if strings.TrimSpace(abrResp.GetSrsApp()) != "" {
+		app = strings.TrimSpace(abrResp.GetSrsApp())
+	}
+	if strings.TrimSpace(abrResp.GetMasterStream()) != "" {
+		stream = strings.TrimSpace(abrResp.GetMasterStream())
+	}
+	profiles := abrResp.GetProfiles()
+	if len(profiles) == 0 {
+		profiles = buildLiveAvailableABRProfiles(app, stream, streams)
+	}
+	return &LiveABREnsureResult{
+		Mode:              abrResp.GetMode(),
+		TranscodingActive: abrResp.GetTranscodingActive(),
+		SrsApp:            app,
+		MasterStream:      stream,
+		ReadyQualities:    liveReadyDerivedQualities(streams, app, stream),
+		Profiles:          profiles,
+	}, nil
 }
 
 func buildLiveMasterVariants(streams []srs.StreamInfo, app, stream, prefix string, abrResp *livev1.EnsureLiveABRResponse) []LiveMasterVariant {

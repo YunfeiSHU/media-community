@@ -641,6 +641,108 @@ func TestBffHTTPServer_MasterPlaylistRoute(t *testing.T) {
 	})
 }
 
+type liveABREnsureJSON struct {
+	Mode              string   `json:"mode"`
+	TranscodingActive bool     `json:"transcodingActive"`
+	SrsApp            string   `json:"srsApp"`
+	MasterStream      string   `json:"masterStream"`
+	ReadyQualities    []string `json:"readyQualities"`
+	Profiles          []struct {
+		Quality      string `json:"quality"`
+		Width        int32  `json:"width"`
+		Height       int32  `json:"height"`
+		BitrateKbps  int32  `json:"bitrateKbps"`
+		Codec        string `json:"codec"`
+		PlaylistPath string `json:"playlistPath"`
+	} `json:"profiles"`
+}
+
+func TestBffHTTPServer_LiveABREnsureRoute(t *testing.T) {
+	const secret = "http-abr-ensure-secret"
+	live := &routeMockLive{
+		room: liveRouteRoom("r_abr", livev1.RoomStatus_ROOM_STATUS_LIVE),
+		ensureResp: &livev1.EnsureLiveABRResponse{
+			Mode:              "pull_on_demand",
+			TranscodingActive: true,
+			SrsApp:            "live",
+			MasterStream:      "r_abr",
+			Profiles: []*commonv1.MediaProfile{
+				{Quality: "origin", Width: 1920, Height: 1080, BitrateKbps: 5000, Codec: commonv1.VideoCodec_VIDEO_CODEC_H264, PlaylistPath: "/live/r_abr.m3u8"},
+				{Quality: "720p", Width: 1280, Height: 720, BitrateKbps: 2500, Codec: commonv1.VideoCodec_VIDEO_CODEC_H264, PlaylistPath: "/live/r_abr_720p.m3u8"},
+			},
+		},
+	}
+	prober := routeProber{streams: []srs.StreamInfo{
+		{App: "live", Name: "r_abr", Active: true, Width: 1920, Height: 1080, BitrateKbps: 5000, VideoCodec: "H264"},
+		{App: "live", Name: "r_abr_720p", Active: true, Width: 1280, Height: 720, BitrateKbps: 2500, VideoCodec: "H264"},
+	}}
+	uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live}).WithLiveStreamProber(prober)
+	srv := server.NewHTTPServer(":0", secret, false, service.NewBffService(uc))
+
+	t.Run("401 without JWT and no ensure call", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/live/rooms/r_abr/abr/ensure", nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if live.ensureCalls.Load() != 0 {
+			t.Fatalf("unauthenticated request must not call EnsureLiveABR, calls=%d", live.ensureCalls.Load())
+		}
+	})
+
+	t.Run("200 triggers ensure and returns readyQualities", func(t *testing.T) {
+		token := signVodRouteToken(t, secret, "viewer-abr")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/live/rooms/r_abr/abr/ensure", strings.NewReader(`{"quality":"720p"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+			t.Fatalf("unexpected Content-Type: %q", got)
+		}
+		if live.ensureCalls.Load() != 1 {
+			t.Fatalf("EnsureLiveABR calls = %d, want 1", live.ensureCalls.Load())
+		}
+		var parsed liveABREnsureJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+			t.Fatalf("decode ensure response failed: %v body=%s", err, rec.Body.String())
+		}
+		if parsed.Mode != "pull_on_demand" || !parsed.TranscodingActive ||
+			parsed.SrsApp != "live" || parsed.MasterStream != "r_abr" {
+			t.Fatalf("unexpected ensure response: %+v", parsed)
+		}
+		if strings.Join(parsed.ReadyQualities, ",") != "720p" {
+			t.Fatalf("readyQualities = %v, want [720p]", parsed.ReadyQualities)
+		}
+		if len(parsed.Profiles) != 2 || parsed.Profiles[1].Quality != "720p" ||
+			parsed.Profiles[1].BitrateKbps != 2500 || parsed.Profiles[1].Codec != "H264" ||
+			parsed.Profiles[1].PlaylistPath != "/live/r_abr_720p.m3u8" {
+			t.Fatalf("unexpected profiles JSON: %+v", parsed.Profiles)
+		}
+	})
+
+	t.Run("404 missing room", func(t *testing.T) {
+		missing := &routeMockLive{getRoomErr: commonv1.ErrorErrorReasonRoomNotFound("room not found")}
+		missingUC := biz.NewBffUsecase(biz.DownstreamClients{Live: missing})
+		missingSrv := server.NewHTTPServer(":0", secret, false, service.NewBffService(missingUC))
+		token := signVodRouteToken(t, secret, "viewer-abr")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/live/rooms/missing/abr/ensure", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		missingSrv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if missing.ensureCalls.Load() != 0 {
+			t.Fatalf("missing room must not call EnsureLiveABR")
+		}
+	})
+}
+
 func TestBffHTTPServer_LinkMicLeaveRoute(t *testing.T) {
 	const secret = "http-linkmic-leave-secret"
 	newServer := func(live *routeMockLive, optionalAuth bool) *httptest.Server {

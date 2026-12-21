@@ -62,6 +62,15 @@ export interface RawEnterLiveRoomResponse {
   abr_mode?: string;
 }
 
+export interface RawEnsureLiveAbrResponse {
+  mode?: string;
+  transcodingActive?: boolean;
+  srsApp?: string;
+  masterStream?: string;
+  readyQualities?: string[];
+  profiles?: RawMediaProfile[];
+}
+
 export interface RawMediaProfile {
   quality?: string;
   width?: number | string;

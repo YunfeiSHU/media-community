@@ -194,11 +194,14 @@ func TestBffUsecase_EnterLiveRoomDegradesGracefully(t *testing.T) {
 	if resp.GetAbrMasterHlsUrl() != "/api/v1/live/rooms/room_1/master.m3u8" {
 		t.Fatalf("unexpected abr_master_hls_url: %q", resp.GetAbrMasterHlsUrl())
 	}
-	if !slices.Contains(resp.GetDegradedModules(), "live-abr") {
-		t.Fatalf("expected live-abr in degraded_modules, got %v", resp.GetDegradedModules())
+	if slices.Contains(resp.GetDegradedModules(), "live-abr") {
+		t.Fatalf("read-only EnterLiveRoom must not degrade live-abr, got %v", resp.GetDegradedModules())
 	}
-	if len(resp.GetAbrProfiles()) != 1 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
-		t.Fatalf("expected origin fallback profile, got %+v", resp.GetAbrProfiles())
+	if resp.GetAbrMode() != "pull_on_demand" {
+		t.Fatalf("unexpected abr_mode: %q", resp.GetAbrMode())
+	}
+	if len(resp.GetAbrProfiles()) != 4 || resp.GetAbrProfiles()[0].GetQuality() != "origin" {
+		t.Fatalf("expected full read-only fallback ladder, got %+v", resp.GetAbrProfiles())
 	}
 }
 

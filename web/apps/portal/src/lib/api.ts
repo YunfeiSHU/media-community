@@ -12,6 +12,7 @@ import type {
   RawCreateVodUploadResponse,
   RawDeleteVodWatchHistoryResponse,
   RawEnterLiveRoomResponse,
+  RawEnsureLiveAbrResponse,
   RawGetRoomContributionsResponse,
   RawGetVodPlaybackResponse,
   RawGetWalletBalanceResponse,
@@ -419,6 +420,24 @@ export class PortalApiClient {
     });
     return this.request<RawEnterLiveRoomResponse>(
       `/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter${query}`,
+    );
+  }
+
+  async ensureLiveAbr(
+    roomId: string,
+    quality?: string,
+  ): Promise<RawEnsureLiveAbrResponse> {
+    const payload: Record<string, string> = {};
+    const normalizedQuality = typeof quality === 'string' ? quality.trim() : '';
+    if (normalizedQuality !== '') {
+      payload.quality = normalizedQuality;
+    }
+    return this.request<RawEnsureLiveAbrResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/abr/ensure`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
     );
   }
 

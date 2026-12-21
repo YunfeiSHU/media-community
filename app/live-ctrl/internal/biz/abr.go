@@ -707,9 +707,10 @@ func (m *LiveABRManager) StopRoomABR(ctx context.Context, roomID string) error {
 }
 
 // ReapIdle stops pull_on_demand room tasks idle longer than IdleTTL and returns the count reaped.
-// Before reaping, it probes SRS active streams and renews any room whose origin or
-// derived rendition still has an active viewer (Clients > 1), so transcode
-// processes never get killed while viewers are watching HLS/FLV derivatives.
+// Before reaping, it probes SRS active streams and renews only rooms whose
+// derived rendition (_720p/_480p/_360p) still has an active viewer (Clients > 1).
+// Origin-only viewers (for example viewers back on the original FLV stream) do
+// not keep the transcode process alive.
 func (m *LiveABRManager) ReapIdle(now time.Time) int {
 	if m == nil {
 		return 0
@@ -742,7 +743,7 @@ func (m *LiveABRManager) ReapIdle(now time.Time) int {
 	if m.prober != nil {
 		streams := m.probeActiveStreamsForIdle()
 		for _, candidate := range candidates {
-			if roomHasActiveViewers(streams, candidate.task.app, candidate.task.stream) {
+			if roomHasActiveDerivedViewers(streams, candidate.task.app, candidate.task.stream) {
 				activeRooms[candidate.roomID] = true
 			}
 		}
@@ -824,7 +825,7 @@ func (m *LiveABRManager) probeActiveStreamsForIdle() []srs.StreamInfo {
 	}
 }
 
-func roomHasActiveViewers(streams []srs.StreamInfo, app, stream string) bool {
+func roomHasActiveDerivedViewers(streams []srs.StreamInfo, app, stream string) bool {
 	stream = strings.TrimSpace(stream)
 	if stream == "" {
 		return false
@@ -840,11 +841,15 @@ func roomHasActiveViewers(streams []srs.StreamInfo, app, stream string) bool {
 			continue
 		}
 		name := strings.TrimSpace(info.Name)
-		if name != stream {
-			base, _, ok := srs.ParseDerivedStreamName(name)
-			if !ok || base != stream {
-				continue
-			}
+		// Only derived sub-streams keep the transcoder alive; the original
+		// stream (name == stream) must not prevent idle reaping after viewers
+		// switch back to origin FLV.
+		if name == stream {
+			continue
+		}
+		base, _, ok := srs.ParseDerivedStreamName(name)
+		if !ok || base != stream {
+			continue
 		}
 		return true
 	}

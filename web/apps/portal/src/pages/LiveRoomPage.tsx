@@ -54,6 +54,17 @@ import {
 } from '../lib/qualityControl.ts';
 import type { ActiveHlsLevel, HlsLevelInfo } from '../lib/qualityControl.ts';
 import {
+  isLiveDerivedQualityReady,
+  LIVE_ABR_DERIVED_POLL_INTERVAL_MS,
+  LIVE_ABR_DERIVED_POLL_TIMEOUT_MS,
+  LIVE_ABR_RENEW_INTERVAL_MS,
+  normalizeLiveDerivedQualityId,
+  planLiveQualitySelection,
+  resolveDerivedPollOutcome,
+  shouldRefreshHlsMaster,
+  shouldRenewLiveAbr,
+} from '../lib/liveAbrStrategy.ts';
+import {
   resolveLinkMicDisplayName,
   resolveLinkMicGuestId,
 } from '../lib/linkMicRtc.ts';
@@ -190,6 +201,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [liveProtocol, setLiveProtocol] = useState<'flv' | 'hls'>('flv');
   const [streamError, setStreamError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [pendingDerivedQuality, setPendingDerivedQuality] = useState<string | null>(null);
+  const [hlsRefreshNonce, setHlsRefreshNonce] = useState(0);
 
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -226,11 +239,42 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const pendingDerivedRef = useRef<{
+    roomId: string;
+    quality: string;
+    cancelled: boolean;
+    timer: number | null;
+    deadline: number;
+  } | null>(null);
+  const hlsColdStartRefreshRef = useRef('');
+
+  const cancelPendingDerived = useCallback((): void => {
+    const pending = pendingDerivedRef.current;
+    if (!pending) {
+      return;
+    }
+    pending.cancelled = true;
+    if (pending.timer !== null) {
+      window.clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    pendingDerivedRef.current = null;
+    setPendingDerivedQuality(null);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      const pending = pendingDerivedRef.current;
+      if (pending) {
+        pending.cancelled = true;
+        if (pending.timer !== null) {
+          window.clearTimeout(pending.timer);
+          pending.timer = null;
+        }
+        pendingDerivedRef.current = null;
+      }
     };
   }, []);
 
@@ -332,6 +376,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     () => normalizeLiveMasterHlsUrl(session?.abrMasterHlsUrl, effectiveRoomId),
     [session?.abrMasterHlsUrl, effectiveRoomId],
   );
+  const playbackAbrMasterHlsUrl = useMemo(() => {
+    if (abrMasterHlsUrl === '' || hlsRefreshNonce <= 0) {
+      return abrMasterHlsUrl;
+    }
+    const separator = abrMasterHlsUrl.includes('?') ? '&' : '?';
+    return `${abrMasterHlsUrl}${separator}abr_refresh=${hlsRefreshNonce}`;
+  }, [abrMasterHlsUrl, hlsRefreshNonce]);
   const abrRoomIdentity = useMemo(
     () => ({
       roomId: matchedSrsStream?.name || session?.room.roomId || routeRoomId || '',
@@ -488,7 +539,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       resolveLivePlaybackTarget({
         qualityId,
         liveProtocol,
-        abrMasterHlsUrl,
+        abrMasterHlsUrl: playbackAbrMasterHlsUrl,
         baseFlvUrl: activeFlvUrl || liveSources.flvUrl,
         baseHlsUrl: hlsUrl,
         app: streamApp,
@@ -499,7 +550,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     [
       activeDerivedQualities,
       activeFlvUrl,
-      abrMasterHlsUrl,
+      playbackAbrMasterHlsUrl,
       hasMultiLiveQuality,
       hlsUrl,
       liveProtocol,
@@ -616,6 +667,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   // Probe SRS active streams, then load / auto-create the real BFF live room.
   useEffect(() => {
     let cancelled = false;
+    cancelPendingDerived();
+    hlsColdStartRefreshRef.current = '';
+    setHlsRefreshNonce(0);
     setLoading(true);
     setLoadError(null);
     setSession(null);
@@ -760,7 +814,14 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     return () => {
       cancelled = true;
     };
-  }, [routeRoomId, push, selfMicUid, selfDisplayName, loadRoomFinancials]);
+  }, [
+    routeRoomId,
+    push,
+    selfMicUid,
+    selfDisplayName,
+    loadRoomFinancials,
+    cancelPendingDerived,
+  ]);
 
   // Refresh the real SRS stream status every 10 seconds so viewer counts stay truthful.
   useEffect(() => {
@@ -789,6 +850,139 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       window.clearInterval(timer);
     };
   }, [session?.room.roomId, session?.room.srsApp, session?.room.srsStream]);
+
+  // Strategy C: switching protocol away from FLV cancels any pending derived
+  // quality auto-switch so stale polling can never hijack the new protocol.
+  useEffect(() => {
+    if (livePlaybackTarget.effectiveProtocol !== 'flv') {
+      cancelPendingDerived();
+    } else {
+      hlsColdStartRefreshRef.current = '';
+    }
+  }, [livePlaybackTarget.effectiveProtocol, cancelPendingDerived]);
+
+  // Strategy C HLS cold start: while hls.js only parsed the origin single
+  // variant, poll SRS for newly ready derivatives, then refresh the master
+  // playlist once so multi-quality becomes available smoothly.
+  useEffect(() => {
+    if (!session || !isRoomLive || effectiveRoomId === '' || abrMasterHlsUrl === '') {
+      return undefined;
+    }
+    if (livePlaybackTarget.effectiveProtocol !== 'hls') {
+      return undefined;
+    }
+    if (liveHlsLevels.length > 1 || liveAbrStreams.derived.length > 0) {
+      return undefined;
+    }
+    const roomIdentity = session.room;
+    let cancelled = false;
+    let timer: number | null = null;
+    const deadline = Date.now() + LIVE_ABR_DERIVED_POLL_TIMEOUT_MS;
+    async function poll(): Promise<void> {
+      if (cancelled) {
+        return;
+      }
+      try {
+        const streams = await fetchSrsActiveStreams();
+        if (cancelled) {
+          return;
+        }
+        setSrsStreams(streams);
+        const origin = findSrsStreamForRoom(streams, roomIdentity);
+        if (origin) {
+          setMatchedSrsStream(origin);
+        }
+        if (findSrsAbrStreamsForRoom(streams, abrRoomIdentity).derived.length > 0) {
+          return;
+        }
+      } catch {
+        // Keep polling until the bounded deadline on transient SRS failures.
+      }
+      if (!cancelled && Date.now() < deadline) {
+        timer = window.setTimeout(() => {
+          timer = null;
+          void poll();
+        }, LIVE_ABR_DERIVED_POLL_INTERVAL_MS);
+      }
+    }
+    timer = window.setTimeout(() => {
+      timer = null;
+      void poll();
+    }, LIVE_ABR_DERIVED_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [
+    session,
+    isRoomLive,
+    effectiveRoomId,
+    abrMasterHlsUrl,
+    livePlaybackTarget.effectiveProtocol,
+    liveHlsLevels.length,
+    liveAbrStreams.derived.length,
+    abrRoomIdentity,
+  ]);
+
+  useEffect(() => {
+    if (!session || !isRoomLive) {
+      return;
+    }
+    if (
+      !shouldRefreshHlsMaster({
+        effectiveProtocol: livePlaybackTarget.effectiveProtocol,
+        hlsLevelCount: liveHlsLevels.length,
+        hasDerivedStreams: liveAbrStreams.derived.length > 0,
+      })
+    ) {
+      return;
+    }
+    const signature = liveAbrStreams.derived
+      .map((item) => item.quality)
+      .join(',');
+    if (signature === '' || hlsColdStartRefreshRef.current === signature) {
+      return;
+    }
+    hlsColdStartRefreshRef.current = signature;
+    setHlsRefreshNonce((prev) => prev + 1);
+  }, [
+    session,
+    isRoomLive,
+    abrMasterHlsUrl,
+    livePlaybackTarget.effectiveProtocol,
+    liveHlsLevels.length,
+    liveAbrStreams.derived,
+  ]);
+
+  const liveAbrRenewalEligible = shouldRenewLiveAbr({
+    isRoomLive,
+    effectiveProtocol: livePlaybackTarget.effectiveProtocol,
+    qualityId,
+    pendingDerivedQuality,
+  });
+  const liveAbrRenewQualityRef = useRef<string | undefined>(undefined);
+  liveAbrRenewQualityRef.current =
+    pendingDerivedQuality ??
+    (normalizeLiveDerivedQualityId(qualityId) ||
+      (qualityId.trim().toLowerCase() !== 'origin' &&
+      !isAutoQualityId(qualityId)
+        ? qualityId
+        : undefined));
+  useEffect(() => {
+    if (!session || effectiveRoomId === '' || !liveAbrRenewalEligible) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      void api
+        .ensureLiveAbr(effectiveRoomId, liveAbrRenewQualityRef.current)
+        .catch(() => undefined);
+    }, LIVE_ABR_RENEW_INTERVAL_MS);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [session, effectiveRoomId, liveAbrRenewalEligible]);
 
   const syncGiftQueueRef = useRef<(() => void) | null>(null);
 
@@ -999,6 +1193,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     if (retrying) {
       return;
     }
+    cancelPendingDerived();
+    hlsColdStartRefreshRef.current = '';
+    setHlsRefreshNonce(0);
     setRetrying(true);
     setStreamError(null);
     setLiveProtocol('flv');
@@ -1078,12 +1275,21 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         setRetrying(false);
       }
     }
-  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, loadRoomFinancials]);
+  }, [
+    retrying,
+    cancelPendingDerived,
+    routeRoomId,
+    session?.room.roomId,
+    rtmpPushUrl,
+    push,
+    loadRoomFinancials,
+  ]);
 
   const handleStreamError = useCallback(
     (message: string): void => {
       const fallbackHlsUrl = abrMasterHlsUrl || liveSources.hlsUrl;
       if (liveProtocol === 'flv' && fallbackHlsUrl !== '') {
+        cancelPendingDerived();
         setLiveProtocol('hls');
         push({
           tone: 'warning',
@@ -1099,15 +1305,108 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         message,
       });
     },
-    [liveProtocol, abrMasterHlsUrl, liveSources.hlsUrl, push],
+    [liveProtocol, cancelPendingDerived, abrMasterHlsUrl, liveSources.hlsUrl, push],
   );
 
-  const handleSelectQuality = (id: string): void => {
-    if (id === qualityId) {
+  const wakeDerivedQuality = (derivedQuality: string): void => {
+    const roomId = effectiveRoomId;
+    if (roomId === '') {
       return;
     }
+    cancelPendingDerived();
+    const pending = {
+      roomId,
+      quality: derivedQuality,
+      cancelled: false,
+      timer: null as number | null,
+      deadline: Date.now() + LIVE_ABR_DERIVED_POLL_TIMEOUT_MS,
+    };
+    pendingDerivedRef.current = pending;
+    setPendingDerivedQuality(derivedQuality);
+    void api.ensureLiveAbr(roomId, derivedQuality).catch(() => undefined);
+
+    const scheduleNext = (): void => {
+      if (pending.cancelled || pendingDerivedRef.current !== pending) {
+        return;
+      }
+      pending.timer = window.setTimeout(() => {
+        pending.timer = null;
+        void poll();
+      }, LIVE_ABR_DERIVED_POLL_INTERVAL_MS);
+    };
+    async function poll(): Promise<void> {
+      if (pending.cancelled || pendingDerivedRef.current !== pending) {
+        return;
+      }
+      let streams: SrsActiveStream[] | null = null;
+      try {
+        streams = await fetchSrsActiveStreams();
+      } catch {
+        streams = null;
+      }
+      if (pending.cancelled || pendingDerivedRef.current !== pending) {
+        return;
+      }
+      const abrStreams = streams
+        ? findSrsAbrStreamsForRoom(streams, abrRoomIdentity)
+        : null;
+      const ready = abrStreams
+        ? abrStreams.derived.some(
+            (item) =>
+              normalizeLiveDerivedQualityId(item.quality) === derivedQuality,
+          )
+        : false;
+      const timedOut = Date.now() >= pending.deadline;
+      const outcome = resolveDerivedPollOutcome({
+        ready,
+        timedOut,
+        hasAbrMaster: abrMasterHlsUrl !== '',
+      });
+      if (outcome === 'wait') {
+        scheduleNext();
+        return;
+      }
+      pendingDerivedRef.current = null;
+      setPendingDerivedQuality(null);
+      if (outcome === 'switch-flv') {
+        const readyStreams = streams ?? [];
+        setSrsStreams(readyStreams);
+        if (session?.room) {
+          const origin = findSrsStreamForRoom(readyStreams, session.room);
+          if (origin) {
+            setMatchedSrsStream(origin);
+          }
+        }
+        setQualityId(derivedQuality);
+        push({
+          tone: 'success',
+          title: '低延迟 FLV 子流已就绪',
+          message: `已自动切换到 ${derivedQuality.toUpperCase()} 低延迟 FLV 子流`,
+        });
+        return;
+      }
+      if (outcome === 'fallback-hls') {
+        setQualityId(derivedQuality);
+        setLiveProtocol('hls');
+        push({
+          tone: 'warning',
+          title: '子流准备超时，已切换 HLS Master',
+          message: `${derivedQuality.toUpperCase()} 衍生子流暂未就绪，已回退到 HLS 自动 ABR 主清单`,
+        });
+        return;
+      }
+      push({
+        tone: 'warning',
+        title: '子流准备超时',
+        message: `${derivedQuality.toUpperCase()} 衍生子流仍未就绪，已保持当前原画播放`,
+      });
+    }
+    scheduleNext();
+  };
+
+  const handleSelectQuality = (id: string): void => {
     const target = liveQualityOptions.find((item) => item.id === id);
-    if (!target) {
+      if (!target) {
       push({
         tone: 'error',
         title: '清晰度切换失败',
@@ -1116,61 +1415,95 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       return;
     }
     const currentProtocol = livePlaybackTarget.effectiveProtocol;
-    const requestedManual = id !== 'origin' && !isAutoQualityId(id);
-    const normalizedId = id.trim().toLowerCase();
-    const derivedReady = activeDerivedQualities.some(
-      (quality) => quality.trim().toLowerCase() === normalizedId,
-    );
-    const nextTarget = resolveLivePlaybackTarget({
+    const plan = planLiveQualitySelection({
       qualityId: id,
-      liveProtocol: currentProtocol,
-      abrMasterHlsUrl,
-      baseFlvUrl: activeFlvUrl || liveSources.flvUrl,
-      baseHlsUrl: hlsUrl,
-      app: streamApp,
-      streamName,
+      effectiveProtocol: currentProtocol,
       activeDerivedQualities,
-      hasMultiQuality: hasMultiLiveQuality,
+      abrMasterHlsUrl,
     });
-    if (
-      requestedManual &&
-      currentProtocol === 'flv' &&
-      !derivedReady &&
-      abrMasterHlsUrl === ''
-    ) {
-      push({
-        tone: 'warning',
-        title: '清晰度准备中',
-        message: `${target.label} 子流尚未就绪，已保持当前播放流`,
-      });
-      return;
-    }
-    setQualityId(id);
-    if (nextTarget.effectiveProtocol !== liveProtocol) {
-      setLiveProtocol(nextTarget.effectiveProtocol);
-    }
-    if (
-      requestedManual &&
-      currentProtocol === 'flv' &&
-      !derivedReady &&
-      abrMasterHlsUrl !== ''
-    ) {
-      push({
-        tone: 'warning',
-        title: '子流暂未就绪，已切换 HLS Master',
-        message: `${target.label} 衍生子流尚未活跃，已通过自动 ABR 主清单播放`,
-      });
-      return;
-    }
-    if (isAutoQualityId(id) && abrMasterHlsUrl !== '') {
+
+    if (plan.action === 'origin') {
+      cancelPendingDerived();
+      if (id === qualityId) {
+        return;
+      }
+      setQualityId(id);
+      if (liveProtocol !== currentProtocol) {
+        setLiveProtocol(currentProtocol);
+      }
       push({
         tone: 'success',
-        title: '已切换自动 ABR (HLS)',
-        message: 'hls.js 将根据实时带宽自动升降清晰度',
+        title: '已切换原画',
+        message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
       });
       return;
     }
-    if (requestedManual && nextTarget.effectiveProtocol === 'flv' && derivedReady) {
+
+    if (plan.action === 'auto') {
+      cancelPendingDerived();
+      if (id === qualityId) {
+        return;
+      }
+      setQualityId(id);
+      if (abrMasterHlsUrl !== '') {
+        setLiveProtocol('hls');
+        push({
+          tone: 'success',
+          title: '已切换自动 ABR (HLS)',
+          message: 'hls.js 将根据实时带宽自动升降清晰度',
+        });
+        return;
+      }
+      push({
+        tone: 'success',
+        title: '清晰度已切换',
+        message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
+      });
+      return;
+    }
+
+    if (plan.derivedQuality === '') {
+      cancelPendingDerived();
+      if (id === qualityId) {
+        return;
+      }
+      setQualityId(id);
+      push({
+        tone: 'success',
+        title: '清晰度已切换',
+        message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
+      });
+      return;
+    }
+
+    if (plan.action === 'hls-quality') {
+      cancelPendingDerived();
+      if (id === qualityId) {
+        return;
+      }
+      setQualityId(id);
+      if (plan.shouldEnsure && effectiveRoomId !== '') {
+        void api
+          .ensureLiveAbr(effectiveRoomId, plan.derivedQuality || undefined)
+          .catch(() => undefined);
+      }
+      push({
+        tone: 'success',
+        title: '清晰度已切换',
+        message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
+      });
+      return;
+    }
+
+    if (plan.action === 'flv-derived-ready') {
+      cancelPendingDerived();
+      if (id === qualityId) {
+        return;
+      }
+      setQualityId(id);
+      void api
+        .ensureLiveAbr(effectiveRoomId, plan.derivedQuality)
+        .catch(() => undefined);
       push({
         tone: 'success',
         title: '已切换低延迟 FLV 子流',
@@ -1178,11 +1511,25 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       });
       return;
     }
-    push({
-      tone: 'success',
-      title: '清晰度已切换',
-      message: `${target.label}${target.detail ? ` · ${target.detail}` : ''}`,
-    });
+
+    if (plan.waitForDerived) {
+      if (
+        qualityId !== id &&
+        pendingDerivedRef.current?.quality === plan.derivedQuality
+      ) {
+        void api
+          .ensureLiveAbr(effectiveRoomId, plan.derivedQuality)
+          .catch(() => undefined);
+      } else {
+        wakeDerivedQuality(plan.derivedQuality);
+      }
+      push({
+        tone: 'warning',
+        title: '清晰度准备中',
+        message: '正在按需启动多画质转码，先保持原画播放，就绪后自动切换',
+      });
+      return;
+    }
   };
 
   const handleHlsLevelsChange = useCallback((levels: HlsLevelInfo[]): void => {
@@ -1204,9 +1551,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         title: '线路切换失败',
         message: '目标线路不可用，已保持当前线路',
       });
-      return;
-    }
-    setLineLoading(true);
+        return;
+      }
+      cancelPendingDerived();
+      setLineLoading(true);
     try {
       // Refresh signed lines from bff-web for the chosen provider region.
       const raw = await api.enterLiveRoom(effectiveRoomId, {
@@ -1220,10 +1568,19 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       const targetProtocol = lineProtocolFor(target);
       setActiveLineId(id);
       setLiveProtocol(targetProtocol);
-      if (targetProtocol === 'flv' && isAutoQualityId(qualityId)) {
-        // Auto ABR resolves to the HLS master playlist; drop back to origin
-        // so selecting an FLV line really plays low-latency HTTP-FLV.
-        setQualityId('origin');
+      if (targetProtocol === 'flv') {
+        setLiveHlsLevels([]);
+        setActiveLiveHlsLevel(null);
+        const normalizedQuality = qualityId.trim().toLowerCase();
+        if (
+          isAutoQualityId(qualityId) ||
+          (normalizedQuality !== 'origin' &&
+            !isLiveDerivedQualityReady(activeDerivedQualities, qualityId))
+        ) {
+          // Auto ABR and not-yet-ready derivatives resolve to HLS; drop back
+          // to origin so selecting an FLV line really plays low-latency FLV.
+          setQualityId('origin');
+        }
       }
       push({
         tone: 'success',

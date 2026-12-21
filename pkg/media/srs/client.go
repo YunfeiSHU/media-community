@@ -23,14 +23,24 @@ type Client struct {
 }
 
 // NewClient constructs a Client targeting an SRS HTTP API endpoint.
+// DisableKeepAlives avoids hangs against SRS 5's lightweight http_api when
+// pooled HTTP/1.1 connections are closed peer-side (e.g. Docker port-forwarding).
 func NewClient(baseURL string) *Client {
 	if baseURL == "" {
 		baseURL = "http://localhost:1985"
 	}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+		transport.DisableKeepAlives = true
+	}
 	return &Client{
 		BaseURL: baseURL,
 		HTTPClient: &http.Client{
-			Timeout: 2 * time.Second,
+			Timeout:   2 * time.Second,
+			Transport: transport,
 		},
 	}
 }
