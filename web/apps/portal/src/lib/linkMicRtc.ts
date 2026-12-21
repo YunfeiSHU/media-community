@@ -174,6 +174,7 @@ export class LinkMicRtcController {
   private error = '';
   private localMuted = false;
   private monitorEnabled = false;
+  private monitorPreferenceTouched = false;
   private publishingSource: LinkMicPublishingSource = 'none';
   private publishingLabel = '';
   private fileLoopEnabled = true;
@@ -666,6 +667,9 @@ export class LinkMicRtcController {
     const destination = audioContext.createMediaStreamDestination();
     const monitorGain = audioContext.createGain();
     monitorGain.gain.value = 1;
+    if (!this.monitorPreferenceTouched) {
+      this.monitorEnabled = true;
+    }
     source.connect(destination);
     source.connect(monitorGain);
     if (this.monitorEnabled) {
@@ -824,6 +828,9 @@ export class LinkMicRtcController {
         // Keep the UI state in sync even if the SDK mute call races teardown.
       }
     }
+    if (this.fileState) {
+      this.fileState.monitorGain.gain.value = nextMuted ? 0 : 1;
+    }
     this.localMuted = nextMuted;
     this.emit();
   }
@@ -835,6 +842,7 @@ export class LinkMicRtcController {
   }
 
   setMonitorEnabled(enabled: boolean): void {
+    this.monitorPreferenceTouched = true;
     this.monitorEnabled = enabled === true;
     const state = this.fileState;
     if (state && this.audioContext) {

@@ -1691,15 +1691,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setLinkMicBusy(true);
     const controller = rtcControllerRef.current;
     if (controller) {
-      // The backend removes the LiveKit participant by identity; make sure a
-      // real RTC participant exists before calling leave, otherwise LiveKit
-      // returns not_found for seats that were never joined from this tab.
-      if (controller.getSnapshot().status !== 'connected') {
-        try {
-          await controller.connect();
-        } catch {
-          // Continue with the backend leave request even if RTC pre-connect fails.
-        }
+      // Gracefully close the client WebRTC connection before calling backend
+      // leave so LiveKit does not forcibly abort an open DataChannel. The
+      // backend treats already-absent participants (404) as idempotent.
+      try {
+        await controller.disconnect();
+      } catch {
+        // RTC teardown errors must not block releasing the backend mic slot.
       }
     }
     let leaveError: unknown = null;
@@ -1710,13 +1708,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       );
     } catch (error) {
       leaveError = error;
-    }
-    if (controller) {
-      try {
-        await controller.disconnect();
-      } catch {
-        // RTC teardown errors must not block the UI refresh.
-      }
     }
     removeStoredLinkMicCredential(effectiveRoomId);
     setLinkMicResult(null);
