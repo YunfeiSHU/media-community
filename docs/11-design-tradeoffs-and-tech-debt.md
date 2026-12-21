@@ -28,8 +28,8 @@
 | **DT-008** | 转码失败上报与 Temporal 重试语义冲突（FAILED 抖动、回调丢失无补偿） | 状态机 / 重试语义 | 媒资状态准确性 / 算力浪费 | Plan | 已关闭(Closed) · [REQ-8.2](delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md) (`0b23425`) → [13](13-stage-4-vod-pipeline-review.md) |
 | **DT-009** | 转码编排三套实现并存，遗留 `WorkerServer` 仍默认启动 | 历史实现累积 | 维护成本 / 行为漂移 | Plan（收敛为单一实现） | 已关闭(Closed) · [REQ-8.3](delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) (`6b804a4`) → [13](13-stage-4-vod-pipeline-review.md) |
 | **DT-010** | MinIO 凭据缺省值为可用的管理员账号 | 配置 fail-open | 存储安全 | Fix（缺省即启动失败） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) → [13](13-stage-4-vod-pipeline-review.md) |
-| **DT-011** | 连麦麦位 check-then-act 无原子性，`SaveRoom` 全量覆盖 | 并发竞态 | 麦位超卖 / 状态丢失更新 | Fix（CAS 或行锁） | 待评审 → [14](14-stage-5-live-review.md) |
-| **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | 直播间状态一致性 | Accept + 补偿任务 | 待评审 → [14](14-stage-5-live-review.md) |
+| **DT-011** | 连麦麦位 check-then-act 无原子性，`SaveRoom` 全量覆盖 | 并发竞态 | 麦位超卖 / 状态丢失更新 | Fix（CAS 或行锁） | 已关闭(Closed) · [REQ-1.4](delivery/phase-1/REQ-1.4-live-bff.md)（全量字段级行锁原子更新 / 并发测试）→ [14](14-stage-5-live-review.md) |
+| **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | 直播间状态一致性 | Accept + 补偿任务 | 已关闭(Closed) · [REQ-1.4](delivery/phase-1/REQ-1.4-live-bff.md)（`RoomStateReconciler` 漂移对账 + `LiveABRReaper`）→ [14](14-stage-5-live-review.md) |
 | **DT-013** | 扣款成功后 Kafka / 广播失败无补偿，且重试被幂等键掩盖 | 分布式事务边界 | 账务完整性 | Fix（outbox 或补偿） | 待评审 → [15](15-stage-6-interact-review.md) |
 | **DT-014** | Redis 主账与 PG 镜像账双写不一致路径 | 双存储一致性 | 对账 / 审计 | Plan | 待评审 → [15](15-stage-6-interact-review.md) |
 | **DT-015** | 进程内状态在多副本下语义退化（聚合器 / QoE 评估器 / GSLB 健康表 / DRM Token 表） | 水平扩展假设 | 10 万并发目标下的正确性 | Plan | 待评审 → [15](15-stage-6-interact-review.md) |

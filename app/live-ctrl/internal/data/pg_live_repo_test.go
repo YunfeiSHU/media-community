@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"google.golang.org/grpc"
@@ -84,7 +85,7 @@ func TestVodRPCTrigger_CallsRealGRPCClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer lis.Close()
+	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
 	fake := &fakeVodRPCServer{}
 	vodv1.RegisterVodServiceServer(gsrv, fake)
@@ -181,6 +182,290 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 	if err := repo.RecordDVR(ctx, roomID, "/dvr/it.mp4", "vid_it"); err != nil {
 		t.Fatalf("RecordDVR failed: %v", err)
+	}
+	if err := repo.SetRoomDVRVideo(ctx, roomID, "vid_it_dvr"); err != nil {
+		t.Fatalf("SetRoomDVRVideo failed: %v", err)
+	}
+	dvrRoom, err := repo.GetRoom(ctx, roomID)
+	if err != nil {
+		t.Fatalf("GetRoom after SetRoomDVRVideo failed: %v", err)
+	}
+	if dvrRoom.GetDvrVideoId() != "vid_it_dvr" ||
+		dvrRoom.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		len(dvrRoom.GetActiveMicUids()) != 2 {
+		t.Fatalf("SetRoomDVRVideo must only update dvr_video_id: %+v", dvrRoom)
+	}
+
+	micRoomID := "room_it_mic_" + randomHexForTest()
+	defer func() {
+		_, _ = repo.pool.Exec(context.Background(), `DELETE FROM live.rooms WHERE room_id = $1`, micRoomID)
+	}()
+	micRoom := &livev1.LiveRoom{
+		RoomId:      micRoomID,
+		AnchorUid:   "anchor_it",
+		Title:       "integration mic",
+		StreamKey:   "sk_" + micRoomID,
+		Status:      livev1.RoomStatus_ROOM_STATUS_LIVE,
+		SrsApp:      "live",
+		SrsStream:   micRoomID,
+		MaxMicSlots: 1,
+	}
+	if err := repo.CreateRoom(ctx, micRoom); err != nil {
+		t.Fatalf("CreateRoom mic room failed: %v", err)
+	}
+
+	// TryOccupyMicSlot: 20 concurrent guests competing for 1 slot.
+	const micGuests = 20
+	release := make(chan struct{})
+	occupyErrs := make([]error, micGuests)
+	var wg sync.WaitGroup
+	for i := 0; i < micGuests; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-release
+			_, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_it_"+strconv.Itoa(idx), 0)
+			occupyErrs[idx] = err
+		}(i)
+	}
+	close(release)
+	wg.Wait()
+	success := 0
+	full := 0
+	var winner string
+	for i, err := range occupyErrs {
+		switch {
+		case err == nil:
+			success++
+			winner = "guest_it_" + strconv.Itoa(i)
+		case commonv1.IsErrorReasonMicSlotFull(err):
+			full++
+		default:
+			t.Fatalf("TryOccupyMicSlot guest %d unexpected error: %v", i, err)
+		}
+	}
+	if success != 1 || full != micGuests-1 {
+		t.Fatalf("TryOccupyMicSlot success=%d full=%d, want 1/%d", success, full, micGuests-1)
+	}
+	gotMic, err := repo.GetRoom(ctx, micRoomID)
+	if err != nil {
+		t.Fatalf("GetRoom mic room failed: %v", err)
+	}
+	if got := gotMic.GetActiveMicUids(); len(got) != 1 || got[0] != winner {
+		t.Fatalf("active mics = %v, want [%s]", got, winner)
+	}
+
+	// ReleaseMicSlot without stopping egress keeps LIVE status.
+	released, stopped, err := repo.ReleaseMicSlot(ctx, micRoomID, winner, false)
+	if err != nil || stopped != "" || len(released.GetActiveMicUids()) != 0 ||
+		released.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
+		t.Fatalf("ReleaseMicSlot(false) = room=%+v stopped=%q err=%v", released, stopped, err)
+	}
+
+	// SetRoomLinkMic persists link-mic metadata without overwriting mic slots.
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_link_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for link mic failed: %v", err)
+	}
+	linked, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_it_link")
+	if err != nil {
+		t.Fatalf("SetRoomLinkMic failed: %v", err)
+	}
+	if linked.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		linked.GetEgressId() != "EG_it_link" ||
+		len(linked.GetActiveMicUids()) != 1 || linked.GetActiveMicUids()[0] != "guest_link_it" {
+		t.Fatalf("SetRoomLinkMic returned unexpected room: %+v", linked)
+	}
+	fetchedLink, err := repo.GetRoom(ctx, micRoomID)
+	if err != nil || fetchedLink.GetLivekitRoomName() != "lk_"+micRoomID ||
+		fetchedLink.GetEgressId() != "EG_it_link" ||
+		len(fetchedLink.GetActiveMicUids()) != 1 {
+		t.Fatalf("GetRoom after SetRoomLinkMic = %+v err=%v", fetchedLink, err)
+	}
+
+	// TransitionRoomLive preserves LINK_MIC status, egress and active mics.
+	liveRoom, err := repo.TransitionRoomLive(ctx, micRoomID, time.Now().Unix())
+	if err != nil {
+		t.Fatalf("TransitionRoomLive on LINK_MIC failed: %v", err)
+	}
+	if liveRoom.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		liveRoom.GetEgressId() != "EG_it_link" ||
+		len(liveRoom.GetActiveMicUids()) != 1 || liveRoom.GetActiveMicUids()[0] != "guest_link_it" {
+		t.Fatalf("TransitionRoomLive LINK_MIC mutated room: %+v", liveRoom)
+	}
+
+	// TransitionRoomIdle clears egress and deactivates active mic sessions.
+	updated, err := repo.TransitionRoomIdle(ctx, micRoomID)
+	if err != nil || !updated {
+		t.Fatalf("TransitionRoomIdle = (%v, %v), want (true, nil)", updated, err)
+	}
+	idleRoom, err := repo.GetRoom(ctx, micRoomID)
+	if err != nil {
+		t.Fatalf("GetRoom after TransitionRoomIdle failed: %v", err)
+	}
+	if idleRoom.GetStatus() != livev1.RoomStatus_ROOM_STATUS_IDLE ||
+		idleRoom.GetEgressId() != "" || len(idleRoom.GetActiveMicUids()) != 0 {
+		t.Fatalf("TransitionRoomIdle left unexpected room: %+v", idleRoom)
+	}
+	if updated, err := repo.TransitionRoomIdle(ctx, micRoomID); err != nil || updated {
+		t.Fatalf("second TransitionRoomIdle = (%v, %v), want (false, nil)", updated, err)
+	}
+
+	// TransitionRoomLive from IDLE sets LIVE and started_at.
+	startedAt := time.Now().Unix()
+	liveAgain, err := repo.TransitionRoomLive(ctx, micRoomID, startedAt)
+	if err != nil || liveAgain.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		liveAgain.GetStartedAtUnix() != startedAt {
+		t.Fatalf("TransitionRoomLive from IDLE = room=%+v err=%v", liveAgain, err)
+	}
+
+	// SyncEgressEnded stale/empty guard/matching behavior.
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_sync_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for egress sync failed: %v", err)
+	}
+	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_sync_it"); err != nil {
+		t.Fatalf("SetRoomLinkMic for egress sync failed: %v", err)
+	}
+	accepted, err := repo.SyncEgressEnded(ctx, "lk_"+micRoomID, "EG_stale")
+	if err != nil || !accepted {
+		t.Fatalf("stale SyncEgressEnded = (%v, %v), want (true, nil)", accepted, err)
+	}
+	afterStale, _ := repo.GetRoom(ctx, micRoomID)
+	if afterStale.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		afterStale.GetEgressId() != "EG_sync_it" || len(afterStale.GetActiveMicUids()) != 1 {
+		t.Fatalf("stale SyncEgressEnded mutated room: %+v", afterStale)
+	}
+	accepted, err = repo.SyncEgressEnded(ctx, "lk_"+micRoomID, "")
+	if err != nil || accepted {
+		t.Fatalf("empty-egress SyncEgressEnded = (%v, %v), want (false, nil)", accepted, err)
+	}
+	afterEmpty, _ := repo.GetRoom(ctx, micRoomID)
+	if afterEmpty.GetEgressId() != "EG_sync_it" || len(afterEmpty.GetActiveMicUids()) != 1 {
+		t.Fatalf("empty-egress SyncEgressEnded cleared active egress: %+v", afterEmpty)
+	}
+	accepted, err = repo.SyncEgressEnded(ctx, "lk_"+micRoomID, "EG_sync_it")
+	if err != nil || !accepted {
+		t.Fatalf("matching SyncEgressEnded = (%v, %v), want (true, nil)", accepted, err)
+	}
+	afterSync, _ := repo.GetRoom(ctx, micRoomID)
+	if afterSync.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		afterSync.GetEgressId() != "" || len(afterSync.GetActiveMicUids()) != 0 {
+		t.Fatalf("matching SyncEgressEnded did not restore LIVE: %+v", afterSync)
+	}
+
+	// CompleteLinkMicStopIfEmpty rejects mismatched egress and non-empty mics,
+	// then restores LIVE once the last mic is released and egress matches.
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_complete_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for complete failed: %v", err)
+	}
+	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_complete_it"); err != nil {
+		t.Fatalf("SetRoomLinkMic for complete failed: %v", err)
+	}
+	completed, err := repo.CompleteLinkMicStopIfEmpty(ctx, micRoomID, "EG_wrong")
+	if err != nil || completed {
+		t.Fatalf("CompleteLinkMicStopIfEmpty mismatch = (%v, %v), want (false, nil)", completed, err)
+	}
+	afterMismatch, _ := repo.GetRoom(ctx, micRoomID)
+	if afterMismatch.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		afterMismatch.GetEgressId() != "EG_complete_it" ||
+		len(afterMismatch.GetActiveMicUids()) != 1 {
+		t.Fatalf("CompleteLinkMicStopIfEmpty mismatch mutated room: %+v", afterMismatch)
+	}
+	completed, err = repo.CompleteLinkMicStopIfEmpty(ctx, micRoomID, "EG_complete_it")
+	if err != nil || completed {
+		t.Fatalf("CompleteLinkMicStopIfEmpty with active mic = (%v, %v), want (false, nil)", completed, err)
+	}
+	afterActiveMic, _ := repo.GetRoom(ctx, micRoomID)
+	if afterActiveMic.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+		afterActiveMic.GetEgressId() != "EG_complete_it" ||
+		len(afterActiveMic.GetActiveMicUids()) != 1 {
+		t.Fatalf("CompleteLinkMicStopIfEmpty with active mic mutated room: %+v", afterActiveMic)
+	}
+	if _, _, err := repo.ReleaseMicSlot(ctx, micRoomID, "guest_complete_it", false); err != nil {
+		t.Fatalf("ReleaseMicSlot before complete failed: %v", err)
+	}
+	completed, err = repo.CompleteLinkMicStopIfEmpty(ctx, micRoomID, "EG_complete_it")
+	if err != nil || !completed {
+		t.Fatalf("CompleteLinkMicStopIfEmpty matching = (%v, %v), want (true, nil)", completed, err)
+	}
+	afterComplete, _ := repo.GetRoom(ctx, micRoomID)
+	if afterComplete.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		afterComplete.GetEgressId() != "" || len(afterComplete.GetActiveMicUids()) != 0 {
+		t.Fatalf("CompleteLinkMicStopIfEmpty did not restore LIVE: %+v", afterComplete)
+	}
+
+	// ReleaseMicSlot(stopEgressOnEmpty=true) restores LIVE and returns egress.
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_release_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for release failed: %v", err)
+	}
+	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_release_it"); err != nil {
+		t.Fatalf("SetRoomLinkMic for release failed: %v", err)
+	}
+	released, stopped, err = repo.ReleaseMicSlot(ctx, micRoomID, "guest_release_it", true)
+	if err != nil || stopped != "EG_release_it" ||
+		released.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		released.GetEgressId() != "" || len(released.GetActiveMicUids()) != 0 {
+		t.Fatalf("ReleaseMicSlot(true) = room=%+v stopped=%q err=%v", released, stopped, err)
+	}
+
+	// BanRoom persists BANNED and returns the latest active mic/egress state.
+	banRoomID := "room_it_ban_" + randomHexForTest()
+	defer func() {
+		_, _ = repo.pool.Exec(context.Background(), `DELETE FROM live.rooms WHERE room_id = $1`, banRoomID)
+	}()
+	banRoom := &livev1.LiveRoom{
+		RoomId:          banRoomID,
+		AnchorUid:       "anchor_it",
+		Title:           "integration ban",
+		StreamKey:       "sk_" + banRoomID,
+		Status:          livev1.RoomStatus_ROOM_STATUS_LIVE,
+		SrsApp:          "live",
+		SrsStream:       banRoomID,
+		LivekitRoomName: "lk_" + banRoomID,
+		EgressId:        "EG_ban_it",
+		MaxMicSlots:     4,
+		ActiveMicUids:   []string{"guest_ban_1", "guest_ban_2"},
+	}
+	if err := repo.CreateRoom(ctx, banRoom); err != nil {
+		t.Fatalf("CreateRoom ban room failed: %v", err)
+	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, banRoomID, "guest_ban_3", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot before BanRoom failed: %v", err)
+	}
+	banned, err := repo.BanRoom(ctx, banRoomID)
+	if err != nil {
+		t.Fatalf("BanRoom failed: %v", err)
+	}
+	if banned.GetStatus() != livev1.RoomStatus_ROOM_STATUS_BANNED ||
+		banned.GetEgressId() != "EG_ban_it" ||
+		len(banned.GetActiveMicUids()) != 3 {
+		t.Fatalf("BanRoom returned unexpected room: %+v", banned)
+	}
+	persistedBan, err := repo.GetRoom(ctx, banRoomID)
+	if err != nil {
+		t.Fatalf("GetRoom after BanRoom failed: %v", err)
+	}
+	if persistedBan.GetStatus() != livev1.RoomStatus_ROOM_STATUS_BANNED ||
+		persistedBan.GetEgressId() != "EG_ban_it" ||
+		len(persistedBan.GetActiveMicUids()) != 3 {
+		t.Fatalf("BanRoom did not persist expected state: %+v", persistedBan)
+	}
+
+	// ListLiveRooms returns LIVE/LINK_MIC rooms including the test rooms.
+	liveRooms, err := repo.ListLiveRooms(ctx)
+	if err != nil {
+		t.Fatalf("ListLiveRooms failed: %v", err)
+	}
+	found := make(map[string]livev1.RoomStatus, len(liveRooms))
+	for _, r := range liveRooms {
+		found[r.GetRoomId()] = r.GetStatus()
+	}
+	if found[roomID] != livev1.RoomStatus_ROOM_STATUS_LIVE ||
+		found[micRoomID] != livev1.RoomStatus_ROOM_STATUS_LIVE {
+		t.Fatalf("ListLiveRooms missing test rooms: room=%v micRoom=%v",
+			found[roomID], found[micRoomID])
+	}
+	if _, ok := found[banRoomID]; ok {
+		t.Fatalf("ListLiveRooms must exclude BANNED room %s", banRoomID)
 	}
 }
 

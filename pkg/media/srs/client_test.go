@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/media-project/media-project/pkg/media/srs"
@@ -41,6 +42,53 @@ func TestSRSClient_ExtractKeyWebhookHMACAndKick(t *testing.T) {
 	}
 	if kickedPath != "DELETE /api/v1/clients/cid-99" {
 		t.Fatalf("unexpected kick path: %s", kickedPath)
+	}
+}
+
+func TestVerifyWebhookHMAC_FailClosedAndPrefix(t *testing.T) {
+	body := []byte(`{"action":"on_unpublish"}`)
+	mac := hmac.New(sha256.New, []byte("hook-secret"))
+	mac.Write(body)
+	sig := hex.EncodeToString(mac.Sum(nil))
+
+	if srs.VerifyWebhookHMAC("", body, sig) {
+		t.Fatalf("empty secret must fail closed")
+	}
+	if srs.VerifyWebhookHMAC("hook-secret", body, "") {
+		t.Fatalf("empty signature must fail closed")
+	}
+	if srs.VerifyWebhookHMAC("hook-secret", body, "sha256=") {
+		t.Fatalf("empty sha256= signature must fail closed")
+	}
+	if srs.VerifyWebhookHMAC("hook-secret", body, "not-hex") {
+		t.Fatalf("non-hex signature must be rejected")
+	}
+	if !srs.VerifyWebhookHMAC("hook-secret", body, sig) {
+		t.Fatalf("valid hex HMAC must pass")
+	}
+	if !srs.VerifyWebhookHMAC("hook-secret", body, "sha256="+sig) {
+		t.Fatalf("sha256= prefixed HMAC must pass")
+	}
+	if !srs.VerifyWebhookHMAC("hook-secret", body, "SHA256="+strings.ToUpper(sig)) {
+		t.Fatalf("uppercase prefixed HMAC must pass")
+	}
+	if srs.VerifyWebhookHMAC("hook-secret", []byte(`{"action":"on_dvr"}`), sig) {
+		t.Fatalf("body mismatch must fail")
+	}
+}
+
+func TestVerifyWebhookToken(t *testing.T) {
+	if srs.VerifyWebhookToken("", "token") {
+		t.Fatalf("empty secret must fail closed")
+	}
+	if srs.VerifyWebhookToken("token", "") {
+		t.Fatalf("empty token must fail closed")
+	}
+	if !srs.VerifyWebhookToken("shared-token", "shared-token") {
+		t.Fatalf("matching token must pass")
+	}
+	if srs.VerifyWebhookToken("shared-token", "wrong-token") {
+		t.Fatalf("mismatched token must fail")
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/pkg/middleware"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/proto"
 )
 
 // DownstreamClients bundles gRPC clients used by bff-web without any direct DB access.
@@ -71,10 +72,15 @@ func (uc *BffUsecase) isHEVCAllowed(userUID string, clientSupported bool) bool {
 }
 
 func callerUID(ctx context.Context) (string, bool) {
+	uid, isVIP, _ := callerIdentity(ctx)
+	return uid, isVIP
+}
+
+func callerIdentity(ctx context.Context) (uid string, isVIP bool, authenticated bool) {
 	if c, ok := middleware.UserClaimsFromContext(ctx); ok && c.UserID != "" {
-		return c.UserID, c.IsVIP
+		return c.UserID, c.IsVIP, true
 	}
-	return "guest", false
+	return "guest", false, false
 }
 
 // CreateVodUpload forwards upload session creation with authenticated owner_uid.
@@ -221,6 +227,11 @@ func (uc *BffUsecase) AbortVodUpload(ctx context.Context, req *bffwebv1.AbortVod
 
 // ListVodVideos lists ready VOD assets.
 func (uc *BffUsecase) ListVodVideos(ctx context.Context, req *bffwebv1.ListVodVideosRequest) (*bffwebv1.ListVodVideosResponse, error) {
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	resp, err := uc.clients.Vod.ListVideos(ctx, &vodv1.ListVideosRequest{
 		Page:      req.GetPage(),
 		OwnerUid:  req.GetOwnerUid(),
@@ -326,6 +337,9 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 	if req.GetVideoId() == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("video_id is required")
 	}
+	if uc.clients.Vod == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("vod service is not configured")
+	}
 	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
 	defer cancel()
 
@@ -352,6 +366,11 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 
 	g, gctx := errgroup.WithContext(ctx)
 
+	if uc.clients.Gslb == nil {
+		degraded = append(degraded, "gslb-dash", "gslb-hls")
+		dashLines = fallbackLines(video.GetDashManifestPath())
+		hlsLines = fallbackLines(video.GetHlsManifestPath())
+	}
 	if uc.clients.Gslb != nil {
 		g.Go(func() error {
 			dResp, derr := uc.clients.Gslb.DispatchStream(gctx, &gslbv1.DispatchStreamRequest{
@@ -365,11 +384,12 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			if derr != nil {
+			lines := dResp.GetLines()
+			if derr != nil || len(lines) == 0 {
 				degraded = append(degraded, "gslb-dash")
 				dashLines = fallbackLines(video.GetDashManifestPath())
 			} else {
-				dashLines = dResp.GetLines()
+				dashLines = lines
 			}
 			return nil
 		})
@@ -385,35 +405,37 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			if herr != nil {
+			lines := hResp.GetLines()
+			if herr != nil || len(lines) == 0 {
 				degraded = append(degraded, "gslb-hls")
 				hlsLines = fallbackLines(video.GetHlsManifestPath())
 			} else {
-				hlsLines = hResp.GetLines()
+				hlsLines = lines
 			}
 			return nil
 		})
-	} else {
-		dashLines = fallbackLines(video.GetDashManifestPath())
-		hlsLines = fallbackLines(video.GetHlsManifestPath())
 	}
 
-	if video.GetDrmEnabled() && uc.clients.Drm != nil {
-		g.Go(func() error {
-			tResp, terr := uc.clients.Drm.IssuePlayToken(gctx, &drmv1.IssuePlayTokenRequest{
-				VideoId: video.GetVideoId(),
-				UserUid: uid,
-				IsVip:   isVIP,
+	if video.GetDrmEnabled() {
+		if uc.clients.Drm != nil {
+			g.Go(func() error {
+				tResp, terr := uc.clients.Drm.IssuePlayToken(gctx, &drmv1.IssuePlayTokenRequest{
+					VideoId: video.GetVideoId(),
+					UserUid: uid,
+					IsVip:   isVIP,
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				if terr != nil {
+					degraded = append(degraded, "drm-license")
+				} else {
+					drmToken = tResp
+				}
+				return nil
 			})
-			mu.Lock()
-			defer mu.Unlock()
-			if terr != nil {
-				degraded = append(degraded, "drm-license")
-			} else {
-				drmToken = tResp
-			}
-			return nil
-		})
+		} else {
+			degraded = append(degraded, "drm-license")
+		}
 	}
 
 	_ = g.Wait()
@@ -430,6 +452,11 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 
 // CreateLiveRoom provisions a live room for the authenticated anchor.
 func (uc *BffUsecase) CreateLiveRoom(ctx context.Context, req *bffwebv1.CreateLiveRoomRequest) (*bffwebv1.CreateLiveRoomResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Live.CreateRoom(ctx, &livev1.CreateRoomRequest{
 		AnchorUid:   uid,
@@ -451,10 +478,13 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 	if req.GetRoomId() == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
 	}
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
 	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
 	defer cancel()
 
-	uid, _ := callerUID(ctx)
+	uid, _, authenticated := callerIdentity(ctx)
 	hevcEnabled := uc.isHEVCAllowed(uid, req.GetHevcSupported())
 	uc.recordHEVCRequest(hevcEnabled)
 
@@ -463,8 +493,16 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		return nil, err
 	}
 	room := roomResp.GetRoom()
+	if room == nil {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", req.GetRoomId())
+	}
 	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
 		return nil, commonv1.ErrorErrorReasonContentModerationBlocked("room is banned")
+	}
+	if !authenticated || uid == "" || uid != room.GetAnchorUid() {
+		sanitized := proto.Clone(room).(*livev1.LiveRoom)
+		sanitized.StreamKey = ""
+		room = sanitized
 	}
 
 	flvPath := fmt.Sprintf("/%s/%s.flv", room.GetSrsApp(), room.GetSrsStream())
@@ -482,6 +520,15 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		abrMasterHLSURL = masterHLSURL
 	)
 
+	if uc.clients.Gslb == nil {
+		degraded = append(degraded, "gslb-flv", "gslb-hls")
+		flvLines = fallbackLiveLines(flvPath)
+		hlsLines = fallbackLiveLines(hlsPath)
+	}
+	if uc.clients.Interact == nil {
+		degraded = append(degraded, "interact")
+	}
+
 	g, gctx := errgroup.WithContext(ctx)
 
 	if uc.clients.Gslb != nil {
@@ -497,11 +544,12 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			if derr != nil {
+			lines := resp.GetLines()
+			if derr != nil || len(lines) == 0 {
 				degraded = append(degraded, "gslb-flv")
 				flvLines = fallbackLiveLines(flvPath)
 			} else {
-				flvLines = resp.GetLines()
+				flvLines = lines
 			}
 			return nil
 		})
@@ -517,17 +565,15 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			if derr != nil {
+			lines := resp.GetLines()
+			if derr != nil || len(lines) == 0 {
 				degraded = append(degraded, "gslb-hls")
 				hlsLines = fallbackLiveLines(hlsPath)
 			} else {
-				hlsLines = resp.GetLines()
+				hlsLines = lines
 			}
 			return nil
 		})
-	} else {
-		flvLines = fallbackLiveLines(flvPath)
-		hlsLines = fallbackLiveLines(hlsPath)
 	}
 
 	if uc.clients.Interact != nil {
@@ -590,6 +636,11 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 
 // JoinLinkMic delegates RTC join token request with caller UID.
 func (uc *BffUsecase) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMicRequest) (*bffwebv1.JoinLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Live.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
 		RoomId:  req.GetRoomId(),
@@ -606,6 +657,11 @@ func (uc *BffUsecase) JoinLinkMic(ctx context.Context, req *bffwebv1.JoinLinkMic
 
 // SendDanmaku forwards danmaku to interact service.
 func (uc *BffUsecase) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuRequest) (*bffwebv1.SendDanmakuResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Interact.SendDanmaku(ctx, &interactv1.SendDanmakuRequest{
 		RoomId:  req.GetRoomId(),
@@ -627,6 +683,11 @@ func (uc *BffUsecase) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmaku
 
 // SendGift forwards atomic gift payment to interact service.
 func (uc *BffUsecase) SendGift(ctx context.Context, req *bffwebv1.SendGiftRequest) (*bffwebv1.SendGiftResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
 	uid, _ := callerUID(ctx)
 	resp, err := uc.clients.Interact.SendGift(ctx, &interactv1.SendGiftRequest{
 		RoomId:         req.GetRoomId(),

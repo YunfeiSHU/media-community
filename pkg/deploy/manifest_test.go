@@ -388,6 +388,138 @@ func TestBizServicesDeploymentServiceHPA(t *testing.T) {
 	}
 }
 
+func TestLiveCtrlWebhookNetworkPolicyAndNoInsecureEnv(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/biz-services.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+
+	netpol, ok := findNamedDoc(docs, "NetworkPolicy", "live-ctrl-webhook-ingress")
+	if !ok {
+		t.Fatal("biz-services.yaml missing NetworkPolicy live-ctrl-webhook-ingress")
+	}
+	if name, _ := lookup(netpol.Doc, "spec", "podSelector", "matchLabels", "app.kubernetes.io/name"); name != "live-ctrl" {
+		t.Fatalf("live-ctrl-webhook-ingress podSelector must select live-ctrl, got %v", name)
+	}
+	policyTypesAny, ok := lookup(netpol.Doc, "spec", "policyTypes")
+	if !ok {
+		t.Fatal("live-ctrl-webhook-ingress missing spec.policyTypes")
+	}
+	policyTypes, _ := policyTypesAny.([]any)
+	if !sliceContainsString(policyTypes, "Ingress") {
+		t.Fatalf("live-ctrl-webhook-ingress policyTypes = %v, want Ingress", policyTypes)
+	}
+	ingressAny, ok := lookup(netpol.Doc, "spec", "ingress")
+	if !ok {
+		t.Fatal("live-ctrl-webhook-ingress missing spec.ingress")
+	}
+	ingress, ok := ingressAny.([]any)
+	if !ok || len(ingress) == 0 {
+		t.Fatalf("live-ctrl-webhook-ingress spec.ingress must be a non-empty list, got %T", ingressAny)
+	}
+
+	allowedFromNames := map[string]bool{}
+	port8090Restricted := false
+	unrestrictedPorts := map[int]bool{}
+	for _, ruleAny := range ingress {
+		rule, ok := ruleAny.(map[string]any)
+		if !ok {
+			t.Fatalf("ingress rule is not an object: %T", ruleAny)
+		}
+		ports, _ := lookup(rule, "ports")
+		portList, _ := ports.([]any)
+		rulePorts := map[int]bool{}
+		for _, portAny := range portList {
+			p, _ := lookup(portAny, "port")
+			if n, ok := toInt(p); ok {
+				rulePorts[n] = true
+			}
+		}
+		_, hasFrom := rule["from"]
+		if !hasFrom {
+			for port := range rulePorts {
+				unrestrictedPorts[port] = true
+			}
+		}
+		if !rulePorts[8090] {
+			continue
+		}
+		if !hasFrom {
+			t.Fatal("NetworkPolicy must not allow unrestricted ingress on port 8090")
+		}
+		fromAny, _ := rule["from"]
+		fromList, ok := fromAny.([]any)
+		if !ok || len(fromList) != 1 {
+			t.Fatalf("port 8090 ingress must have exactly one from peer selector, got %v", fromAny)
+		}
+		fromPeer, ok := fromList[0].(map[string]any)
+		if !ok {
+			t.Fatalf("port 8090 from peer is not an object: %T", fromList[0])
+		}
+		exprsAny, ok := lookup(fromPeer, "podSelector", "matchExpressions")
+		if !ok {
+			t.Fatal("port 8090 from peer missing podSelector.matchExpressions")
+		}
+		exprs, ok := exprsAny.([]any)
+		if !ok || len(exprs) != 1 {
+			t.Fatalf("port 8090 podSelector.matchExpressions = %v, want one app name In expression", exprsAny)
+		}
+		key, _ := lookup(exprs[0], "key")
+		operator, _ := lookup(exprs[0], "operator")
+		if key != "app.kubernetes.io/name" || operator != "In" {
+			t.Fatalf("port 8090 matchExpressions must use app.kubernetes.io/name In, got key=%v operator=%v", key, operator)
+		}
+		valsAny, _ := lookup(exprs[0], "values")
+		vals, _ := valsAny.([]any)
+		for _, v := range vals {
+			if s, ok := v.(string); ok {
+				allowedFromNames[s] = true
+			}
+		}
+		port8090Restricted = true
+	}
+	if !port8090Restricted {
+		t.Fatal("live-ctrl-webhook-ingress missing port 8090 restricted ingress rule")
+	}
+	for _, want := range []string{"srs-origin", "livekit-sfu"} {
+		if !allowedFromNames[want] {
+			t.Fatalf("port 8090 ingress must allow %q, got %v", want, allowedFromNames)
+		}
+	}
+	if len(allowedFromNames) != 2 {
+		t.Fatalf("port 8090 ingress allowed pods = %v, want exactly srs-origin and livekit-sfu", allowedFromNames)
+	}
+	for _, port := range []int{9001, 9090} {
+		if !unrestrictedPorts[port] {
+			t.Fatalf("live-ctrl-webhook-ingress must allow grpc/metrics port %d", port)
+		}
+	}
+
+	for _, doc := range docsOfKind(artifacts.yamlDocs, "Deployment") {
+		env, _, ok := deploymentContainerEnv(doc.Doc)
+		if !ok {
+			continue
+		}
+		if _, injected := env["LIVE_WEBHOOK_INSECURE"]; injected {
+			name, _ := lookup(doc.Doc, "metadata", "name")
+			t.Fatalf("Deployment %v must not inject LIVE_WEBHOOK_INSECURE", name)
+		}
+	}
+	for rel, raw := range artifacts.rawYAML {
+		if strings.Contains(raw, "LIVE_WEBHOOK_INSECURE") {
+			t.Fatalf("%s must not reference LIVE_WEBHOOK_INSECURE", rel)
+		}
+	}
+}
+
+func sliceContainsString(values []any, target string) bool {
+	for _, v := range values {
+		if s, ok := v.(string); ok && s == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMediaEdgeHighNetworkDualAZ(t *testing.T) {
 	artifacts := loadDeployArtifacts(t)
 	const file = "k8s/media-platform/templates/media-edge.yaml"

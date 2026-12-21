@@ -136,6 +136,54 @@ func TestVerifyWebhookToken(t *testing.T) {
 	}
 }
 
+func TestVerifyWebhookTokenWithIssuer(t *testing.T) {
+	const (
+		apiKey    = "devkey"
+		apiSecret = "webhook-secret"
+	)
+	body := []byte(`{"event":"participant_left","room":{"name":"lk_room_1"}}`)
+	signWebhook := func(issuer string) string {
+		t.Helper()
+		sum := sha256.Sum256(body)
+		claims := map[string]any{
+			"iss":    issuer,
+			"exp":    time.Now().Add(time.Minute).Unix(),
+			"nbf":    time.Now().Add(-time.Minute).Unix(),
+			"sha256": base64.StdEncoding.EncodeToString(sum[:]),
+		}
+		headerBytes, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
+		payloadBytes, _ := json.Marshal(claims)
+		signingInput := base64.RawURLEncoding.EncodeToString(headerBytes) + "." + base64.RawURLEncoding.EncodeToString(payloadBytes)
+		mac := hmac.New(sha256.New, []byte(apiSecret))
+		mac.Write([]byte(signingInput))
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	validToken := signWebhook(apiKey)
+	if err := livekit.VerifyWebhookTokenWithIssuer(apiKey, apiSecret, validToken, body); err != nil {
+		t.Fatalf("valid issuer token failed: %v", err)
+	}
+	if err := livekit.VerifyWebhookToken(apiSecret, validToken, body); err != nil {
+		t.Fatalf("VerifyWebhookToken compatibility failed: %v", err)
+	}
+	if err := livekit.VerifyWebhookTokenWithIssuer("other-key", apiSecret, validToken, body); err == nil {
+		t.Fatalf("issuer mismatch must fail")
+	}
+	if err := livekit.VerifyWebhookTokenWithIssuer("", apiSecret, validToken, body); err != nil {
+		t.Fatalf("empty apiKey must skip issuer check: %v", err)
+	}
+	wrongIssuerToken := signWebhook("another-key")
+	if err := livekit.VerifyWebhookTokenWithIssuer(apiKey, apiSecret, wrongIssuerToken, body); err == nil {
+		t.Fatalf("token signed with wrong issuer must fail")
+	}
+	if err := livekit.VerifyWebhookTokenWithIssuer(apiKey, apiSecret, validToken, []byte(`{"event":"egress_ended"}`)); err == nil {
+		t.Fatalf("body hash mismatch must fail with issuer check enabled")
+	}
+	if err := livekit.VerifyWebhookTokenWithIssuer(apiKey, "", validToken, body); err == nil {
+		t.Fatalf("empty apiSecret must fail closed")
+	}
+}
+
 func TestHTTPClientTwirpEndpoints(t *testing.T) {
 	type recordedCall struct {
 		Path string

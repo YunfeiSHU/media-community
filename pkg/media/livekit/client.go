@@ -105,6 +105,12 @@ func VerifyToken(apiKey, apiSecret, token string) (*AccessTokenClaims, error) {
 
 // VerifyWebhookToken validates a LiveKit webhook JWT signature, expiry and body hash.
 func VerifyWebhookToken(apiSecret, token string, body []byte) error {
+	return VerifyWebhookTokenWithIssuer("", apiSecret, token, body)
+}
+
+// VerifyWebhookTokenWithIssuer validates a LiveKit webhook JWT signature,
+// expiry, body hash and, when apiKey is non-empty, the issuer (API key) claim.
+func VerifyWebhookTokenWithIssuer(apiKey, apiSecret, token string, body []byte) error {
 	if apiSecret == "" || token == "" {
 		return errors.New("livekit: apiSecret and token are required")
 	}
@@ -115,6 +121,9 @@ func VerifyWebhookToken(apiSecret, token string, body []byte) error {
 	var claims WebhookClaims
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return fmt.Errorf("livekit: decode webhook claims: %w", err)
+	}
+	if apiKey != "" && claims.Issuer != apiKey {
+		return errors.New("livekit: webhook token issuer mismatch")
 	}
 	now := time.Now().Unix()
 	if claims.ExpiresAt > 0 && claims.ExpiresAt <= now {

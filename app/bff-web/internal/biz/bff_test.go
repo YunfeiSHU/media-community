@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
@@ -29,14 +30,18 @@ func (s *stubLiveClient) GetRoom(_ context.Context, _ *livev1.GetRoomRequest, _ 
 
 type stubGslbClient struct {
 	gslbv1.GslbServiceClient
+	mu    sync.Mutex
 	err   error
 	calls int
 }
 
 func (s *stubGslbClient) DispatchStream(_ context.Context, req *gslbv1.DispatchStreamRequest, _ ...grpc.CallOption) (*gslbv1.DispatchStreamResponse, error) {
+	s.mu.Lock()
 	s.calls++
-	if s.err != nil {
-		return nil, s.err
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	codec := commonv1.VideoCodec_VIDEO_CODEC_H264
 	if req.GetHevcSupported() {

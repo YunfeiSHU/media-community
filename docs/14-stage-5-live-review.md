@@ -12,12 +12,12 @@
 
 | 编号 | 标题 | 类别 | 建议处置 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **DT-011** | 连麦麦位 check-then-act 无原子性，`SaveRoom` 全量覆盖 | 并发竞态 | Fix | 待评审 |
-| **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | Accept + 补偿 | 待评审 |
+| **DT-011** | 连麦麦位 check-then-act 无原子性，`SaveRoom` 全量覆盖 | 并发竞态 | Fix | 已关闭(Closed) |
+| **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | Accept + 补偿 | 已关闭(Closed) |
 | 观察 O-3 | `JoinLinkMic` 无主播审批环节，有空位即可上麦 | 范围简化（与 01 文档「申请上麦通过」不一致） | 记录，待产品确认 | 记录 |
-| 观察 O-4 | ABR 空闲回收为裸 goroutine（`factory.go:45-70`），未按 `transport.Server` 模式装配 | 与 H2 模式不一致 | Plan（收敛） | 记录 |
-| 观察 O-5 | 派生流 `abr_token` 用 `!=` 比较（`live.go:135-137`） | 内部令牌、非敏感；常量时间比较更稳妥 | 记录 | 记录 |
-| 关联 | [BUG-003](bugs/BUG-003-live-webhook-missing-source-auth.md) Webhook 来源鉴权缺失 | 缺陷 | Fix | 待评审 |
+| 观察 O-4 | ABR 空闲回收为裸 goroutine（`factory.go:45-70`），未按 `transport.Server` 模式装配 | 与 H2 模式不一致 | Plan（收敛） | 已关闭（`LiveABRReaper` 实现 `transport.Server` 并接入 `kratos.App`） |
+| 观察 O-5 | 派生流 `abr_token` 用 `!=` 比较（`live.go:135-137`） | 内部令牌、非敏感；常量时间比较更稳妥 | 记录 | 已关闭（常量时间比较） |
+| 关联 | [BUG-003](bugs/BUG-003-live-webhook-missing-source-auth.md) Webhook 来源鉴权缺失 | 缺陷 | Fix | ✅ 已修复 |
 
 ---
 
@@ -55,7 +55,9 @@ tx, err := r.pool.Begin(ctx)
 defer func() { _ = tx.Rollback(ctx) }()
 ```
 
-内存实现 `MemoryLiveRepo` 的所有读写都在 `r.mu` 下进行（`live_repo.go:45/101/108/115`），**因此内存模式与单测中竞态不可见**，只有 PG 实现会暴露。
+内存实现 `MemoryLiveRepo` 的读写都在 `r.mu` 下进行，纯内存互斥锁本身不会暴露竞态；单测通过 `racyLiveRepo` 在 `GetRoom`/`SaveRoom` 注入延迟窗口模拟非原子路径，真实 PG 行锁行为由 `TestPostgresLiveRepo_Integration`（需 `RUN_INTEGRATION_TESTS=1`）覆盖。
+
+> 注：以上代码摘录为修复前证据。当前实现已保留 `CreateRoom`/`SaveRoom` 向后兼容，并新增字段级原子方法：`TryOccupyMicSlot`、`ReleaseMicSlot`、`SyncEgressEnded`、`TransitionRoomLive`、`TransitionRoomIdle`、`SetRoomLinkMic`、`BanRoom`、`SetRoomDVRVideo`、`CompleteLinkMicStopIfEmpty`。`MemoryLiveRepo` 在 `r.mu.Lock` 内完成，`PostgresLiveRepo` 在事务内 `SELECT ... FOR UPDATE` 后只更新目标列，不再覆盖并发麦位或状态。
 
 ### 2. 设计意图分析
 
@@ -78,10 +80,10 @@ defer func() { _ = tx.Rollback(ctx) }()
 
 ### 5. 验收标准（选项 A）
 
-- [ ] **AC-1**：并发 20 个嘉宾抢 1 个空位，恰有 1 人成功，其余返回 `MIC_SLOT_FULL`；`ActiveMicUids` 长度 ≤ `max_mic_slots`。
-- [ ] **AC-2**：并发上麦与下麦交错执行 100 轮后，`ActiveMicUids` 与操作日志重放结果一致。
-- [ ] **AC-3**：单测使用 PG 实现或能暴露竞态的并发桩（而非互斥的内存实现）复现并验证 AC-1。
-- [ ] **AC-4**：`go test -race ./app/live-ctrl/...` 全绿。
+- [x] **AC-1**：并发 20 个嘉宾抢 1 个空位，恰有 1 人成功，其余返回 `MIC_SLOT_FULL`；`ActiveMicUids` 长度 ≤ `max_mic_slots`（`linkmic_concurrency_test.go`；PG 实现在 `RUN_INTEGRATION_TESTS=1` 时由 `pg_live_repo_test.go` 覆盖）。
+- [x] **AC-2**：并发上麦与下麦交错执行 100 轮后，`ActiveMicUids` 与操作日志重放结果一致（`linkmic_concurrency_test.go`）；另覆盖 `StartLinkMic` 与并发 `JoinLinkMic` 交错（`SetRoomLinkMic` 不覆盖新上麦嘉宾）以及 `OnSrsPublish` 与 `LeaveLinkMic`/`SyncEgressEnded` 交错（不回写陈旧 `egress_id` 或麦位）。
+- [x] **AC-3**：单测使用能暴露竞态的并发桩（`racyLiveRepo` 在 `GetRoom`/`SaveRoom` 注入读写窗口，原子方法委托 `MemoryLiveRepo` 锁内实现）；PG 集成测试 `TestPostgresLiveRepo_Integration` 在 `RUN_INTEGRATION_TESTS=1` 时覆盖 `TryOccupyMicSlot`（20 并发抢 1 麦位）、`ReleaseMicSlot`、`SetRoomLinkMic`、`TransitionRoomLive`、`TransitionRoomIdle`、`SyncEgressEnded` 与 `ListLiveRooms`。
+- [x] **AC-4**：`go test -race ./app/live-ctrl/...` 全绿。
 
 ### 6. 关联
 
@@ -127,9 +129,9 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 
 ### 5. 验收标准（选项 A）
 
-- [ ] **AC-1**：人为让 `SaveRoom` 失败后触发 `unpublish`，SRS 侧收到 `code=0`；对账器在一个周期内将房间置为 IDLE。
-- [ ] **AC-2**：正常关播路径行为不变（`test/integration` 回归通过）。
-- [ ] **AC-3**：对账器实现 `Start/Stop` 并在 `SIGTERM` 时随 `kratos.App` 优雅退出（纳入 H2 横切对照）。
+- [x] **AC-1**：人为让 `TransitionRoomIdle` 失败后触发 `unpublish`，SRS 侧收到 `code=0` 且清理 active client id；随后对账器调用 `TransitionRoomIdle` 将房间置为 IDLE（`live_test.go` `failOnceSaveRepo` 包装器用例）。
+- [x] **AC-2**：正常关播路径行为不变（`test/integration` 回归通过）。
+- [x] **AC-3**：对账器实现 `Start/Stop` 并在 `SIGTERM` 时随 `kratos.App` 优雅退出（`RoomStateReconciler` / `LiveABRReaper` 实现 `transport.Server`，`reconciler_test.go` 验证 Start/Stop 优雅退出）。
 
 ### 6. 关联
 
@@ -142,12 +144,12 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 | 环节 | 文件 | 结论 |
 | :--- | :--- | :--- |
 | 推流鉴权 | `app/live-ctrl/internal/biz/live.go:130-178` | 主播流校验 `stream_key`（`!=` 比较），房间 BANNED 拒绝；派生 ABR 流校验 `abr_token` |
-| 关播 / DVR | `live.go:181-217` | `unpublish` 忽略持久化错误；DVR 触发 `media-vod` 生成回放 |
-| 连麦 | `linkmic.go:23-190` | `StartLinkMic` / `JoinLinkMic` / `LeaveLinkMic`；`LeaveLinkMic` 授权正确（仅主播或本人） |
-| LiveKit Webhook | `linkmic.go:193+` | 从 LiveKit 事件反向同步麦位与 Egress |
-| 强制断流 | `linkmic.go:233+` | `ForceCutoff` 断推流、停 Egress、置 BANNED（审核 3s 断流链路） |
+| 关播 / DVR | `live.go` | `unpublish` 忽略持久化错误并通过 `TransitionRoomIdle` 落库；DVR 触发 `media-vod` 生成回放并通过 `SetRoomDVRVideo` 只更新 `dvr_video_id` |
+| 连麦 | `linkmic.go` | `StartLinkMic` / `JoinLinkMic` / `LeaveLinkMic`；麦位与 Egress 通过字段级原子方法更新，`LeaveLinkMic` 授权仅主播或本人 |
+| LiveKit Webhook | `linkmic.go` | 从 LiveKit 事件反向同步麦位与 Egress；空 `egress_id` 不误清活跃 Egress |
+| 强制断流 | `linkmic.go` | `ForceCutoff` 通过 `BanRoom` 置 BANNED 后并发断推流、停 Egress（审核 3s 断流链路） |
 | 实时 ABR | `biz/abr.go`、`data/abr_runner.go` | 按需拉流 / 推流预热双模；ffmpeg 子进程 `exec.Command` + `cmd.Wait`，`ReapIdle` 每 5s 回收空闲任务 |
-| 装配 | `cmd/live-ctrl/factory.go` | PG/内存双模式；ABR 回收器为裸 goroutine（观察 O-4） |
+| 装配 | `cmd/live-ctrl/factory.go` | PG/内存双模式；ABR 回收器已收敛为 `LiveABRReaper`（实现 `transport.Server`） |
 | SRS 客户端 | `pkg/media/srs/client.go` | 流名解析、stream key 提取、API 调用 |
 | 前端 | `web/.../lib/srsStreams.ts` / `streamUrl.ts` / `LiveRoomPage.tsx` | `flvLines` / `hlsLines` / `abr_master_hls_url` 的 URL 归一化与播放编排 |
 

@@ -112,13 +112,15 @@ func terminateFFmpegProcess(cmd *exec.Cmd, waitCh <-chan error) {
 		timer := time.NewTimer(300 * time.Millisecond)
 		defer timer.Stop()
 		select {
-		case _ = <-waitCh:
+		case err := <-waitCh:
+			_ = err
 			return
 		case <-timer.C:
 		}
 	}
 	_ = cmd.Process.Kill()
-	_ = <-waitCh
+	err := <-waitCh
+	_ = err
 }
 
 // NewLiveABRManagerFromEnv constructs a LiveABRManager from environment variables.

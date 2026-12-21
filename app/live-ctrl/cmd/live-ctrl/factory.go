@@ -2,21 +2,33 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"os"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/media-project/media-project/app/live-ctrl/internal/biz"
 	"github.com/media-project/media-project/app/live-ctrl/internal/data"
 	"github.com/media-project/media-project/app/live-ctrl/internal/server"
 	"github.com/media-project/media-project/app/live-ctrl/internal/service"
+	"github.com/media-project/media-project/pkg/media/livekit"
 )
 
-const liveABRReaperInterval = 5 * time.Second
+const (
+	defaultLivePushDomain = "rtmp://localhost:1935"
+	defaultSRSAPIURL      = "http://localhost:1985"
+)
 
 // initLiveServersFromEnv uses PostgreSQL/Redis-backed live persistence when
 // DATABASE_URL is set, otherwise preserves the in-memory wire assembly.
 func initLiveServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), error) {
+	webhookAuth, err := loadWebhookAuthFromEnv()
+	if err != nil {
+		return nil, func() {}, err
+	}
+	cfg.WebhookAuth = webhookAuth
+
 	var (
 		repo        biz.LiveRepo
 		cleanupRepo = func() {}
@@ -35,37 +47,100 @@ func initLiveServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), e
 
 	vodTrigger := data.NewVodRPCTrigger()
 	abrManager := data.NewLiveABRManagerFromEnv()
-	uc := biz.NewLiveUsecaseWithNotifier(
+	uc := newLiveUsecaseFromDeps(
 		repo,
 		vodTrigger,
 		data.NewSRSStreamController(),
 		data.NewLiveKitRTCController(),
 		data.NewCentrifugoSystemNotifier(),
-	).WithABRController(abrManager)
-	reaperCtx, reaperCancel := context.WithCancel(context.Background())
-	go runLiveABRReaper(reaperCtx, abrManager)
+		abrManager,
+	)
 	svc := service.NewLiveService(uc)
 	srvs := server.NewServers(cfg, svc)
+	srvs.ABRReaper = server.NewLiveABRReaper(abrManager)
+	srvs.Reconciler = server.NewRoomStateReconciler(uc, data.NewSRSStreamProber(srsAPIURLFromEnv()))
 	return srvs, func() {
-		reaperCancel()
 		_ = abrManager.Close()
 		vodTrigger.Close()
 		cleanupRepo()
 	}, nil
 }
 
-func runLiveABRReaper(ctx context.Context, mgr *biz.LiveABRManager) {
-	if mgr == nil {
-		return
+func newLiveUsecaseFromDeps(
+	repo biz.LiveRepo,
+	vodTrigger biz.VodTrigger,
+	streamCtrl biz.StreamController,
+	rtc livekit.RTCController,
+	notifier biz.SystemNotifier,
+	abrManager *biz.LiveABRManager,
+) *biz.LiveUsecase {
+	uc := biz.NewLiveUsecaseWithNotifier(repo, vodTrigger, streamCtrl, rtc, notifier)
+	if abrManager != nil {
+		uc = uc.WithABRController(abrManager)
 	}
-	ticker := time.NewTicker(liveABRReaperInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			mgr.ReapIdle(now)
+	return uc.WithPushDomain(livePushDomainFromEnv())
+}
+
+func srsAPIURLFromEnv() string {
+	if raw := strings.TrimSpace(os.Getenv("SRS_API_URL")); raw != "" {
+		return raw
+	}
+	return defaultSRSAPIURL
+}
+
+func livePushDomainFromEnv() string {
+	for _, key := range []string{"SRS_RTMP_URL", "LIVE_PUSH_DOMAIN"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			return raw
 		}
 	}
+	return defaultLivePushDomain
+}
+
+func isNonLocalEnvironment() bool {
+	if strings.TrimSpace(os.Getenv("DATABASE_URL")) != "" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "production", "prod", "staging":
+		return true
+	default:
+		return false
+	}
+}
+
+func insecureWebhooksExplicitlyEnabled() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LIVE_WEBHOOK_INSECURE")))
+	if raw == "1" || raw == "true" {
+		return true
+	}
+	parsed, err := strconv.ParseBool(raw)
+	return err == nil && parsed
+}
+
+func loadWebhookAuthFromEnv() (server.WebhookAuthConfig, error) {
+	cfg := server.WebhookAuthConfig{
+		SRSHookSecret:    strings.TrimSpace(os.Getenv("SRS_HOOK_SECRET")),
+		LiveKitAPIKey:    strings.TrimSpace(os.Getenv("LIVEKIT_API_KEY")),
+		LiveKitAPISecret: strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")),
+	}
+	insecure := insecureWebhooksExplicitlyEnabled()
+	if isNonLocalEnvironment() {
+		if insecure {
+			log.Printf("live-ctrl: LIVE_WEBHOOK_INSECURE is ignored in non-local mode")
+		}
+		if cfg.SRSHookSecret == "" {
+			return cfg, fmt.Errorf("live-ctrl: SRS_HOOK_SECRET is required in non-local mode (DATABASE_URL set or APP_ENV=production/prod/staging); LIVE_WEBHOOK_INSECURE bypass is not allowed")
+		}
+		cfg.AllowInsecureWebhooks = false
+		return cfg, nil
+	}
+	if cfg.SRSHookSecret == "" && !insecure {
+		return cfg, fmt.Errorf("live-ctrl: SRS_HOOK_SECRET is missing; set SRS_HOOK_SECRET or explicitly set LIVE_WEBHOOK_INSECURE=true for local development")
+	}
+	cfg.AllowInsecureWebhooks = insecure
+	if cfg.SRSHookSecret == "" && insecure {
+		log.Printf("live-ctrl WARNING: SRS_HOOK_SECRET is empty in local mode; allowing unauthenticated webhooks because LIVE_WEBHOOK_INSECURE=true")
+	}
+	return cfg, nil
 }

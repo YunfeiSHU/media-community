@@ -529,6 +529,38 @@ spec:
           value: 25
           periodSeconds: 60
 ---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: live-ctrl-webhook-ingress
+  namespace: media-platform
+  labels:
+    app.kubernetes.io/name: live-ctrl
+    app.kubernetes.io/part-of: media-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: live-ctrl
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - srs-origin
+                  - livekit-sfu
+      ports:
+        - protocol: TCP
+          port: 8090
+    - ports:
+        - protocol: TCP
+          port: 9001
+        - protocol: TCP
+          port: 9090
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:

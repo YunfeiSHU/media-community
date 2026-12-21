@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -236,13 +237,34 @@ func ParseDerivedStreamName(stream string) (baseStream, quality string, ok bool)
 	return "", "", false
 }
 
-// VerifyWebhookHMAC validates an optional X-Webhook-Signature header.
+// VerifyWebhookHMAC validates an HMAC-SHA256 webhook signature (hex encoded,
+// optionally prefixed with "sha256=") using a constant-time comparison.
+// Empty secret or signature values are rejected (fail-closed).
 func VerifyWebhookHMAC(secret string, body []byte, signatureHex string) bool {
 	if secret == "" {
-		return true
+		return false
+	}
+	sig := strings.TrimSpace(signatureHex)
+	if len(sig) > 7 && strings.EqualFold(sig[:7], "sha256=") {
+		sig = strings.TrimSpace(sig[7:])
+	}
+	if sig == "" {
+		return false
+	}
+	decoded, err := hex.DecodeString(sig)
+	if err != nil {
+		return false
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(expected), []byte(signatureHex))
+	return hmac.Equal(decoded, mac.Sum(nil))
+}
+
+// VerifyWebhookToken validates an SRS native URL query token with a
+// constant-time comparison. Empty secret or token values are rejected.
+func VerifyWebhookToken(secret, token string) bool {
+	if secret == "" || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(secret), []byte(token)) == 1
 }

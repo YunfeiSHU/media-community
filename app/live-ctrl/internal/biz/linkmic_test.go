@@ -2,8 +2,10 @@ package biz_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +39,7 @@ type tokenCall struct {
 }
 
 type stubRTC struct {
+	mu            sync.Mutex
 	createdRooms  []string
 	egressReqs    []livekit.EgressRequest
 	stoppedEgress []string
@@ -46,33 +49,54 @@ type stubRTC struct {
 }
 
 func (s *stubRTC) CreateRoom(_ context.Context, roomName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.createdRooms = append(s.createdRooms, roomName)
 	return nil
 }
 
 func (s *stubRTC) StartRoomCompositeEgress(_ context.Context, req livekit.EgressRequest) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.egressReqs = append(s.egressReqs, req)
 	return fmt.Sprintf("EG_%03d", len(s.egressReqs)), nil
 }
 
 func (s *stubRTC) StopEgress(_ context.Context, egressID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.stoppedEgress = append(s.stoppedEgress, egressID)
 	return nil
 }
 
 func (s *stubRTC) MuteParticipant(_ context.Context, roomName, identity string, muted bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.muted = append(s.muted, muteCall{room: roomName, identity: identity, muted: muted})
 	return nil
 }
 
 func (s *stubRTC) RemoveParticipant(_ context.Context, roomName, identity string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.removed = append(s.removed, removeCall{room: roomName, identity: identity})
 	return nil
 }
 
 func (s *stubRTC) IssueToken(roomName, identity string, canPublish bool) (string, error) {
+	s.mu.Lock()
 	s.issued = append(s.issued, tokenCall{room: roomName, identity: identity, canPublish: canPublish})
+	s.mu.Unlock()
 	return livekit.IssueAccessToken(testRTCAPIKey, testRTCAPISecret, roomName, identity, canPublish, time.Hour)
+}
+
+type stopEgressFailRTC struct {
+	*stubRTC
+	err error
+}
+
+func (f *stopEgressFailRTC) StopEgress(_ context.Context, _ string) error {
+	return f.err
 }
 
 func newLinkMicUsecase() (*biz.LiveUsecase, *data.MemoryLiveRepo, *stubRTC) {
@@ -473,5 +497,60 @@ func TestOnLiveKitWebhookSync(t *testing.T) {
 	// Verify the LiveKit lookup index is maintained as well.
 	if _, err := repo.GetRoomByLiveKitName(ctx, start.GetLivekitRoomName()); err != nil {
 		t.Fatalf("GetRoomByLiveKitName failed: %v", err)
+	}
+}
+
+func TestLeaveLinkMic_StopEgressFailureKeepsEgressAndLinkMic(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryLiveRepo()
+	rtc := &stopEgressFailRTC{stubRTC: &stubRTC{}, err: errors.New("livekit stop egress failed")}
+	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
+	rm := createLiveRoom(t, uc, "anchor-1", 2)
+	start := startLinkMic(t, uc, rm)
+	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
+
+	_, err := uc.LeaveLinkMic(ctx, &livev1.LeaveLinkMicRequest{
+		RoomId:      rm.GetRoomId(),
+		OperatorUid: "guest-1",
+	})
+	if err == nil {
+		t.Fatalf("expected StopEgress failure to be returned")
+	}
+	stored, getErr := uc.GetRoom(ctx, rm.GetRoomId())
+	if getErr != nil {
+		t.Fatalf("GetRoom failed: %v", getErr)
+	}
+	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		t.Fatalf("failed StopEgress must keep LINK_MIC, got %v", stored.GetStatus())
+	}
+	if stored.GetEgressId() != start.GetEgressId() || stored.GetEgressId() == "" {
+		t.Fatalf("failed StopEgress must keep egress_id=%q, got %q", start.GetEgressId(), stored.GetEgressId())
+	}
+	if len(stored.GetActiveMicUids()) != 0 {
+		t.Fatalf("guest mic slot should already be released, got %v", stored.GetActiveMicUids())
+	}
+}
+
+func TestOnLiveKitWebhook_LastParticipantLeftStopsEgress(t *testing.T) {
+	ctx := context.Background()
+	uc, _, rtc := newLinkMicUsecase()
+	rm := createLiveRoom(t, uc, "anchor-1", 2)
+	start := startLinkMic(t, uc, rm)
+	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
+
+	resp, err := uc.OnLiveKitWebhook(ctx, &livev1.OnLiveKitWebhookRequest{
+		Event:               "participant_left",
+		RoomName:            start.GetLivekitRoomName(),
+		ParticipantIdentity: "guest-1",
+	})
+	if err != nil || !resp.GetAccepted() {
+		t.Fatalf("participant_left failed: resp=%+v err=%v", resp, err)
+	}
+	if len(rtc.stoppedEgress) != 1 || rtc.stoppedEgress[0] != start.GetEgressId() {
+		t.Fatalf("expected egress stop %s, got %+v", start.GetEgressId(), rtc.stoppedEgress)
+	}
+	stored, _ := uc.GetRoom(ctx, rm.GetRoomId())
+	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE || stored.GetEgressId() != "" || len(stored.GetActiveMicUids()) != 0 {
+		t.Fatalf("expected LIVE without egress after last guest left, got %+v", stored)
 	}
 }

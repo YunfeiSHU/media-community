@@ -3,8 +3,10 @@ package biz
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -24,6 +26,16 @@ type LiveRepo interface {
 	RecordDVR(ctx context.Context, roomID, filePath, vodVideoID string) error
 	SetActiveClientID(ctx context.Context, roomID, clientID string) error
 	GetActiveClientID(ctx context.Context, roomID string) (string, error)
+	TryOccupyMicSlot(ctx context.Context, roomID, uid string, maxSlots int32) (livekitRoomName string, alreadyActive bool, err error)
+	ReleaseMicSlot(ctx context.Context, roomID, uid string, stopEgressOnEmpty bool) (room *livev1.LiveRoom, stoppedEgressID string, err error)
+	TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64) (*livev1.LiveRoom, error)
+	TransitionRoomIdle(ctx context.Context, roomID string) (bool, error)
+	SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error)
+	BanRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error)
+	SetRoomDVRVideo(ctx context.Context, roomID, vodVideoID string) error
+	CompleteLinkMicStopIfEmpty(ctx context.Context, roomID, egressID string) (bool, error)
+	SyncEgressEnded(ctx context.Context, roomName, egressID string) (accepted bool, err error)
+	ListLiveRooms(ctx context.Context) ([]*livev1.LiveRoom, error)
 }
 
 // VodTrigger converts recorded DVR files into VOD assets via media-vod.
@@ -80,6 +92,15 @@ func (uc *LiveUsecase) WithABRController(ctrl LiveABRController) *LiveUsecase {
 	return uc
 }
 
+// WithPushDomain configures the RTMP push domain (trailing slashes are trimmed).
+func (uc *LiveUsecase) WithPushDomain(domain string) *LiveUsecase {
+	trimmed := strings.TrimRight(strings.TrimSpace(domain), "/")
+	if trimmed != "" {
+		uc.pushDomain = trimmed
+	}
+	return uc
+}
+
 // CreateRoom provisions a live room and generates its RTMP push URL.
 func (uc *LiveUsecase) CreateRoom(ctx context.Context, req *livev1.CreateRoomRequest) (*livev1.CreateRoomResponse, error) {
 	if req.GetAnchorUid() == "" || req.GetTitle() == "" {
@@ -133,7 +154,7 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 			return &livev1.OnSrsPublishResponse{Code: 403, Message: "abr controller unavailable"}, nil
 		}
 		token := srs.ExtractQueryParam(req.GetParam(), "abr_token")
-		if token == "" || token != uc.abr.InternalToken() {
+		if !constantTimeEqualString(token, uc.abr.InternalToken()) {
 			return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid abr token"}, nil
 		}
 		room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), baseStream)
@@ -157,14 +178,20 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 		return &livev1.OnSrsPublishResponse{Code: 403, Message: "room banned"}, nil
 	}
 	key := srs.ExtractStreamKey(req.GetParam())
-	if key == "" || key != room.GetStreamKey() {
+	if !constantTimeEqualString(key, room.GetStreamKey()) {
 		return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid stream key"}, nil
 	}
-	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
-	room.StartedAtUnix = time.Now().Unix()
-	if err := uc.repo.SaveRoom(ctx, room); err != nil {
+	updatedRoom, err := uc.repo.TransitionRoomLive(ctx, room.GetRoomId(), time.Now().Unix())
+	if err != nil {
+		if commonv1.IsErrorReasonRoomNotFound(err) {
+			return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
+		}
+		if commonv1.IsErrorReasonForbidden(err) || commonv1.IsErrorReasonContentModerationBlocked(err) {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "room banned"}, nil
+		}
 		return &livev1.OnSrsPublishResponse{Code: 500, Message: "persist error"}, nil
 	}
+	room = updatedRoom
 	if req.GetClientId() != "" {
 		_ = uc.repo.SetActiveClientID(ctx, room.GetRoomId(), req.GetClientId())
 	}
@@ -187,14 +214,109 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
 	}
 	if uc.abr != nil {
-		_ = uc.abr.StopRoomABR(ctx, room.GetRoomId())
+		if err := uc.abr.StopRoomABR(ctx, room.GetRoomId()); err != nil {
+			log.Printf("live unpublish: stop room ABR failed room_id=%s: %v", room.GetRoomId(), err)
+		}
 		_ = uc.abr.PopDerivedClients(room.GetRoomId())
 	}
-	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_BANNED {
-		room.Status = livev1.RoomStatus_ROOM_STATUS_IDLE
+	if _, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId()); err != nil {
+		log.Printf("live unpublish: persist room failed room_id=%s status=%s: %v", room.GetRoomId(), room.GetStatus().String(), err)
+		if clearErr := uc.repo.SetActiveClientID(ctx, room.GetRoomId(), ""); clearErr != nil {
+			log.Printf("live unpublish: clear active client failed room_id=%s: %v", room.GetRoomId(), clearErr)
+		}
 	}
-	_ = uc.repo.SaveRoom(ctx, room)
 	return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ok"}, nil
+}
+
+// ReconcileLiveRooms compares persisted LIVE/LINK_MIC rooms against the active
+// SRS stream list and transitions drifted rooms back to IDLE. Prober errors are
+// returned immediately so transient SRS failures never mark live rooms offline.
+func (uc *LiveUsecase) ReconcileLiveRooms(ctx context.Context, prober LiveStreamProber, gracePeriod time.Duration) (int, error) {
+	if prober == nil {
+		return 0, fmt.Errorf("live reconcile: stream prober is not configured")
+	}
+	streams, err := prober.ListActiveStreams(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("live reconcile: list active SRS streams: %w", err)
+	}
+	active := make(map[string]struct{}, len(streams))
+	for _, stream := range streams {
+		if !stream.Active {
+			continue
+		}
+		app := strings.TrimSpace(stream.App)
+		if app == "" {
+			app = defaultLiveABRApp
+		}
+		if strings.TrimSpace(stream.Name) == "" {
+			continue
+		}
+		active[streamKeyIdx(app, stream.Name)] = struct{}{}
+	}
+	rooms, err := uc.repo.ListLiveRooms(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("live reconcile: list live rooms: %w", err)
+	}
+	now := time.Now()
+	reconciled := 0
+	var lastErr error
+	for _, room := range rooms {
+		if room == nil {
+			continue
+		}
+		status := room.GetStatus()
+		if status == livev1.RoomStatus_ROOM_STATUS_BANNED {
+			continue
+		}
+		if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+			continue
+		}
+		app := strings.TrimSpace(room.GetSrsApp())
+		if app == "" {
+			app = defaultLiveABRApp
+		}
+		stream := strings.TrimSpace(room.GetSrsStream())
+		if stream == "" {
+			stream = strings.TrimSpace(room.GetRoomId())
+		}
+		if _, ok := active[streamKeyIdx(app, stream)]; ok {
+			continue
+		}
+		if gracePeriod > 0 && room.GetStartedAtUnix() > 0 {
+			if now.Sub(time.Unix(room.GetStartedAtUnix(), 0)) < gracePeriod {
+				continue
+			}
+		}
+		if uc.abr != nil {
+			_ = uc.abr.StopRoomABR(ctx, room.GetRoomId())
+			_ = uc.abr.PopDerivedClients(room.GetRoomId())
+		}
+		updated, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId())
+		if err != nil {
+			lastErr = fmt.Errorf("live reconcile: persist room %s: %w", room.GetRoomId(), err)
+			log.Printf("live reconcile audit: event=room_reconcile_failed room_id=%s previous_status=%s reason=srs_stream_missing error=%v",
+				room.GetRoomId(), status.String(), err)
+			continue
+		}
+		if !updated {
+			continue
+		}
+		reconciled++
+		log.Printf("live reconcile audit: event=room_reconciled room_id=%s previous_status=%s new_status=IDLE reason=srs_stream_missing app=%s stream=%s",
+			room.GetRoomId(), status.String(), app, stream)
+	}
+	return reconciled, lastErr
+}
+
+func constantTimeEqualString(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func streamKeyIdx(app, stream string) string {
+	return app + "/" + stream
 }
 
 // OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod.
@@ -216,7 +338,9 @@ func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest
 			return &livev1.OnSrsDvrResponse{Code: 500, Message: "dvr trigger failed"}, nil
 		}
 		room.DvrVideoId = vodID
-		_ = uc.repo.SaveRoom(ctx, room)
+		if err := uc.repo.SetRoomDVRVideo(ctx, room.GetRoomId(), vodID); err != nil {
+			log.Printf("live dvr: persist dvr video failed room_id=%s: %v", room.GetRoomId(), err)
+		}
 	}
 	_ = uc.repo.RecordDVR(ctx, room.GetRoomId(), req.GetFile(), vodID)
 	return &livev1.OnSrsDvrResponse{Code: 0, Message: "ok"}, nil

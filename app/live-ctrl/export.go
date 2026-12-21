@@ -12,8 +12,18 @@ import (
 	livev1 "github.com/media-project/media-project/api/live/v1"
 	"github.com/media-project/media-project/app/live-ctrl/internal/biz"
 	"github.com/media-project/media-project/app/live-ctrl/internal/data"
+	ctrlserver "github.com/media-project/media-project/app/live-ctrl/internal/server"
 	"github.com/media-project/media-project/app/live-ctrl/internal/service"
 	"github.com/media-project/media-project/pkg/middleware"
+)
+
+const (
+	// LoopbackSRSHookSecret is the SRS webhook shared secret used by loopback tests.
+	LoopbackSRSHookSecret = "integration-test-srs-hook-secret"
+	// LoopbackLiveKitAPIKey is the LiveKit API key (JWT issuer) used by loopback tests.
+	LoopbackLiveKitAPIKey = "integration-test-livekit-key"
+	// LoopbackLiveKitAPISecret is the LiveKit webhook JWT secret used by loopback tests.
+	LoopbackLiveKitAPISecret = "integration-test-livekit-api-secret"
 )
 
 // LoopbackServer bundles live-ctrl's loopback gRPC and webhook HTTP servers.
@@ -65,6 +75,11 @@ func StartLoopback() (*LoopbackServer, error) {
 		kratoshttp.Address("127.0.0.1:0"),
 		kratoshttp.Listener(httpLis),
 		kratoshttp.Timeout(1500*time.Millisecond),
+		kratoshttp.Filter(ctrlserver.WebhookAuthFilter(ctrlserver.WebhookAuthConfig{
+			SRSHookSecret:    LoopbackSRSHookSecret,
+			LiveKitAPIKey:    LoopbackLiveKitAPIKey,
+			LiveKitAPISecret: LoopbackLiveKitAPISecret,
+		})),
 		kratoshttp.Middleware(
 			recovery.Recovery(),
 			middleware.TimeoutGuard(1500*time.Millisecond),

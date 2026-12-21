@@ -61,10 +61,7 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 	if err != nil {
 		return nil, err
 	}
-	room.LivekitRoomName = lkRoomName
-	room.EgressId = egressID
-	room.Status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
-	if err := uc.repo.SaveRoom(ctx, room); err != nil {
+	if _, err := uc.repo.SetRoomLinkMic(ctx, room.GetRoomId(), lkRoomName, egressID); err != nil {
 		return nil, err
 	}
 	return &livev1.StartLinkMicResponse{
@@ -79,53 +76,23 @@ func (uc *LiveUsecase) JoinLinkMic(ctx context.Context, req *livev1.JoinLinkMicR
 	if req.GetRoomId() == "" || req.GetUserUid() == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id and user_uid are required")
 	}
-	room, err := uc.repo.GetRoom(ctx, req.GetRoomId())
+	uid := req.GetUserUid()
+	lkRoomName, alreadyActive, err := uc.repo.TryOccupyMicSlot(ctx, req.GetRoomId(), uid, 0)
 	if err != nil {
 		return nil, err
 	}
-	status := room.GetStatus()
-	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
-		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
-	}
-	changed := false
-	lkRoomName := room.GetLivekitRoomName()
-	if lkRoomName == "" {
-		lkRoomName = livekitRoomPrefix + room.GetRoomId()
-		room.LivekitRoomName = lkRoomName
-		changed = true
-	}
-	uid := req.GetUserUid()
-	active := room.GetActiveMicUids()
-	alreadyActive := false
-	for _, existing := range active {
-		if existing == uid {
-			alreadyActive = true
-			break
+	if uc.rtc == nil {
+		if !alreadyActive {
+			_, _, _ = uc.repo.ReleaseMicSlot(ctx, req.GetRoomId(), uid, false)
 		}
-	}
-	if !alreadyActive {
-		maxSlots := int(room.GetMaxMicSlots())
-		if maxSlots <= 0 {
-			maxSlots = defaultMicSlots
-		}
-		if maxSlots > maxAllowedMicSlots {
-			maxSlots = maxAllowedMicSlots
-		}
-		if len(active) >= maxSlots {
-			return nil, commonv1.ErrorErrorReasonMicSlotFull("mic slots are full")
-		}
-		active = append(active, uid)
-		room.ActiveMicUids = active
-		changed = true
+		return nil, commonv1.ErrorErrorReasonUnspecified("rtc controller is not configured")
 	}
 	token, err := uc.rtc.IssueToken(lkRoomName, uid, true)
 	if err != nil {
-		return nil, err
-	}
-	if changed {
-		if err := uc.repo.SaveRoom(ctx, room); err != nil {
-			return nil, err
+		if !alreadyActive {
+			_, _, _ = uc.repo.ReleaseMicSlot(ctx, req.GetRoomId(), uid, false)
 		}
+		return nil, err
 	}
 	return &livev1.JoinLinkMicResponse{
 		LivekitRoomName: lkRoomName,
@@ -169,23 +136,32 @@ func (uc *LiveUsecase) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMi
 	if err := uc.rtc.RemoveParticipant(ctx, lkRoomName, target); err != nil {
 		return nil, err
 	}
-	active := removeUID(room.GetActiveMicUids(), target)
-	room.ActiveMicUids = active
-	if len(active) == 0 && room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
-		if room.GetEgressId() != "" {
-			if err := uc.rtc.StopEgress(ctx, room.GetEgressId()); err != nil {
+	updated, _, err := uc.repo.ReleaseMicSlot(ctx, req.GetRoomId(), target, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(updated.GetActiveMicUids()) == 0 &&
+		updated.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		egressID := updated.GetEgressId()
+		if egressID != "" {
+			if err := uc.rtc.StopEgress(ctx, egressID); err != nil {
 				return nil, err
 			}
 		}
-		room.EgressId = ""
-		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
-	}
-	if err := uc.repo.SaveRoom(ctx, room); err != nil {
-		return nil, err
+		completed, err := uc.repo.CompleteLinkMicStopIfEmpty(ctx, req.GetRoomId(), egressID)
+		if err != nil {
+			return nil, err
+		}
+		if completed {
+			updated.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+			updated.EgressId = ""
+		} else if latest, getErr := uc.repo.GetRoom(ctx, req.GetRoomId()); getErr == nil {
+			updated = latest
+		}
 	}
 	return &livev1.LeaveLinkMicResponse{
-		Status:        room.GetStatus(),
-		ActiveMicUids: room.GetActiveMicUids(),
+		Status:        updated.GetStatus(),
+		ActiveMicUids: updated.GetActiveMicUids(),
 	}, nil
 }
 
@@ -203,24 +179,28 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 		if req.GetParticipantIdentity() == "" {
 			return &livev1.OnLiveKitWebhookResponse{Accepted: false}, nil
 		}
-		room.ActiveMicUids = removeUID(room.GetActiveMicUids(), req.GetParticipantIdentity())
-		if err := uc.repo.SaveRoom(ctx, room); err != nil {
+		updated, _, err := uc.repo.ReleaseMicSlot(ctx, room.GetRoomId(), req.GetParticipantIdentity(), false)
+		if err != nil {
 			return nil, err
+		}
+		if len(updated.GetActiveMicUids()) == 0 &&
+			updated.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC &&
+			updated.GetEgressId() != "" && uc.rtc != nil {
+			egressID := updated.GetEgressId()
+			if err := uc.rtc.StopEgress(ctx, egressID); err != nil {
+				return nil, err
+			}
+			if _, err := uc.repo.CompleteLinkMicStopIfEmpty(ctx, room.GetRoomId(), egressID); err != nil {
+				return nil, err
+			}
 		}
 		return &livev1.OnLiveKitWebhookResponse{Accepted: true}, nil
 	case "egress_ended":
-		if req.GetEgressId() != "" && room.GetEgressId() != "" && req.GetEgressId() != room.GetEgressId() {
-			return &livev1.OnLiveKitWebhookResponse{Accepted: true}, nil
-		}
-		room.EgressId = ""
-		if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
-			room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
-			room.ActiveMicUids = nil
-		}
-		if err := uc.repo.SaveRoom(ctx, room); err != nil {
+		accepted, err := uc.repo.SyncEgressEnded(ctx, req.GetRoomName(), req.GetEgressId())
+		if err != nil {
 			return nil, err
 		}
-		return &livev1.OnLiveKitWebhookResponse{Accepted: true}, nil
+		return &livev1.OnLiveKitWebhookResponse{Accepted: accepted}, nil
 	default:
 		return &livev1.OnLiveKitWebhookResponse{Accepted: false}, nil
 	}
@@ -258,8 +238,8 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 		clientID = ""
 	}
 
-	room.Status = livev1.RoomStatus_ROOM_STATUS_BANNED
-	if err := uc.repo.SaveRoom(ctx, room); err != nil {
+	room, err = uc.repo.BanRoom(ctx, roomID)
+	if err != nil {
 		return nil, err
 	}
 
@@ -355,17 +335,4 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 		Disconnected: true,
 		ElapsedMs:    time.Since(start).Milliseconds(),
 	}, nil
-}
-
-func removeUID(uids []string, target string) []string {
-	if target == "" {
-		return uids
-	}
-	out := make([]string, 0, len(uids))
-	for _, uid := range uids {
-		if uid != target {
-			out = append(out, uid)
-		}
-	}
-	return out
 }

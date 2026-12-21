@@ -247,6 +247,262 @@ func (r *PostgresLiveRepo) SaveRoom(ctx context.Context, room *livev1.LiveRoom) 
 	return nil
 }
 
+func lockLiveRoomByID(ctx context.Context, tx pgx.Tx, roomID string) (*livev1.LiveRoom, error) {
+	row := tx.QueryRow(ctx, `SELECT `+liveRoomColumns+` FROM live.rooms WHERE room_id = $1 FOR UPDATE`, roomID)
+	room, err := scanLiveRoom(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+		}
+		return nil, fmt.Errorf("live: lock room: %w", err)
+	}
+	return room, nil
+}
+
+// TransitionRoomLive atomically transitions a room to LIVE while preserving
+// LINK_MIC status, egress and active mic slots.
+func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64) (*livev1.LiveRoom, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return nil, errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("live: begin transition live tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return nil, commonv1.ErrorErrorReasonForbidden("room banned")
+	}
+	newStatus := room.GetStatus()
+	if newStatus != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		newStatus = livev1.RoomStatus_ROOM_STATUS_LIVE
+	}
+	if startedAtUnix <= 0 {
+		startedAtUnix = time.Now().Unix()
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET status = $1, started_at = $2, updated_at = NOW()
+		WHERE room_id = $3`,
+		int16(newStatus), time.Unix(startedAtUnix, 0), roomID,
+	); err != nil {
+		return nil, fmt.Errorf("live: update room live transition: %w", err)
+	}
+	room.Status = newStatus
+	room.StartedAtUnix = startedAtUnix
+	if err := loadActiveMicUIDsFrom(ctx, tx, room); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("live: commit transition live: %w", err)
+	}
+	return room, nil
+}
+
+// TransitionRoomIdle atomically transitions a non-BANNED room to IDLE, clears
+// its egress id and deactivates any lingering active mic sessions.
+func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return false, errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("live: begin transition idle tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return false, nil
+	}
+	active, err := activeMicUIDsFrom(ctx, tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_IDLE && room.GetEgressId() == "" && len(active) == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET status = $1, egress_id = '', ended_at = NOW(), updated_at = NOW()
+		WHERE room_id = $2`,
+		int16(livev1.RoomStatus_ROOM_STATUS_IDLE), roomID,
+	); err != nil {
+		return false, fmt.Errorf("live: update room idle transition: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.link_mic_sessions
+		SET active = FALSE, left_at = NOW()
+		WHERE room_id = $1 AND active = TRUE`,
+		roomID,
+	); err != nil {
+		return false, fmt.Errorf("live: deactivate link mic sessions on idle: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("live: commit transition idle: %w", err)
+	}
+	return true, nil
+}
+
+// SetRoomLinkMic atomically records link-mic room metadata without overwriting
+// concurrent active mic slot updates.
+func (r *PostgresLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return nil, errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("live: begin set room link mic tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	status := room.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms
+		SET livekit_room_name = $1, egress_id = $2, status = $3, updated_at = NOW()
+		WHERE room_id = $4`,
+		livekitRoomName, egressID, int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC), roomID,
+	); err != nil {
+		return nil, fmt.Errorf("live: update room link mic metadata: %w", err)
+	}
+	room.LivekitRoomName = livekitRoomName
+	room.EgressId = egressID
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
+	if err := loadActiveMicUIDsFrom(ctx, tx, room); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("live: commit set room link mic: %w", err)
+	}
+	return room, nil
+}
+
+// BanRoom atomically marks a room BANNED and returns its latest active mic and
+// egress state for concurrent cutoff operations.
+func (r *PostgresLiveRepo) BanRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return nil, errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("live: begin ban room tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET status = $1, updated_at = NOW() WHERE room_id = $2`,
+		int16(livev1.RoomStatus_ROOM_STATUS_BANNED), roomID,
+	); err != nil {
+		return nil, fmt.Errorf("live: ban room: %w", err)
+	}
+	room.Status = livev1.RoomStatus_ROOM_STATUS_BANNED
+	if err := loadActiveMicUIDsFrom(ctx, tx, room); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("live: commit ban room: %w", err)
+	}
+	return room, nil
+}
+
+// SetRoomDVRVideo atomically updates only the room's dvr_video_id.
+func (r *PostgresLiveRepo) SetRoomDVRVideo(ctx context.Context, roomID, vodVideoID string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("live: begin set dvr video tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT room_id FROM live.rooms WHERE room_id = $1 FOR UPDATE`, roomID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+		}
+		return fmt.Errorf("live: lock room for dvr video: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET dvr_video_id = $1, updated_at = NOW() WHERE room_id = $2`,
+		vodVideoID, roomID,
+	); err != nil {
+		return fmt.Errorf("live: update room dvr video: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("live: commit set dvr video: %w", err)
+	}
+	return nil
+}
+
+// CompleteLinkMicStopIfEmpty atomically restores a LINK_MIC room to LIVE only
+// when no active guest mic remains and the current egress matches egressID.
+func (r *PostgresLiveRepo) CompleteLinkMicStopIfEmpty(ctx context.Context, roomID, egressID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return false, errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("live: begin complete link mic stop tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || room.GetEgressId() != egressID {
+		return false, nil
+	}
+	active, err := activeMicUIDsFrom(ctx, tx, roomID)
+	if err != nil {
+		return false, err
+	}
+	if len(active) != 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET status = $1, egress_id = '', updated_at = NOW()
+		WHERE room_id = $2`,
+		int16(livev1.RoomStatus_ROOM_STATUS_LIVE), roomID,
+	); err != nil {
+		return false, fmt.Errorf("live: update room after link mic stop: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("live: commit complete link mic stop: %w", err)
+	}
+	return true, nil
+}
+
 func syncLinkMicSessions(ctx context.Context, tx pgx.Tx, room *livev1.LiveRoom) error {
 	rows, err := tx.Query(ctx,
 		`SELECT guest_uid FROM live.link_mic_sessions WHERE room_id = $1 AND active = TRUE`,
@@ -305,32 +561,48 @@ func syncLinkMicSessions(ctx context.Context, tx pgx.Tx, room *livev1.LiveRoom) 
 	return nil
 }
 
-func (r *PostgresLiveRepo) loadActiveMicUIDs(ctx context.Context, room *livev1.LiveRoom) error {
-	if room == nil {
-		return nil
-	}
-	rows, err := r.pool.Query(ctx, `
+type pgxQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func activeMicUIDsFrom(ctx context.Context, q pgxQuerier, roomID string) ([]string, error) {
+	rows, err := q.Query(ctx, `
 		SELECT guest_uid
 		FROM live.link_mic_sessions
 		WHERE room_id = $1 AND active = TRUE
-		ORDER BY id ASC`, room.GetRoomId())
+		ORDER BY id ASC`, roomID)
 	if err != nil {
-		return fmt.Errorf("live: query active mic uids: %w", err)
+		return nil, fmt.Errorf("live: query active mic uids: %w", err)
 	}
 	defer rows.Close()
 	var uids []string
 	for rows.Next() {
 		var uid string
 		if err := rows.Scan(&uid); err != nil {
-			return fmt.Errorf("live: scan active mic uid: %w", err)
+			return nil, fmt.Errorf("live: scan active mic uid: %w", err)
 		}
 		uids = append(uids, uid)
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("live: iterate active mic uids: %w", err)
+		return nil, fmt.Errorf("live: iterate active mic uids: %w", err)
+	}
+	return uids, nil
+}
+
+func loadActiveMicUIDsFrom(ctx context.Context, q pgxQuerier, room *livev1.LiveRoom) error {
+	if room == nil {
+		return nil
+	}
+	uids, err := activeMicUIDsFrom(ctx, q, room.GetRoomId())
+	if err != nil {
+		return err
 	}
 	room.ActiveMicUids = uids
 	return nil
+}
+
+func (r *PostgresLiveRepo) loadActiveMicUIDs(ctx context.Context, room *livev1.LiveRoom) error {
+	return loadActiveMicUIDsFrom(ctx, r.pool, room)
 }
 
 func (r *PostgresLiveRepo) RecordDVR(ctx context.Context, roomID, filePath, vodVideoID string) error {
@@ -384,6 +656,261 @@ func (r *PostgresLiveRepo) GetActiveClientID(ctx context.Context, roomID string)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.clientIDs[roomID], nil
+}
+
+// TryOccupyMicSlot atomically validates room state/capacity and occupies a mic
+// slot inside a single row-locked transaction.
+func (r *PostgresLiveRepo) TryOccupyMicSlot(ctx context.Context, roomID, uid string, maxSlots int32) (string, bool, error) {
+	if r == nil || r.pool == nil {
+		return "", false, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" || strings.TrimSpace(uid) == "" {
+		return "", false, errors.New("live: room_id and uid are required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("live: begin try occupy mic slot tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row := tx.QueryRow(ctx, `SELECT `+liveRoomColumns+` FROM live.rooms WHERE room_id = $1 FOR UPDATE`, roomID)
+	room, err := scanLiveRoom(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+		}
+		return "", false, fmt.Errorf("live: lock room for mic slot: %w", err)
+	}
+	status := room.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return "", false, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	lkRoomName := room.GetLivekitRoomName()
+	lkRoomNameChanged := false
+	if lkRoomName == "" {
+		lkRoomName = "lk_" + roomID
+		lkRoomNameChanged = true
+	}
+
+	rows, err := tx.Query(ctx,
+		`SELECT guest_uid FROM live.link_mic_sessions WHERE room_id = $1 AND active = TRUE ORDER BY id ASC`,
+		roomID,
+	)
+	if err != nil {
+		return "", false, fmt.Errorf("live: query active mic sessions for update: %w", err)
+	}
+	active := make([]string, 0)
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			rows.Close()
+			return "", false, fmt.Errorf("live: scan active mic session for update: %w", err)
+		}
+		active = append(active, existing)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", false, fmt.Errorf("live: iterate active mic sessions for update: %w", err)
+	}
+	rows.Close()
+
+	alreadyActive := false
+	for _, existing := range active {
+		if existing == uid {
+			alreadyActive = true
+			break
+		}
+	}
+	if !alreadyActive {
+		effectiveMax := effectiveMicSlotLimit(maxSlots, room.GetMaxMicSlots())
+		if len(active) >= effectiveMax {
+			return "", false, commonv1.ErrorErrorReasonMicSlotFull("mic slots are full")
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO live.link_mic_sessions (room_id, guest_uid, muted, active)
+			VALUES ($1,$2,FALSE,TRUE)`,
+			roomID, uid,
+		); err != nil {
+			return "", false, fmt.Errorf("live: insert link mic session: %w", err)
+		}
+	}
+	if lkRoomNameChanged {
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.rooms SET livekit_room_name = $1, updated_at = NOW() WHERE room_id = $2`,
+			lkRoomName, roomID,
+		); err != nil {
+			return "", false, fmt.Errorf("live: update livekit room name: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, fmt.Errorf("live: commit try occupy mic slot: %w", err)
+	}
+	return lkRoomName, alreadyActive, nil
+}
+
+// ReleaseMicSlot atomically deactivates a guest mic slot and optionally
+// transitions LINK_MIC rooms back to LIVE when the last guest leaves.
+func (r *PostgresLiveRepo) ReleaseMicSlot(ctx context.Context, roomID, uid string, stopEgressOnEmpty bool) (*livev1.LiveRoom, string, error) {
+	if r == nil || r.pool == nil {
+		return nil, "", errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return nil, "", errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("live: begin release mic slot tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row := tx.QueryRow(ctx, `SELECT `+liveRoomColumns+` FROM live.rooms WHERE room_id = $1 FOR UPDATE`, roomID)
+	room, err := scanLiveRoom(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+		}
+		return nil, "", fmt.Errorf("live: lock room for mic release: %w", err)
+	}
+	if strings.TrimSpace(uid) != "" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.link_mic_sessions
+			SET active = FALSE, left_at = NOW()
+			WHERE room_id = $1 AND guest_uid = $2 AND active = TRUE`,
+			roomID, uid,
+		); err != nil {
+			return nil, "", fmt.Errorf("live: deactivate link mic session: %w", err)
+		}
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT guest_uid FROM live.link_mic_sessions WHERE room_id = $1 AND active = TRUE ORDER BY id ASC`,
+		roomID,
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("live: query remaining active mic sessions: %w", err)
+	}
+	remaining := make([]string, 0)
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			rows.Close()
+			return nil, "", fmt.Errorf("live: scan remaining active mic session: %w", err)
+		}
+		remaining = append(remaining, existing)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, "", fmt.Errorf("live: iterate remaining active mic sessions: %w", err)
+	}
+	rows.Close()
+	room.ActiveMicUids = remaining
+
+	stoppedEgressID := ""
+	if stopEgressOnEmpty && len(remaining) == 0 && room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		stoppedEgressID = room.GetEgressId()
+		room.EgressId = ""
+		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.rooms SET status = $1, egress_id = $2, updated_at = NOW() WHERE room_id = $3`,
+			int16(room.GetStatus()), room.GetEgressId(), roomID,
+		); err != nil {
+			return nil, "", fmt.Errorf("live: restore room status after mic release: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, "", fmt.Errorf("live: commit release mic slot: %w", err)
+	}
+	return room, stoppedEgressID, nil
+}
+
+// SyncEgressEnded atomically applies egress_ended without clobbering concurrent
+// mic slot updates.
+func (r *PostgresLiveRepo) SyncEgressEnded(ctx context.Context, roomName, egressID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomName) == "" {
+		return false, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("live: begin sync egress ended tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	row := tx.QueryRow(ctx,
+		`SELECT `+liveRoomColumns+` FROM live.rooms WHERE livekit_room_name = $1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+		roomName,
+	)
+	room, err := scanLiveRoom(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("live: lock room for egress ended: %w", err)
+	}
+	if egressID == "" && room.GetEgressId() != "" {
+		return false, nil
+	}
+	if egressID != "" && room.GetEgressId() != "" && egressID != room.GetEgressId() {
+		return true, nil
+	}
+	room.EgressId = ""
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.link_mic_sessions
+			SET active = FALSE, left_at = NOW()
+			WHERE room_id = $1 AND active = TRUE`,
+			room.GetRoomId(),
+		); err != nil {
+			return false, fmt.Errorf("live: deactivate link mic sessions on egress end: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET egress_id = '', status = $1, updated_at = NOW() WHERE room_id = $2`,
+		int16(room.GetStatus()), room.GetRoomId(),
+	); err != nil {
+		return false, fmt.Errorf("live: clear egress on egress ended: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("live: commit sync egress ended: %w", err)
+	}
+	return true, nil
+}
+
+// ListLiveRooms returns all rooms currently in LIVE or LINK_MIC state.
+func (r *PostgresLiveRepo) ListLiveRooms(ctx context.Context) ([]*livev1.LiveRoom, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("live: postgres pool is not configured")
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT `+liveRoomColumns+` FROM live.rooms WHERE status IN ($1, $2) ORDER BY room_id`,
+		int16(livev1.RoomStatus_ROOM_STATUS_LIVE),
+		int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("live: list live rooms: %w", err)
+	}
+	out := make([]*livev1.LiveRoom, 0)
+	for rows.Next() {
+		room, err := scanLiveRoom(rows)
+		if err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("live: scan live room: %w", err)
+		}
+		out = append(out, room)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("live: iterate live rooms: %w", err)
+	}
+	rows.Close()
+	for _, room := range out {
+		if err := r.loadActiveMicUIDs(ctx, room); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 type liveRowScanner interface {

@@ -27,7 +27,7 @@ func main() {
 	defer cleanup()
 	app := kratos.New(
 		kratos.Name("live-ctrl"),
-		kratos.Server(srvs.GRPC, srvs.WebhookHTTP),
+		kratos.Server(srvs.AllServers()...),
 	)
 	if err := app.Run(); err != nil {
 		log.Fatalf("live-ctrl exited: %v", err)
