@@ -3,7 +3,6 @@ import {
   Camera,
   CameraOff,
   CheckCircle,
-  Clock,
   Copy,
   Eye,
   EyeOff,
@@ -20,7 +19,6 @@ import {
   Volume2,
   VolumeX,
   X,
-  Zap,
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import type { LiveRoom } from '../lib/types.ts';
@@ -28,24 +26,28 @@ import type { LiveRoomUiState, MicApplicant, MicSeat } from '../lib/liveState.ts
 import {
   MAX_MIC_SEATS,
   approveApplicant,
-  applyForMic,
-  createInitialRoomState,
+  hydrateRoomUiStateFromBackend,
   ignoreApplicant,
   removeSeat,
   toggleSeatMic,
 } from '../lib/liveState.ts';
 import { api } from '../lib/api.ts';
 import { normalizeCreateLiveRoomResponse } from '../lib/adapters.ts';
-import { getSafeStorage, rememberCreatedRoom } from '../lib/sessions.ts';
+import { getSafeStorage, readRememberedRooms, rememberCreatedRoom } from '../lib/sessions.ts';
 import { formatClock } from '../lib/format.ts';
-import { computePkProgress } from '@media/player-sdk';
+import {
+  fetchSrsActiveStreams,
+  findSrsStreamForRoom,
+  formatSrsStreamMeta,
+} from '../lib/srsStreams.ts';
+import type { SrsActiveStream } from '../lib/srsStreams.ts';
 import { LivePreviewCanvas } from '../components/LivePreviewCanvas.tsx';
 import { Avatar } from '../components/Avatar.tsx';
 import { Modal } from '../components/Modal.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
 import { Spinner } from '../components/ui.tsx';
 import { copyToClipboard } from '../utils/clipboard.ts';
-import { errorText, formatCompactK, maskSecret, randomToken } from '../utils/misc.ts';
+import { errorText, maskSecret } from '../utils/misc.ts';
 
 export interface LiveAnchorStudioPageProps {
   route: RouteMatch;
@@ -53,77 +55,49 @@ export interface LiveAnchorStudioPageProps {
   reducedMotion: boolean;
 }
 
-const EXTRA_APPLICANTS = [
-  { uid: 'uid_qingning', name: '青柠', level: 22 },
-  { uid: 'uid_beian', name: '北岸', level: 17 },
-  { uid: 'uid_nanfeng', name: '南风', level: 29 },
-  { uid: 'uid_muzi', name: '木子', level: 12 },
-];
-
-function buildLocalRoom(title: string, maxMicSlots: number, startedAtUnix: number): LiveRoom {
-  const roomId = `room_${Math.floor(883000 + Math.random() * 9000)}`;
-  return {
-    roomId,
-    anchorUid: 'uid_host',
-    title,
-    streamKey: `sk_${randomToken('live').slice(3, 18)}`,
-    status: 'live',
-    srsApp: 'live',
-    srsStream: roomId,
-    livekitRoomName: `lk_${roomId}`,
-    egressId: `eg_${roomId.slice(-6)}`,
-    dvrVideoId: '',
-    maxMicSlots,
-    activeMicUids: ['uid_host', 'uid_cohost'],
-    startedAtUnix,
-  };
+function derivePushUrl(room: LiveRoom | null): string {
+  if (!room || room.roomId.trim() === '') {
+    return '';
+  }
+  const app = room.srsApp || 'live';
+  const stream = room.srsStream || room.roomId;
+  const keyQuery = room.streamKey ? `?key=${room.streamKey}` : '';
+  return `rtmp://127.0.0.1:1935/${app}/${stream}${keyQuery}`;
 }
 
 export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProps) {
   const { toasts, push, dismiss } = useToast();
-  const startedInitial = useMemo(() => Math.floor(Date.now() / 1000) - 2538, []);
-  const [roomTitle, setRoomTitle] = useState('深夜巅峰连麦 · 声优PK对决');
-  const [maxMicSlots, setMaxMicSlots] = useState(9);
-  const [room, setRoom] = useState<LiveRoom>(() => ({
-    roomId: 'room_882941',
-    anchorUid: 'uid_host',
-    title: '深夜巅峰连麦 · 声优PK对决',
-    streamKey: 'sk_demo_882941_stream',
-    status: 'live',
-    srsApp: 'live',
-    srsStream: 'room_882941',
-    livekitRoomName: 'lk_room_882941',
-    egressId: 'eg_882941',
-    dvrVideoId: '',
-    maxMicSlots: 9,
-    activeMicUids: ['uid_host', 'uid_cohost'],
-    startedAtUnix: startedInitial,
-  }));
-  const [pushUrl, setPushUrl] = useState('rtmp://localhost:1935/live/room_882941');
+  const initialRoom = useMemo(() => readRememberedRooms(getSafeStorage())[0] ?? null, []);
+  const [roomTitle, setRoomTitle] = useState(initialRoom?.title ?? '');
+  const [maxMicSlots, setMaxMicSlots] = useState(initialRoom?.maxMicSlots ?? 9);
+  const [room, setRoom] = useState<LiveRoom | null>(initialRoom);
+  const [pushUrl, setPushUrl] = useState(() => derivePushUrl(initialRoom));
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [showKey, setShowKey] = useState(false);
-  const [live, setLive] = useState(true);
-  const [elapsed, setElapsed] = useState(2538);
+  const [live, setLive] = useState(
+    initialRoom ? initialRoom.status === 'live' || initialRoom.status === 'linkMic' : false,
+  );
+  const [elapsed, setElapsed] = useState(() =>
+    initialRoom && initialRoom.startedAtUnix > 0
+      ? Math.max(0, Math.floor(Date.now() / 1000) - initialRoom.startedAtUnix)
+      : 0,
+  );
 
-  const [roomState, setRoomState] = useState<LiveRoomUiState>(() => {
-    let state = createInitialRoomState('林晨', '沐沐');
-    for (const applicant of EXTRA_APPLICANTS) {
-      state = applyForMic(state, applicant);
-    }
-    return state;
-  });
+  const [roomState, setRoomState] = useState<LiveRoomUiState>(() =>
+    initialRoom
+      ? hydrateRoomUiStateFromBackend({
+          anchorUid: initialRoom.anchorUid,
+          activeMicUids: initialRoom.activeMicUids ?? [],
+          maxMicSlots: initialRoom.maxMicSlots,
+        })
+      : { seats: [], applicants: [] },
+  );
 
   const [micOn, setMicOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(true);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [volume, setVolume] = useState(0.75);
-  const [telemetry, setTelemetry] = useState({ fps: 60, bitrate: 6000, rtt: 28 });
-
-  const [pkActive, setPkActive] = useState(false);
-  const [pkCountdown, setPkCountdown] = useState(300);
-  const [pkHome, setPkHome] = useState(142800);
-  const [pkAway, setPkAway] = useState(103400);
-  const [pkResult, setPkResult] = useState<string | null>(null);
+  const [srsStream, setSrsStream] = useState<SrsActiveStream | null>(null);
 
   const [emergencyOpen, setEmergencyOpen] = useState(false);
   const [emergencyCountdown, setEmergencyCountdown] = useState<number | null>(null);
@@ -139,7 +113,7 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
     };
   }, []);
 
-  // Live elapsed timer + telemetry jitter.
+  // Live elapsed timer for a real live room only.
   useEffect(() => {
     if (!live) {
       return undefined;
@@ -147,44 +121,47 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
     const clock = window.setInterval(() => {
       setElapsed((prev) => prev + 1);
     }, 1000);
-    const telemetryTimer = window.setInterval(() => {
-      setTelemetry({
-        fps: Math.random() > 0.25 ? 60 : 59,
-        bitrate: 5960 + Math.floor(Math.random() * 90),
-        rtt: 22 + Math.floor(Math.random() * 16),
-      });
-    }, 1600);
-    return () => {
-      window.clearInterval(clock);
-      window.clearInterval(telemetryTimer);
-    };
+    return () => window.clearInterval(clock);
   }, [live]);
 
-  // 5-minute PK countdown and score drift.
+  // Probe real SRS stream telemetry for the current real room.
   useEffect(() => {
-    if (!pkActive) {
+    if (!room) {
+      setSrsStream(null);
       return undefined;
     }
+    let cancelled = false;
+    const roomIdentity = {
+      roomId: room.roomId,
+      srsApp: room.srsApp,
+      srsStream: room.srsStream,
+    };
+    const refresh = async (): Promise<void> => {
+      try {
+        const streams = await fetchSrsActiveStreams();
+        if (cancelled) {
+          return;
+        }
+        const matched = findSrsStreamForRoom(streams, roomIdentity);
+        setSrsStream(matched);
+        if (matched) {
+          setLive(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setSrsStream(null);
+        }
+      }
+    };
+    void refresh();
     const timer = window.setInterval(() => {
-      setPkCountdown((prev) => Math.max(0, prev - 1));
-      setPkHome((prev) => prev + 90 + Math.floor(Math.random() * 320));
-      setPkAway((prev) => prev + 70 + Math.floor(Math.random() * 280));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [pkActive]);
-
-  useEffect(() => {
-    if (pkActive && pkCountdown <= 0) {
-      setPkActive(false);
-      const winner = pkHome >= pkAway ? '红方 林晨' : '蓝方 沐沐';
-      setPkResult(`${winner} 胜出 · ${formatCompactK(pkHome)} : ${formatCompactK(pkAway)}`);
-      push({
-        tone: 'info',
-        title: '5 分钟 PK 已结束',
-        message: `${winner} 胜出（${formatCompactK(pkHome)} : ${formatCompactK(pkAway)}）`,
-      });
-    }
-  }, [pkActive, pkCountdown, pkHome, pkAway, push]);
+      void refresh();
+    }, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [room?.roomId, room?.srsApp, room?.srsStream]);
 
   // 3-second emergency cut-off drill.
   useEffect(() => {
@@ -195,7 +172,6 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
       setEmergencyCountdown(null);
       setEmergencyElapsed('1.8');
       setLive(false);
-      setPkActive(false);
       push({
         tone: 'error',
         title: '紧急断流演练完成',
@@ -221,29 +197,37 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
       if (created.room.roomId === '') {
         throw new Error('BFF 未返回 roomId');
       }
-      const nextPush = created.pushUrl || `rtmp://localhost:1935/live/${created.room.roomId}`;
-      const nextKey = created.room.streamKey || `sk_${randomToken('live').slice(3, 18)}`;
+      const nextKey = created.room.streamKey.trim();
+      if (nextKey === '') {
+        throw new Error('BFF 未返回推流密钥');
+      }
       const now = Math.floor(Date.now() / 1000);
       const nextRoom: LiveRoom = {
         ...created.room,
-        title: created.room.title || trimmedTitle,
+        title: created.room.title.trim() || trimmedTitle,
         streamKey: nextKey,
-        status: created.room.status === 'unknown' || created.room.status === 'idle' ? 'live' : created.room.status,
+        status: created.room.status === 'unknown' ? 'idle' : created.room.status,
         srsApp: created.room.srsApp || 'live',
         srsStream: created.room.srsStream || created.room.roomId,
-        livekitRoomName: created.room.livekitRoomName || `lk_${created.room.roomId}`,
         maxMicSlots,
         startedAtUnix: created.room.startedAtUnix || now,
       };
+      const nextPush = created.pushUrl.trim() || derivePushUrl(nextRoom);
       setRoom(nextRoom);
       setRoomTitle(nextRoom.title);
       setPushUrl(nextPush);
       setShowKey(false);
-      setLive(true);
+      setLive(nextRoom.status === 'live' || nextRoom.status === 'linkMic');
       setElapsed(0);
       setEmergencyElapsed(null);
-      setPkActive(false);
-      setPkCountdown(300);
+      setSrsStream(null);
+      setRoomState(
+        hydrateRoomUiStateFromBackend({
+          anchorUid: nextRoom.anchorUid,
+          activeMicUids: nextRoom.activeMicUids ?? [],
+          maxMicSlots: nextRoom.maxMicSlots,
+        }),
+      );
       rememberCreatedRoom(getSafeStorage(), nextRoom);
       push({
         tone: 'success',
@@ -251,22 +235,10 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
         message: `房号 ${nextRoom.roomId} · RTMP 推流地址与密钥已生成`,
       });
     } catch (error) {
-      const now = Math.floor(Date.now() / 1000);
-      const fallback = buildLocalRoom(trimmedTitle, maxMicSlots, now);
-      setRoom(fallback);
-      setRoomTitle(fallback.title);
-      setPushUrl(`rtmp://localhost:1935/live/${fallback.roomId}`);
-      setShowKey(false);
-      setLive(true);
-      setElapsed(0);
-      setEmergencyElapsed(null);
-      setPkActive(false);
-      setPkCountdown(300);
-      rememberCreatedRoom(getSafeStorage(), fallback);
       push({
-        tone: 'warning',
-        title: 'BFF 创建房间失败',
-        message: `${errorText(error)}，已生成本地演示推流地址与密钥`,
+        tone: 'error',
+        title: '创建房间失败',
+        message: errorText(error, '请稍后重试'),
       });
     } finally {
       setCreatingRoom(false);
@@ -306,26 +278,12 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
     push({ tone: 'info', title: `${seat.name} 已下麦` });
   };
 
-  const handleTogglePk = (): void => {
-    if (pkActive) {
-      setPkActive(false);
-      setPkResult('PK 演练已提前结束');
-      push({ tone: 'info', title: '已结束 5 分钟 PK 演练' });
-      return;
-    }
-    setPkActive(true);
-    setPkCountdown(300);
-    setPkResult(null);
-    push({ tone: 'info', title: '已开启 5 分钟 PK 演练', message: '红方 林晨 VS 蓝方 沐沐' });
-  };
-
   const handleToggleLive = (): void => {
     if (emergencyCountdown !== null) {
       return;
     }
     if (live) {
       setLive(false);
-      setPkActive(false);
       push({ tone: 'info', title: '已结束下播', message: 'DVR 录制已归档，RTMP 推流已断开' });
       return;
     }
@@ -348,7 +306,6 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
     push({ tone: 'warning', title: '紧急断流演练已启动', message: '将在 3 秒内熔断 SRS 推流与 Egress 混流' });
   };
 
-  const pct = computePkProgress(pkHome, pkAway);
   const seats = roomState.seats;
   const pendingApplicants = roomState.applicants.filter((item) => item.status === 'pending');
   const safetyLabel =
@@ -356,11 +313,9 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
       ? `熔断中 ${emergencyCountdown}s`
       : !live
         ? '已断流'
-        : pkActive
-          ? 'PK 演练中'
-          : '正常';
+        : '正常';
   const safetyTone =
-    emergencyCountdown !== null ? 'warning' : !live ? 'danger' : pkActive ? 'info' : 'success';
+    emergencyCountdown !== null ? 'warning' : !live ? 'danger' : 'success';
 
   return (
     <div className="page studio-page">
@@ -369,8 +324,8 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
           <section className="panel-card preview-card" aria-label="LiveKit 实时预览与遥测">
             <div className="studio-preview-stage">
               <LivePreviewCanvas
-                split
-                seed={`studio-${room.roomId}`}
+                split={false}
+                seed={`studio-${room?.roomId ?? 'empty'}`}
                 playing={live && emergencyCountdown === null}
                 reducedMotion={reducedMotion}
               />
@@ -378,20 +333,35 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                 <div className="studio-preview-top">
                   <span className={`preview-status-pill ${live ? '' : 'is-offline'}`.trim()}>
                     <span className="live-dot" aria-hidden="true" />
-                    <span>{live ? 'LIVE · 低延迟连麦模式 (LiveKit <500ms)' : 'OFFLINE · 直播已结束'}</span>
+                    <span>
+                      {live
+                        ? 'LIVE · 低延迟连麦模式 (LiveKit <500ms)'
+                        : room
+                          ? 'OFFLINE · 直播已结束'
+                          : '未创建直播间'}
+                    </span>
                   </span>
                   <span className="preview-telemetry tabular-nums">
-                    {telemetry.fps} FPS · {telemetry.bitrate} kbps · RTT {telemetry.rtt}ms
+                    {srsStream
+                      ? `SRS 实时：${formatSrsStreamMeta(srsStream)}`
+                      : 'SRS 未检测到活跃推流'}
                   </span>
                 </div>
-                <div className="studio-preview-labels" aria-hidden="true">
-                  <span>主播：林晨</span>
-                  <span>主播：沐沐</span>
-                </div>
+                {room ? (
+                  <div className="studio-preview-labels" aria-hidden="true">
+                    <span>主播：{room.anchorUid}</span>
+                  </div>
+                ) : null}
                 {!live ? (
                   <div className="studio-offline-mask">
                     <Power size={30} aria-hidden="true" />
-                    <span>{emergencyCountdown !== null ? `正在熔断推流… ${emergencyCountdown}s` : '直播已结束'}</span>
+                    <span>
+                      {emergencyCountdown !== null
+                        ? `正在熔断推流… ${emergencyCountdown}s`
+                        : room
+                          ? '直播已结束'
+                          : '尚未创建直播间'}
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -444,21 +414,12 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                   type="button"
                   className="icon-button preview-control-btn"
                   aria-label="音频与推流设置"
-                  onClick={() => push({ tone: 'info', title: 'LiveKit 采集设备已就绪', message: '当前使用默认麦克风与摄像头（60 FPS · 6000 kbps）' })}
+                  onClick={() => push({ tone: 'info', title: 'LiveKit 采集设备已就绪', message: '当前使用系统默认麦克风与摄像头' })}
                 >
                   <Settings size={18} aria-hidden="true" />
                 </button>
               </div>
               <div className="preview-control-right">
-                <button
-                  type="button"
-                  className="btn btn-cyan btn-sm"
-                  onClick={handleTogglePk}
-                  disabled={!live || emergencyCountdown !== null}
-                >
-                  <Zap size={15} aria-hidden="true" />
-                  <span>{pkActive ? '结束连麦 PK' : '发起连麦 PK'}</span>
-                </button>
                 <button
                   type="button"
                   className={`btn btn-sm ${live ? 'btn-primary' : 'btn-success'}`.trim()}
@@ -476,7 +437,9 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
             <div className="panel-head-row">
               <h2 className="panel-title">开播房间与推流参数</h2>
               <div className="room-card-actions">
-                <span className="room-id-chip tabular-nums">房号 {room.roomId.replace(/^room_/, '')}</span>
+                <span className="room-id-chip tabular-nums">
+                  房号 {room ? room.roomId.replace(/^room_/, '') : '待创建'}
+                </span>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -554,7 +517,7 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                     id="studio-stream-key"
                     type="text"
                     className="text-input copy-input tabular-nums"
-                    value={showKey ? room.streamKey : maskSecret(room.streamKey)}
+                    value={showKey ? (room?.streamKey ?? '') : maskSecret(room?.streamKey ?? '')}
                     readOnly
                   />
                   <button
@@ -568,7 +531,7 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm copy-btn"
-                    onClick={() => void handleCopy('推流密钥', room.streamKey)}
+                    onClick={() => void handleCopy('推流密钥', room?.streamKey ?? '')}
                   >
                     <Copy size={14} aria-hidden="true" />
                     <span>一键复制</span>
@@ -580,7 +543,13 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
             <div className="room-status-row">
               <span className={`egress-chip ${live ? 'is-ok' : 'is-off'}`.trim()}>
                 {live ? <CheckCircle size={15} aria-hidden="true" /> : <X size={15} aria-hidden="true" />}
-                <span>{live ? 'Egress 混流回推 SRS 正常' : 'Egress 混流已停止'}</span>
+                <span>
+                  {live
+                    ? 'Egress 混流回推 SRS 正常'
+                    : room
+                      ? 'Egress 混流已停止'
+                      : '尚未创建直播间'}
+                </span>
               </span>
               <span className="room-elapsed tabular-nums">
                 {live ? `已播 ${formatClock(elapsed)}` : '未开播'}
@@ -618,8 +587,11 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
             </div>
 
             <div className="seat-scroll">
-              <ul className="studio-seat-list">
-                {seats.map((seat) => (
+              {seats.length === 0 ? (
+                <p className="studio-empty">暂无连麦席位，创建真实直播间后展示实际麦位</p>
+              ) : (
+                <ul className="studio-seat-list">
+                  {seats.map((seat) => (
                   <li key={seat.uid} className="studio-seat-card">
                     <Avatar
                       name={seat.name}
@@ -630,7 +602,7 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                       <div className="studio-seat-name-row">
                         <span className="studio-seat-name">{seat.name}</span>
                         <span className="studio-seat-role">
-                          {seat.uid === 'uid_host' ? '房主' : seat.role === 'cohost' ? '连麦中' : '连麦嘉宾'}
+                          {seat.role === 'host' ? '房主' : seat.role === 'cohost' ? '连麦中' : '连麦嘉宾'}
                         </span>
                       </div>
                       <div className={`mic-bars ${seat.micEnabled ? 'is-on' : 'is-muted'}`.trim()} aria-hidden="true">
@@ -639,7 +611,7 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                         ))}
                       </div>
                     </div>
-                    {seat.uid === 'uid_host' ? (
+                    {seat.role === 'host' ? (
                       <span className="seat-host-mic is-on" aria-label="房主麦克风已开启">
                         <Mic size={17} aria-hidden="true" />
                       </span>
@@ -665,8 +637,9 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
                       </div>
                     )}
                   </li>
-                ))}
-              </ul>
+                  ))}
+                </ul>
+              )}
 
               <div className="applicant-head">
                 <h3>
@@ -715,53 +688,8 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
             </div>
           </section>
 
-          <section className="panel-card pk-safety-card" aria-label="PK 对战与安全控流">
-            <h2 className="panel-title">PK 对战与安全控流</h2>
-
-            <div className="pk-control-row">
-              <div>
-                <span className="field-label">PK 对战模式</span>
-                <div className="pk-mode-sub">5 分钟一局 · 能量值实时累加</div>
-              </div>
-              <button
-                type="button"
-                className={`btn btn-sm pk-toggle-btn ${pkActive ? 'btn-cyan' : 'btn-secondary'}`.trim()}
-                onClick={handleTogglePk}
-                disabled={!live || emergencyCountdown !== null}
-              >
-                <Zap size={14} aria-hidden="true" />
-                <span>{pkActive ? '结束 5 分钟 PK' : '开启 5 分钟 PK'}</span>
-              </button>
-            </div>
-
-            <div className="studio-pk-card">
-              <div className="studio-pk-score">
-                <div className="studio-pk-side is-home">
-                  <span className="studio-pk-name">RED</span>
-                  <span className="studio-pk-value tabular-nums">{formatCompactK(pkHome)}</span>
-                </div>
-                <div className="studio-pk-timer">
-                  <span className="pk-countdown tabular-nums">{formatClock(pkCountdown)}</span>
-                  <span className="studio-pk-vs">VS</span>
-                </div>
-                <div className="studio-pk-side is-away">
-                  <span className="studio-pk-name">BLUE</span>
-                  <span className="studio-pk-value tabular-nums">{formatCompactK(pkAway)}</span>
-                </div>
-              </div>
-              <div className="pk-track studio-pk-track">
-                <div
-                  className="pk-bar pk-bar-home"
-                  style={{ width: `${pct.homePercent}%`, background: pct.homeColor }}
-                />
-                <div
-                  className="pk-bar pk-bar-away"
-                  style={{ width: `${pct.awayPercent}%`, background: pct.awayColor }}
-                />
-              </div>
-              {pkResult ? <div className="pk-result-line">{pkResult}</div> : null}
-            </div>
-
+          <section className="panel-card pk-safety-card" aria-label="内容安全与应急控流">
+            <h2 className="panel-title">内容安全与应急控流</h2>
             <div className="safety-row">
               <span className="field-label">内容安全状态</span>
               <span className={`safety-badge safety-${safetyTone}`}>
@@ -818,9 +746,9 @@ export function LiveAnchorStudioPage({ reducedMotion }: LiveAnchorStudioPageProp
         <div className="modal-info-list">
           <p>确认执行紧急断流演练？系统将在 3 秒内完成以下熔断动作：</p>
           <ul>
-            <li>断开 RTMP 推流并通知 SRS 关闭房间 {room.roomId}</li>
+            <li>断开 RTMP 推流并通知 SRS 关闭房间 {room?.roomId ?? '（未创建）'}</li>
             <li>停止 Egress 混流录制并回写 DVR 媒资</li>
-            <li>中止进行中的连麦 PK 与 RTC 会话</li>
+            <li>中止进行中的连麦与 RTC 会话</li>
             <li>内容安全状态标记为「已断流」，可在结束后重新开播</li>
           </ul>
         </div>

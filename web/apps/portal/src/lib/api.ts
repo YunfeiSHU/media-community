@@ -12,15 +12,19 @@ import type {
   RawCreateVodUploadResponse,
   RawDeleteVodWatchHistoryResponse,
   RawEnterLiveRoomResponse,
+  RawGetRoomContributionsResponse,
   RawGetVodPlaybackResponse,
+  RawGetWalletBalanceResponse,
   RawJoinLinkMicResponse,
   RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawQoeReportResponse,
   RawRecordVodWatchHistoryResponse,
+  RawRechargeWalletResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
+  RawSendLikeResponse,
   RawSignVodUploadPartsResponse,
   UploadedPart,
 } from './types.ts';
@@ -133,6 +137,10 @@ export interface SendGiftBody {
   quantity: number;
   unitPriceCents: number;
   idempotencyKey: string;
+}
+
+export interface InteractGuestOptions {
+  guestId?: string;
 }
 
 export interface QoeReportEvent {
@@ -462,23 +470,83 @@ export class PortalApiClient {
   async sendDanmaku(
     roomId: string,
     body: SendDanmakuBody,
+    options: InteractGuestOptions = {},
   ): Promise<RawSendDanmakuResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
     return this.request<RawSendDanmakuResponse>(
       `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/danmaku`,
       {
         method: 'POST',
         body: JSON.stringify(body),
+        ...(headers ? { headers } : {}),
       },
     );
   }
 
-  async sendGift(roomId: string, body: SendGiftBody): Promise<RawSendGiftResponse> {
+  async sendGift(
+    roomId: string,
+    body: SendGiftBody,
+    options: InteractGuestOptions = {},
+  ): Promise<RawSendGiftResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
     return this.request<RawSendGiftResponse>(
       `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/gifts`,
       {
         method: 'POST',
         body: JSON.stringify(body),
+        ...(headers ? { headers } : {}),
       },
+    );
+  }
+
+  async sendLike(
+    roomId: string,
+    count: number,
+    options: InteractGuestOptions = {},
+  ): Promise<RawSendLikeResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
+    return this.request<RawSendLikeResponse>(
+      `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/likes`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ count }),
+        ...(headers ? { headers } : {}),
+      },
+    );
+  }
+
+  async getWalletBalance(
+    options: InteractGuestOptions = {},
+  ): Promise<RawGetWalletBalanceResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
+    return this.request<RawGetWalletBalanceResponse>('/api/v1/interact/wallet', {
+      ...(headers ? { headers } : {}),
+    });
+  }
+
+  async rechargeWallet(
+    amountCents: number,
+    idempotencyKey: string,
+    options: InteractGuestOptions = {},
+  ): Promise<RawRechargeWalletResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
+    return this.request<RawRechargeWalletResponse>(
+      '/api/v1/interact/wallet/recharge',
+      {
+        method: 'POST',
+        body: JSON.stringify({ amountCents, idempotencyKey }),
+        ...(headers ? { headers } : {}),
+      },
+    );
+  }
+
+  async getRoomContributions(
+    roomId: string,
+    limit?: number,
+  ): Promise<RawGetRoomContributionsResponse> {
+    const query = buildQuery({ limit });
+    return this.request<RawGetRoomContributionsResponse>(
+      `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/contributions${query}`,
     );
   }
 

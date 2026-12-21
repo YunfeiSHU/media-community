@@ -256,6 +256,28 @@ export interface RawSendGiftResponse {
   deduplicated?: boolean;
 }
 
+export interface RawSendLikeResponse {
+  aggregatedWindowCount?: Int64Like;
+}
+
+export interface RawGetWalletBalanceResponse {
+  balanceCents?: Int64Like;
+}
+
+export interface RawRechargeWalletResponse {
+  balanceCents?: Int64Like;
+  deduplicated?: boolean;
+}
+
+export interface RawRoomContribution {
+  userUid?: string;
+  totalCents?: Int64Like;
+}
+
+export interface RawGetRoomContributionsResponse {
+  entries?: RawRoomContribution[];
+}
+
 export interface RawQoeReportResponse {
   accepted?: number;
 }

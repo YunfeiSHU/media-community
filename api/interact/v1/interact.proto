@@ -68,10 +68,46 @@ message BroadcastSystemEventResponse {
   bool delivered = 1;
 }
 
+message GetWalletBalanceRequest {
+  string user_uid = 1;
+}
+
+message GetWalletBalanceResponse {
+  int64 balance_cents = 1;
+}
+
+message RechargeWalletRequest {
+  string user_uid = 1;
+  int64 amount_cents = 2;
+  string idempotency_key = 3;
+}
+
+message RechargeWalletResponse {
+  int64 balance_cents = 1;
+  bool deduplicated = 2;
+}
+
+message RoomContribution {
+  string user_uid = 1;
+  int64 total_cents = 2;
+}
+
+message GetRoomContributionsRequest {
+  string room_id = 1;
+  int32 limit = 2;
+}
+
+message GetRoomContributionsResponse {
+  repeated RoomContribution entries = 1;
+}
+
 service InteractService {
   rpc IssueWsToken(IssueWsTokenRequest) returns (IssueWsTokenResponse);
   rpc SendDanmaku(SendDanmakuRequest) returns (SendDanmakuResponse);
   rpc SendLike(SendLikeRequest) returns (SendLikeResponse);
   rpc SendGift(SendGiftRequest) returns (SendGiftResponse);
   rpc BroadcastSystemEvent(BroadcastSystemEventRequest) returns (BroadcastSystemEventResponse);
+  rpc GetWalletBalance(GetWalletBalanceRequest) returns (GetWalletBalanceResponse);
+  rpc RechargeWallet(RechargeWalletRequest) returns (RechargeWalletResponse);
+  rpc GetRoomContributions(GetRoomContributionsRequest) returns (GetRoomContributionsResponse);
 }

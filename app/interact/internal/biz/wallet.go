@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -24,6 +26,14 @@ const (
 	DeductStatusDuplicate DeductStatus = 0
 	// DeductStatusSuccess maps to the Lua {1, new_balance, ledger_id} result.
 	DeductStatusSuccess DeductStatus = 1
+
+	// MinWalletAmountCents and MaxWalletAmountCents bound wallet operations.
+	MinWalletAmountCents int64 = 1
+	MaxWalletAmountCents int64 = 10_000_000
+
+	// DefaultContributionLimit and MaxContributionLimit bound contribution queries.
+	DefaultContributionLimit = 20
+	MaxContributionLimit     = 100
 )
 
 // DeductResult is the normalized outcome of an atomic wallet deduction.
@@ -33,9 +43,108 @@ type DeductResult struct {
 	LedgerID     string
 }
 
-// WalletEngine provides atomic, idempotent gift balance deduction.
+// WalletEngine provides atomic, idempotent wallet deduction and recharge.
 type WalletEngine interface {
 	DeductGift(ctx context.Context, senderUID, idempotencyKey string, totalCents int64, ledgerID string) (DeductResult, error)
+	GetBalance(ctx context.Context, uid string) (int64, error)
+	Recharge(ctx context.Context, uid string, amountCents int64, idempotencyKey string) (int64, bool, error)
+}
+
+// RoomContribution is one aggregated room contributor entry.
+type RoomContribution struct {
+	UserUID    string
+	TotalCents int64
+}
+
+// ContributionStore records settled gift ledger events and serves room rankings.
+type ContributionStore interface {
+	RecordGift(ctx context.Context, event GiftLedgerEvent) error
+	ListTopContributions(ctx context.Context, roomID string, limit int) ([]RoomContribution, error)
+}
+
+// MemoryContributionStore is a concurrency-safe in-memory ContributionStore
+// used by unit tests and pure in-memory runtime wiring.
+type MemoryContributionStore struct {
+	mu     sync.Mutex
+	seen   map[string]struct{}
+	totals map[string]map[string]int64
+}
+
+var _ ContributionStore = (*MemoryContributionStore)(nil)
+
+// NewMemoryContributionStore constructs an empty MemoryContributionStore.
+func NewMemoryContributionStore() *MemoryContributionStore {
+	return &MemoryContributionStore{
+		seen:   make(map[string]struct{}),
+		totals: make(map[string]map[string]int64),
+	}
+}
+
+// RecordGift records one idempotent gift contribution.
+func (s *MemoryContributionStore) RecordGift(ctx context.Context, event GiftLedgerEvent) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	roomID := strings.TrimSpace(event.RoomID)
+	senderUID := strings.TrimSpace(event.SenderUID)
+	idempotencyKey := strings.TrimSpace(event.IdempotencyKey)
+	if roomID == "" || senderUID == "" || idempotencyKey == "" {
+		return fmt.Errorf("interact: room_id, sender_uid and idempotency_key are required")
+	}
+	if event.TotalCents < 0 {
+		return fmt.Errorf("interact: total_cents must be non-negative")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = make(map[string]struct{})
+	}
+	if _, exists := s.seen[idempotencyKey]; exists {
+		return nil
+	}
+	s.seen[idempotencyKey] = struct{}{}
+	if s.totals == nil {
+		s.totals = make(map[string]map[string]int64)
+	}
+	roomTotals := s.totals[roomID]
+	if roomTotals == nil {
+		roomTotals = make(map[string]int64)
+		s.totals[roomID] = roomTotals
+	}
+	roomTotals[senderUID] += event.TotalCents
+	return nil
+}
+
+// ListTopContributions returns contributors ordered by total descending then UID.
+func (s *MemoryContributionStore) ListTopContributions(ctx context.Context, roomID string, limit int) ([]RoomContribution, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" || limit <= 0 {
+		return []RoomContribution{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	roomTotals := s.totals[roomID]
+	entries := make([]RoomContribution, 0, len(roomTotals))
+	for uid, total := range roomTotals {
+		entries = append(entries, RoomContribution{UserUID: uid, TotalCents: total})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].TotalCents != entries[j].TotalCents {
+			return entries[i].TotalCents > entries[j].TotalCents
+		}
+		return entries[i].UserUID < entries[j].UserUID
+	})
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
 }
 
 // GiftLedgerEvent is the billing ledger event produced after a successful
@@ -96,6 +205,9 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("gift total amount overflows")
 	}
 	totalCents := quantity * unitPrice
+	if totalCents < MinWalletAmountCents || totalCents > MaxWalletAmountCents {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("gift total amount out of range [%d,%d]", MinWalletAmountCents, MaxWalletAmountCents)
+	}
 
 	ledgerID := "ledger_" + randHex(10)
 	result, err := uc.wallet.DeductGift(ctx, senderUID, idempotencyKey, totalCents, ledgerID)
@@ -137,6 +249,11 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 	defer cancel()
 
 	var sideErrs []error
+	if uc.contributions != nil {
+		if err := uc.contributions.RecordGift(sideCtx, event); err != nil {
+			sideErrs = append(sideErrs, fmt.Errorf("record gift contribution: %w", err))
+		}
+	}
 	if err := uc.kafka.ProduceGiftLedger(sideCtx, event); err != nil {
 		sideErrs = append(sideErrs, fmt.Errorf("produce gift ledger: %w", err))
 	}
@@ -166,4 +283,78 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		RemainingBalanceCents: result.BalanceCents,
 		Deduplicated:          false,
 	}, nil
+}
+
+// GetWalletBalance returns the caller's real wallet balance in cents.
+func (uc *InteractUsecase) GetWalletBalance(ctx context.Context, req *interactv1.GetWalletBalanceRequest) (*interactv1.GetWalletBalanceResponse, error) {
+	if req == nil {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("request is required")
+	}
+	userUID := strings.TrimSpace(req.GetUserUid())
+	if userUID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("user_uid is required")
+	}
+	balance, err := uc.wallet.GetBalance(ctx, userUID)
+	if err != nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("get wallet balance: %v", err)
+	}
+	return &interactv1.GetWalletBalanceResponse{BalanceCents: balance}, nil
+}
+
+// RechargeWallet credits the caller's wallet with idempotency protection.
+func (uc *InteractUsecase) RechargeWallet(ctx context.Context, req *interactv1.RechargeWalletRequest) (*interactv1.RechargeWalletResponse, error) {
+	if req == nil {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("request is required")
+	}
+	userUID := strings.TrimSpace(req.GetUserUid())
+	idempotencyKey := strings.TrimSpace(req.GetIdempotencyKey())
+	amountCents := req.GetAmountCents()
+	if userUID == "" || idempotencyKey == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("user_uid and idempotency_key are required")
+	}
+	if amountCents < MinWalletAmountCents || amountCents > MaxWalletAmountCents {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("amount_cents out of range [%d,%d]", MinWalletAmountCents, MaxWalletAmountCents)
+	}
+	balance, deduplicated, err := uc.wallet.Recharge(ctx, userUID, amountCents, idempotencyKey)
+	if err != nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("recharge wallet: %v", err)
+	}
+	return &interactv1.RechargeWalletResponse{
+		BalanceCents: balance,
+		Deduplicated: deduplicated,
+	}, nil
+}
+
+// GetRoomContributions returns the room's gift contribution ranking.
+func (uc *InteractUsecase) GetRoomContributions(ctx context.Context, req *interactv1.GetRoomContributionsRequest) (*interactv1.GetRoomContributionsResponse, error) {
+	if req == nil {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("request is required")
+	}
+	roomID := strings.TrimSpace(req.GetRoomId())
+	if roomID == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id is required")
+	}
+	limit := int(req.GetLimit())
+	if limit <= 0 {
+		limit = DefaultContributionLimit
+	}
+	if limit > MaxContributionLimit {
+		limit = MaxContributionLimit
+	}
+	store := uc.contributions
+	if store == nil {
+		return &interactv1.GetRoomContributionsResponse{Entries: []*interactv1.RoomContribution{}}, nil
+	}
+	items, err := store.ListTopContributions(ctx, roomID, limit)
+	if err != nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("list room contributions: %v", err)
+	}
+	entries := make([]*interactv1.RoomContribution, 0, len(items))
+	for _, item := range items {
+		entries = append(entries, &interactv1.RoomContribution{
+			UserUid:    item.UserUID,
+			TotalCents: item.TotalCents,
+		})
+	}
+	return &interactv1.GetRoomContributionsResponse{Entries: entries}, nil
 }

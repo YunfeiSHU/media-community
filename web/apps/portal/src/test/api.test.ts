@@ -245,6 +245,61 @@ test('PortalApiClient forwards X-LinkMic-Guest-ID only for valid guest_* ids', a
   assert.equal(new Headers(calls[5]?.init?.headers).get('x-linkmic-guest-id'), null);
 });
 
+test('PortalApiClient calls interact like, wallet, recharge and contribution endpoints', async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    return jsonResponse({ ok: true });
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  await client.sendLike('room/1', 3, { guestId: 'guest_peer-2' });
+  assert.equal(calls[0]?.url, 'http://bff.test/api/v1/interact/rooms/room%2F1/likes');
+  assert.equal(calls[0]?.init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), { count: 3 });
+  assert.equal(new Headers(calls[0]?.init?.headers).get('x-linkmic-guest-id'), 'guest_peer-2');
+
+  await client.getWalletBalance({ guestId: 'guest_peer-2' });
+  assert.equal(calls[1]?.url, 'http://bff.test/api/v1/interact/wallet');
+  assert.equal(calls[1]?.init?.method, undefined);
+  assert.equal(new Headers(calls[1]?.init?.headers).get('x-linkmic-guest-id'), 'guest_peer-2');
+
+  await client.rechargeWallet(10000, 'recharge-key', { guestId: 'guest_peer-2' });
+  assert.equal(calls[2]?.url, 'http://bff.test/api/v1/interact/wallet/recharge');
+  assert.equal(calls[2]?.init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[2]?.init?.body)), {
+    amountCents: 10000,
+    idempotencyKey: 'recharge-key',
+  });
+  assert.equal(new Headers(calls[2]?.init?.headers).get('x-linkmic-guest-id'), 'guest_peer-2');
+
+  await client.getRoomContributions('room/1');
+  assert.equal(calls[3]?.url, 'http://bff.test/api/v1/interact/rooms/room%2F1/contributions');
+  assert.equal(calls[3]?.init?.method, undefined);
+
+  await client.getRoomContributions('room_1', 5);
+  assert.equal(calls[4]?.url, 'http://bff.test/api/v1/interact/rooms/room_1/contributions?limit=5');
+
+  await client.sendDanmaku('room_1', { content: 'hi' }, { guestId: 'guest_peer2' });
+  assert.equal(new Headers(calls[5]?.init?.headers).get('x-linkmic-guest-id'), 'guest_peer2');
+  await client.sendDanmaku('room_1', { content: 'hi' }, { guestId: 'anchor_1' });
+  assert.equal(new Headers(calls[6]?.init?.headers).get('x-linkmic-guest-id'), null);
+
+  await client.sendGift('room_1', {
+    receiverUid: 'anchor',
+    giftId: 'heart',
+    quantity: 1,
+    unitPriceCents: 100,
+    idempotencyKey: 'gift-key',
+  }, { guestId: 'guest_peer2' });
+  assert.equal(new Headers(calls[7]?.init?.headers).get('x-linkmic-guest-id'), 'guest_peer2');
+
+  await client.getWalletBalance({ guestId: 'guest' });
+  assert.equal(new Headers(calls[8]?.init?.headers).get('x-linkmic-guest-id'), null);
+  await client.sendLike('room_1', 1, { guestId: 'guest' });
+  assert.equal(new Headers(calls[9]?.init?.headers).get('x-linkmic-guest-id'), null);
+});
+
 test('PortalApiClient maps network failures and timeouts to ApiError', async () => {
   const networkClient = new PortalApiClient({
     fetchImpl: async () => {

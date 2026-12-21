@@ -92,3 +92,19 @@ func (s *BffService) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuR
 func (s *BffService) SendGift(ctx context.Context, req *bffwebv1.SendGiftRequest) (*bffwebv1.SendGiftResponse, error) {
 	return s.uc.SendGift(ctx, req)
 }
+
+func (s *BffService) SendLike(ctx context.Context, req *bffwebv1.SendLikeRequest) (*bffwebv1.SendLikeResponse, error) {
+	return s.uc.SendLike(ctx, req)
+}
+
+func (s *BffService) GetWalletBalance(ctx context.Context, req *bffwebv1.GetWalletBalanceRequest) (*bffwebv1.GetWalletBalanceResponse, error) {
+	return s.uc.GetWalletBalance(ctx, req)
+}
+
+func (s *BffService) RechargeWallet(ctx context.Context, req *bffwebv1.RechargeWalletRequest) (*bffwebv1.RechargeWalletResponse, error) {
+	return s.uc.RechargeWallet(ctx, req)
+}
+
+func (s *BffService) GetRoomContributions(ctx context.Context, req *bffwebv1.GetRoomContributionsRequest) (*bffwebv1.GetRoomContributionsResponse, error) {
+	return s.uc.GetRoomContributions(ctx, req)
+}

@@ -22,6 +22,23 @@ export interface SrsActiveStream {
   audioCodec: string;
   liveMs: number;
   recvBytes: number;
+  clients: number;
+}
+
+/**
+ * Computes the real viewer count from an SRS stream. SRS counts the active
+ * publisher as one client, so an active stream subtracts that publisher.
+ */
+export function srsViewerCount(
+  stream: Pick<SrsActiveStream, 'clients' | 'active'> | null | undefined,
+): number {
+  if (!stream) {
+    return 0;
+  }
+  const clients = Number.isFinite(Number(stream.clients))
+    ? Math.floor(Number(stream.clients))
+    : 0;
+  return Math.max(0, clients - (stream.active ? 1 : 0));
 }
 
 export const SRS_DERIVED_QUALITIES = ['720p', '480p', '360p'] as const;
@@ -128,6 +145,7 @@ export function parseSrsStreamsResponse(payload: unknown): SrsActiveStream[] {
       audioCodec: asTrimmedString(audio?.codec),
       liveMs: asFiniteNumber(record.live_ms),
       recvBytes: asFiniteNumber(record.recv_bytes),
+      clients: asFiniteNumber(record.clients),
     });
   }
   return streams;

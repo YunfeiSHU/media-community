@@ -50,11 +50,39 @@ redis.call('SETEX', idem_key, ttl_sec, ledger_id)
 return {1, new_balance, ledger_id}
 `
 
+// RechargeWalletLuaScript atomically credits a wallet with idempotency dedup.
+//
+// KEYS[1] = wallet:<uid>
+// KEYS[2] = recharge_idem:<idempotency_key>
+// ARGV[1] = amount_cents
+// ARGV[2] = ttl_sec
+//
+// Returns {balance, 1} on duplicate and {new_balance, 0} on success.
+const RechargeWalletLuaScript = `
+local wallet_key = KEYS[1]
+local idem_key = KEYS[2]
+local amount_cents = tonumber(ARGV[1])
+local ttl_sec = tonumber(ARGV[2])
+
+if redis.call('EXISTS', idem_key) == 1 then
+  local balance = tonumber(redis.call('GET', wallet_key) or '0')
+  return {balance, 1}
+end
+
+local balance = tonumber(redis.call('GET', wallet_key) or '0')
+local new_balance = balance + amount_cents
+redis.call('SET', wallet_key, tostring(new_balance))
+redis.call('SETEX', idem_key, ttl_sec, '1')
+return {new_balance, 0}
+`
+
 const (
 	// WalletKeyPrefix is the Redis key prefix for a user's wallet balance.
 	WalletKeyPrefix = "wallet:"
 	// GiftIdemKeyPrefix is the Redis key prefix for gift idempotency records.
 	GiftIdemKeyPrefix = "gift_idem:"
+	// RechargeIdemKeyPrefix is the Redis key prefix for recharge idempotency records.
+	RechargeIdemKeyPrefix = "recharge_idem:"
 	// GiftLedgerTopic is the Kafka topic for async billing ledger persistence.
 	GiftLedgerTopic = "interact.gift.ledger"
 	// DefaultIdempotencyTTL is the default idempotency record lifetime.
@@ -77,6 +105,7 @@ type MemoryWalletEngine struct {
 	mu       sync.Mutex
 	balances map[string]int64
 	idem     map[string]idemRecord
+	recharge map[string]idemRecord
 	nowFn    func() time.Time
 }
 
@@ -88,6 +117,7 @@ func NewMemoryWalletEngine() *MemoryWalletEngine {
 		IdempotencyTTL: DefaultIdempotencyTTL,
 		balances:       make(map[string]int64),
 		idem:           make(map[string]idemRecord),
+		recharge:       make(map[string]idemRecord),
 		nowFn:          time.Now,
 	}
 	if raw := strings.TrimSpace(os.Getenv("INTERACT_SEED_BALANCES")); raw != "" {
@@ -133,6 +163,66 @@ func (e *MemoryWalletEngine) Balance(uid string) int64 {
 	return e.balances[uid]
 }
 
+// GetBalance returns a user's current wallet balance in cents.
+func (e *MemoryWalletEngine) GetBalance(ctx context.Context, uid string) (int64, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return 0, fmt.Errorf("interact: user uid is required")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.balances[uid], nil
+}
+
+// Recharge credits a user's wallet idempotently and returns the new balance
+// together with whether the idempotency key was deduplicated.
+func (e *MemoryWalletEngine) Recharge(ctx context.Context, uid string, amountCents int64, idempotencyKey string) (int64, bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+	}
+	uid = strings.TrimSpace(uid)
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if uid == "" || idempotencyKey == "" {
+		return 0, false, fmt.Errorf("interact: user uid and idempotency key are required")
+	}
+	if amountCents < biz.MinWalletAmountCents || amountCents > biz.MaxWalletAmountCents {
+		return 0, false, fmt.Errorf("interact: recharge amount out of range [%d,%d]", biz.MinWalletAmountCents, biz.MaxWalletAmountCents)
+	}
+	nowFn := e.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.balances == nil {
+		e.balances = make(map[string]int64)
+	}
+	if e.recharge == nil {
+		e.recharge = make(map[string]idemRecord)
+	}
+	if record, ok := e.recharge[idempotencyKey]; ok {
+		if record.expiresAt.IsZero() || now.Before(record.expiresAt) {
+			return e.balances[uid], true, nil
+		}
+		delete(e.recharge, idempotencyKey)
+	}
+	e.balances[uid] += amountCents
+	ttl := e.IdempotencyTTL
+	if ttl <= 0 {
+		ttl = DefaultIdempotencyTTL
+	}
+	e.recharge[idempotencyKey] = idemRecord{expiresAt: now.Add(ttl)}
+	return e.balances[uid], false, nil
+}
+
 // DeductGift atomically checks idempotency, verifies sufficient balance, then
 // deducts totalCents and records the idempotency key with ledgerID.
 func (e *MemoryWalletEngine) DeductGift(ctx context.Context, senderUID, idempotencyKey string, totalCents int64, ledgerID string) (biz.DeductResult, error) {
@@ -146,6 +236,9 @@ func (e *MemoryWalletEngine) DeductGift(ctx context.Context, senderUID, idempote
 	}
 	if totalCents <= 0 {
 		return biz.DeductResult{}, fmt.Errorf("interact: total cents must be positive")
+	}
+	if totalCents > biz.MaxWalletAmountCents {
+		return biz.DeductResult{}, fmt.Errorf("interact: total cents exceeds maximum %d", biz.MaxWalletAmountCents)
 	}
 
 	nowFn := e.nowFn

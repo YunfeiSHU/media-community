@@ -27,24 +27,17 @@ import mpegts from 'mpegts.js';
 import type { RouteMatch } from '../lib/routes.ts';
 import type { LiveRoomSession } from '../lib/types.ts';
 import type { JoinLinkMicResult } from '../lib/types.ts';
+import type { RawGetRoomContributionsResponse } from '../lib/types.ts';
 import {
-  DEFAULT_DEMO_ROOM_ID,
   GIFT_CATALOG,
-  findDemoLiveRoom,
-  findHeroSlideByRoomId,
 } from '../lib/catalog.ts';
 import type { GiftItem, CoverSpec } from '../lib/catalog.ts';
 import {
   DANMAKU_COLORS,
-  DEMO_DANMAKU_PHRASES,
   appendChatMessage,
   addContribution,
   applyForMic,
-  approveApplicant,
   createGiftMessage,
-  createInitialRoomState,
-  createSeedChat,
-  createSeedContributions,
   formatLevelBadge,
   formatMicSlotSummary,
   hydrateRoomUiStateFromBackend,
@@ -64,6 +57,7 @@ import {
   findSrsAbrStreamsForRoom,
   findSrsStreamForRoom,
   pickActiveRoomStream,
+  srsViewerCount,
 } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
 import { normalizeLiveMasterHlsUrl, resolveLiveStreamSources } from '../lib/streamUrl.ts';
@@ -92,9 +86,9 @@ import {
   parseCentrifugoPublication,
 } from '../lib/centrifugoClient.ts';
 import type { CentrifugoConnectionStatus } from '../lib/centrifugoClient.ts';
-import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel } from '../lib/format.ts';
+import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel, parseInt64 } from '../lib/format.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
-import { errorText, providerLabel, randomToken, sleep } from '../utils/misc.ts';
+import { errorText, providerLabel, randomToken } from '../utils/misc.ts';
 import { GiftEffectQueue } from '@media/danmaku-engine';
 import type { GiftEffectEntry } from '@media/danmaku-engine';
 import { PlayerStage } from '../components/PlayerStage.tsx';
@@ -112,7 +106,6 @@ export interface LiveRoomPageProps {
   reducedMotion: boolean;
 }
 
-const DEMO_CHAT_USERS = ['听风吟', '孤星夜雨', '甜甜猫', '晚风过客', '莫小北', '傲世群雄', '浩翰星海', '日落大道'];
 const FALLBACK_COVER: CoverSpec = {
   scene: 'stage',
   hue: 345,
@@ -271,9 +264,6 @@ function hydrateLiveStateFromSession(
   selfUid: string,
   selfName: string,
 ): LiveRoomUiState {
-  if (session.source === 'demo') {
-    return createInitialRoomState('林晨', '沐沐');
-  }
   return hydrateRoomUiStateFromBackend(
     {
       anchorUid: session.room.anchorUid,
@@ -287,14 +277,6 @@ function hydrateLiveStateFromSession(
   );
 }
 
-function seedDanmaku(): DanmakuItem[] {
-  return [
-    { id: 'dm-seed-1', text: '神仙对决太强了', color: '#F8FAFC' },
-    { id: 'dm-seed-2', text: '左边加油冲！', color: '#FDE047' },
-    { id: 'dm-seed-3', text: '全员起飞', color: '#22D3EE' },
-  ];
-}
-
 function uidHue(uid: string): number {
   let hash = 0;
   for (let index = 0; index < uid.length; index += 1) {
@@ -303,10 +285,30 @@ function uidHue(uid: string): number {
   return hash % 360;
 }
 
-interface PkState {
-  homeScore: number;
-  awayScore: number;
-  countdownSeconds: number;
+function contributionsFromRaw(
+  raw: RawGetRoomContributionsResponse,
+  selfUid: string,
+  selfName: string,
+): ContributionEntry[] {
+  const entries = Array.isArray(raw?.entries) ? raw.entries : [];
+  const result: ContributionEntry[] = [];
+  for (const entry of entries) {
+    const uid = typeof entry?.userUid === 'string' ? entry.userUid.trim() : '';
+    const scoreCents = parseInt64(entry?.totalCents, 0);
+    if (uid === '' || scoreCents <= 0) {
+      continue;
+    }
+    result.push({
+      uid,
+      name: uid === selfUid ? selfName : uid,
+      scoreCents,
+      hue: uidHue(uid),
+    });
+  }
+  return result.sort(
+    (left, right) =>
+      right.scoreCents - left.scoreCents || left.uid.localeCompare(right.uid),
+  );
 }
 
 export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPageProps) {
@@ -341,35 +343,34 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [lineLoading, setLineLoading] = useState(false);
   const [danmakuEnabled, setDanmakuEnabled] = useState(true);
   const [effectsEnabled, setEffectsEnabled] = useState(true);
-  const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>(() => seedDanmaku());
+  const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
   const danmakuSeq = useRef(10);
   const danmakuDedupRef = useRef(new DedupTracker());
   const giftDedupRef = useRef(new DedupTracker());
   const [wsStatus, setWsStatus] = useState<CentrifugoConnectionStatus>('disconnected');
 
-  const [pk, setPk] = useState<PkState>({ homeScore: 142800, awayScore: 103400, countdownSeconds: 165 });
   const [giftBanners, setGiftBanners] = useState<readonly GiftEffectEntry[]>([]);
   const [giftFullscreen, setGiftFullscreen] = useState<GiftEffectEntry | null>(null);
   const giftQueueRef = useRef<GiftEffectQueue | null>(null);
   const giftSigRef = useRef('');
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => createSeedChat());
-  const [contributions, setContributions] = useState<ContributionEntry[]>(() => createSeedContributions());
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [contributions, setContributions] = useState<ContributionEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [colorIndex, setColorIndex] = useState(0);
   const [sendingDanmaku, setSendingDanmaku] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'rank' | 'queue'>('chat');
   const [liveState, setLiveState] = useState<LiveRoomUiState>(() => ({ seats: [], applicants: [] }));
   const [followed, setFollowed] = useState(false);
-  const [likes, setLikes] = useState(106000);
+  const [likes, setLikes] = useState(0);
   const [selectedGiftId, setSelectedGiftId] = useState('heart');
-  const [balanceCents, setBalanceCents] = useState(52000);
+  const [balanceCents, setBalanceCents] = useState(0);
   const [sendingGift, setSendingGift] = useState(false);
+  const [recharging, setRecharging] = useState(false);
 
   const [linkMicStep, setLinkMicStep] = useState<'confirm' | 'result' | null>(null);
   const [linkMicBusy, setLinkMicBusy] = useState(false);
   const [linkMicResult, setLinkMicResult] = useState<JoinLinkMicResult | null>(null);
-  const [linkMicDegraded, setLinkMicDegraded] = useState(false);
   const [requireApproval, setRequireApproval] = useState(false);
   const [rtcSnapshot, setRtcSnapshot] = useState<LinkMicRtcSnapshot>(() =>
     createIdleLinkMicSnapshot(),
@@ -388,34 +389,64 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     };
   }, []);
 
-  const requestedRoomId = useMemo(
-    () => (session?.requestedRoomId || routeRoomId || DEFAULT_DEMO_ROOM_ID).trim() || DEFAULT_DEMO_ROOM_ID,
-    [session?.requestedRoomId, routeRoomId],
+  const loadRoomFinancials = useCallback(
+    async (roomId: string, isCancelled: () => boolean = () => false): Promise<void> => {
+      const id = roomId.trim();
+      if (id === '') {
+        return;
+      }
+      const [walletResult, contributionResult] = await Promise.allSettled([
+        api.getWalletBalance({ guestId: selfMicUid }),
+        api.getRoomContributions(id),
+      ]);
+      if (isCancelled()) {
+        return;
+      }
+      if (walletResult.status === 'fulfilled') {
+        setBalanceCents(Math.max(0, parseInt64(walletResult.value.balanceCents, 0)));
+      } else {
+        setBalanceCents(0);
+        push({
+          tone: 'error',
+          title: '钱包余额加载失败',
+          message: errorText(walletResult.reason, '无法获取实时余额'),
+        });
+      }
+      if (contributionResult.status === 'fulfilled') {
+        setContributions(
+          contributionsFromRaw(contributionResult.value, selfMicUid, selfDisplayName),
+        );
+      } else {
+        setContributions([]);
+        push({
+          tone: 'warning',
+          title: '贡献榜加载失败',
+          message: errorText(contributionResult.reason, '无法获取实时贡献榜'),
+        });
+      }
+    },
+    [push, selfDisplayName, selfMicUid],
   );
 
-  const isSplit = useMemo(() => {
-    const demo = findDemoLiveRoom(requestedRoomId) ?? findDemoLiveRoom(session?.room.roomId ?? '');
-    return demo?.isPk ?? true;
-  }, [requestedRoomId, session?.room.roomId]);
+  const requestedRoomId = useMemo(
+    () => (session?.requestedRoomId || routeRoomId || session?.room.roomId || '').trim(),
+    [session?.requestedRoomId, routeRoomId, session?.room.roomId],
+  );
 
   const title = useMemo(() => {
-    if (session?.room.title && session.room.title.trim() !== '' && !session.room.title.includes('STREAMING 直播房间')) {
-      return session.room.title;
+    const roomTitle = session?.room.title?.trim() ?? '';
+    if (roomTitle !== '') {
+      return roomTitle;
     }
-    const demo = findDemoLiveRoom(requestedRoomId);
-    const hero = findHeroSlideByRoomId(requestedRoomId);
-    return demo?.title || hero?.title || session?.room.title || 'STREAMING 演示直播间';
-  }, [requestedRoomId, session?.room.title]);
+    return session?.room.roomId || 'STREAMING 直播间';
+  }, [session?.room.roomId, session?.room.title]);
 
-  const demoRoom = findDemoLiveRoom(requestedRoomId) ?? findDemoLiveRoom(session?.room.roomId ?? '');
-  const heroSlide = findHeroSlideByRoomId(requestedRoomId);
-  const anchorName = demoRoom?.anchor || heroSlide?.title.split('·')[0]?.trim() || '林晨';
-  const cohostName = '沐沐';
-  const viewers = demoRoom?.viewers ?? 106000;
-  const cover: CoverSpec = demoRoom?.cover ?? { ...FALLBACK_COVER, seed: requestedRoomId };
+  const anchorName = (session?.room.anchorUid ?? '').trim();
+  const viewers = srsViewerCount(matchedSrsStream);
+  const cover: CoverSpec = { ...FALLBACK_COVER, seed: requestedRoomId || session?.room.roomId || 'live-room' };
   const effectiveRoomId = session?.room.roomId || requestedRoomId;
   const roomNo = effectiveRoomId.replace(/^room_/, '');
-  const watermarkText = `UID ${maskUidLabel('882941')}`;
+  const watermarkText = `UID ${maskUidLabel(selfMicUid)}`;
   const watermarkConfig = useMemo(
     () => ({
       displayText: watermarkText,
@@ -429,10 +460,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const wsUrl = session?.ws?.wsUrl?.trim() ?? '';
   const wsChannels = session?.ws?.channels;
   const wsStatusMeta = useMemo(() => {
-    if (wsToken === '' || session?.source === 'demo') {
+    if (wsToken === '') {
       return {
         tone: 'idle',
-        label: session?.source === 'demo' ? '演示互动模式' : '实时互动未连接',
+        label: '实时互动未连接',
       };
     }
     switch (wsStatus) {
@@ -447,7 +478,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       default:
         return { tone: 'disconnected', label: '实时互动已断开' };
     }
-  }, [session?.source, wsStatus, wsToken]);
+  }, [wsStatus, wsToken]);
 
   const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
   const streamName =
@@ -812,16 +843,17 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setStreamError(null);
     setLiveProtocol('flv');
     setQualityId('origin');
-    setLinkMicDegraded(false);
     setRequireApproval(false);
-    setDanmakuItems(seedDanmaku());
-    setMessages(createSeedChat());
-    setContributions(createSeedContributions());
+    setDanmakuItems([]);
+    setMessages([]);
+    setContributions([]);
     setLiveState({ seats: [], applicants: [] });
     setLinkMicResult(null);
     setLinkMicStep(null);
-    setPk({ homeScore: 142800, awayScore: 103400, countdownSeconds: 165 });
     setFollowed(false);
+    setLikes(0);
+    setBalanceCents(0);
+    setRecharging(false);
     setPlaying(true);
     setActiveTab('chat');
     setWsStatus('disconnected');
@@ -844,16 +876,21 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       let targetRoomId = routeRoomId;
       if (targetRoomId === '') {
         const activeRoom = pickActiveRoomStream(srsList);
-        targetRoomId = activeRoom?.name || DEFAULT_DEMO_ROOM_ID;
+        targetRoomId = activeRoom?.name || '';
       }
-      const targetDemo = findDemoLiveRoom(targetRoomId);
-      const targetHero = findHeroSlideByRoomId(targetRoomId);
-      const targetTitle = targetDemo?.title || targetHero?.title;
+      if (targetRoomId === '') {
+        setLoadError(
+          [srsProbeError, '当前没有活跃直播流，请先在开播控台创建直播间并推流']
+            .filter((item) => item !== '')
+            .join('；'),
+        );
+        setLoading(false);
+        return;
+      }
 
       try {
         const result = await resolveLiveRoomSession(api, targetRoomId, {
           storage: getSafeStorage(),
-          demoTitle: targetTitle,
         });
         if (cancelled) {
           return;
@@ -878,6 +915,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           ? Math.max(0, Math.floor(Date.now() / 1000) - result.session.room.startedAtUnix)
           : 0;
         setCurrentTime(startSec);
+        void loadRoomFinancials(
+          result.session.room.roomId || result.effectiveRoomId,
+          () => cancelled || !mountedRef.current,
+        );
         if (srsProbeError !== '') {
           setLoadError(srsProbeError);
         }
@@ -898,8 +939,8 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         const fallbackSession: LiveRoomSession = {
           room: {
             roomId: targetRoomId,
-            anchorUid: 'anchor_offline',
-            title: targetTitle || 'STREAMING 直播房间',
+            anchorUid: '',
+            title: 'STREAMING 直播间',
             streamKey: '',
             status: matched ? 'live' : 'idle',
             srsApp: matched?.app || 'live',
@@ -925,6 +966,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         setLiveState(hydrateLiveStateFromSession(fallbackSession, selfMicUid, selfDisplayName));
         setLinkMicResult(readStoredLinkMicCredential(targetRoomId, selfMicUid));
         setCurrentTime(0);
+        void loadRoomFinancials(
+          targetRoomId,
+          () => cancelled || !mountedRef.current,
+        );
         setLoadError(
           [errorText(error, 'BFF 直播接口不可用'), srsProbeError]
             .filter((item) => item !== '')
@@ -945,7 +990,35 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     return () => {
       cancelled = true;
     };
-  }, [routeRoomId, push, selfMicUid, selfDisplayName]);
+  }, [routeRoomId, push, selfMicUid, selfDisplayName, loadRoomFinancials]);
+
+  // Refresh the real SRS stream status every 10 seconds so viewer counts stay truthful.
+  useEffect(() => {
+    const room = session?.room;
+    if (!room || room.roomId === '') {
+      return undefined;
+    }
+    let cancelled = false;
+    const refresh = async (): Promise<void> => {
+      try {
+        const streams = await fetchSrsActiveStreams();
+        if (cancelled) {
+          return;
+        }
+        setSrsStreams(streams);
+        setMatchedSrsStream(findSrsStreamForRoom(streams, room) ?? null);
+      } catch {
+        // Keep the last known stream state on transient SRS probe failures.
+      }
+    };
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [session?.room.roomId, session?.room.srsApp, session?.room.srsStream]);
 
   const syncGiftQueueRef = useRef<(() => void) | null>(null);
 
@@ -985,7 +1058,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     giftQueueRef.current?.setEffectsEnabled(effectsEnabled);
   }, [effectsEnabled]);
 
-  // Live clock + PK countdown / score drift.
+  // Live fallback clock when the real stream is offline.
   useEffect(() => {
     if (!session) {
       return undefined;
@@ -994,26 +1067,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       if (!liveVideoSrc) {
         setCurrentTime((prev) => prev + 1);
       }
-      setPk((prev) => {
-        const nextCountdown = prev.countdownSeconds > 0 ? prev.countdownSeconds - 1 : 180;
-        return { ...prev, countdownSeconds: nextCountdown };
-      });
     }, 1000);
-    const pkTimer = window.setInterval(() => {
-      if (!playing) {
-        return;
-      }
-      setPk((prev) => ({
-        ...prev,
-        homeScore: prev.homeScore + 120 + Math.floor(Math.random() * 220),
-        awayScore: prev.awayScore + 90 + Math.floor(Math.random() * 180),
-      }));
-    }, 2600);
-    return () => {
-      window.clearInterval(clock);
-      window.clearInterval(pkTimer);
-    };
-  }, [session, playing, liveVideoSrc]);
+    return () => window.clearInterval(clock);
+  }, [session, liveVideoSrc]);
 
   const appendDanmaku = useCallback((text: string, color?: string, mode?: 'scroll' | 'top') => {
     danmakuSeq.current += 1;
@@ -1027,9 +1083,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   }, []);
 
   // Real Centrifugo v5 WebSocket subscription lifecycle for room_chat /
-  // room_gift / room_sys. Demo sessions without a real token stay local-only.
+  // room_gift / room_sys.
   useEffect(() => {
-    if (effectiveRoomId === '' || wsToken === '' || session?.source === 'demo') {
+    if (effectiveRoomId === '' || wsToken === '') {
       setWsStatus('disconnected');
       return undefined;
     }
@@ -1073,8 +1129,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           const catalogGift = GIFT_CATALOG.find((item) => item.id === parsed.giftId);
           const giftName = catalogGift?.name ?? (parsed.giftId || '礼物');
           const color = catalogGift?.color ?? '#E11D48';
-          const senderName = parsed.senderName || parsed.senderUid || '观众';
           const senderUid = parsed.senderUid || 'anonymous';
+          const senderName =
+            parsed.senderName ||
+            (senderUid === selfMicUid ? selfDisplayName : senderUid) ||
+            '观众';
           const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
           const giftMessage = createGiftMessage({
             id: `gift-msg-${parsed.ledgerId || `ws-${now}`}`,
@@ -1141,40 +1200,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   }, [
     appendDanmaku,
     effectiveRoomId,
-    session?.source,
+    selfDisplayName,
+    selfMicUid,
     wsChannels,
     wsToken,
     wsUrl,
   ]);
-
-  // Demo audience chatter + danmaku feed.
-  useEffect(() => {
-    if (!session) {
-      return undefined;
-    }
-    const intervalMs = reducedMotion ? 4500 : 3200;
-    const timer = window.setInterval(() => {
-      if (!playing) {
-        return;
-      }
-      const phrase = DEMO_DANMAKU_PHRASES[Math.floor(Math.random() * DEMO_DANMAKU_PHRASES.length)] ?? '太强了！';
-      const user = DEMO_CHAT_USERS[Math.floor(Math.random() * DEMO_CHAT_USERS.length)] ?? '观众';
-      const color = DANMAKU_COLORS[Math.floor(Math.random() * DANMAKU_COLORS.length)] ?? '#F8FAFC';
-      const message: ChatMessage = {
-        id: `demo-chat-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
-        user,
-        level: 5 + Math.floor(Math.random() * 42),
-        text: phrase,
-        kind: 'chat',
-        timestamp: Date.now(),
-      };
-      setMessages((prev) => appendChatMessage(prev, message));
-      if (danmakuEnabled) {
-        appendDanmaku(phrase, color);
-      }
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [session, playing, reducedMotion, danmakuEnabled, appendDanmaku]);
 
   useEffect(() => {
     if (activeTab !== 'chat') {
@@ -1221,7 +1252,16 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       let targetRoomId = routeRoomId;
       if (targetRoomId === '') {
         const activeRoom = pickActiveRoomStream(srsList);
-        targetRoomId = activeRoom?.name || session?.room.roomId || DEFAULT_DEMO_ROOM_ID;
+        targetRoomId = activeRoom?.name || session?.room.roomId || '';
+      }
+      if (targetRoomId === '') {
+        setLoadError('当前没有活跃直播流，请先在开播控台创建直播间并推流');
+        push({
+          tone: 'warning',
+          title: '未检测到可进入的直播间',
+          message: '请先在开播控台创建直播间并推流',
+        });
+        return;
       }
       const result = await resolveLiveRoomSession(api, targetRoomId, {
         storage: getSafeStorage(),
@@ -1245,6 +1285,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           selfMicUid,
         ),
       );
+      void loadRoomFinancials(result.session.room.roomId || result.effectiveRoomId, () => !mountedRef.current);
       setLoadError(null);
       if (matched) {
         push({
@@ -1274,7 +1315,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         setRetrying(false);
       }
     }
-  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, selfMicUid, selfDisplayName]);
+  }, [retrying, routeRoomId, session?.room.roomId, rtmpPushUrl, push, selfMicUid, selfDisplayName, loadRoomFinancials]);
 
   const handleStreamError = useCallback(
     (message: string): void => {
@@ -1394,22 +1435,24 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       return;
     }
     const target = lines.find((line) => line.id === id);
+    if (!target) {
+      push({
+        tone: 'error',
+        title: '线路切换失败',
+        message: '目标线路不可用，已保持当前线路',
+      });
+      return;
+    }
     setLineLoading(true);
     try {
-      await sleep(420);
-      if (!target) {
-        throw new Error('目标线路不可用');
-      }
-      if (session?.source !== 'demo') {
-        // Refresh signed lines from bff-web for the chosen provider region.
-        const raw = await api.enterLiveRoom(effectiveRoomId, {
-          region: target.provider,
-          isp: 'telecom',
-          hevcSupported: qualityId === 'origin',
-        });
-        if (!raw || !raw.room) {
-          throw new Error('BFF 未返回可用签名流');
-        }
+      // Refresh signed lines from bff-web for the chosen provider region.
+      const raw = await api.enterLiveRoom(effectiveRoomId, {
+        region: target.provider,
+        isp: 'telecom',
+        hevcSupported: qualityId === 'origin',
+      });
+      if (!raw || !raw.room) {
+        throw new Error('BFF 未返回可用签名流');
       }
       const targetProtocol = lineProtocolFor(target);
       setActiveLineId(id);
@@ -1447,10 +1490,13 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
     const color = DANMAKU_COLORS[colorIndex % DANMAKU_COLORS.length] ?? '#F8FAFC';
     setSendingDanmaku(true);
-    let degraded = false;
     let messageId = '';
     try {
-      const raw = await api.sendDanmaku(effectiveRoomId, { content: text, color, mode: 1 });
+      const raw = await api.sendDanmaku(
+        effectiveRoomId,
+        { content: text, color, mode: 1 },
+        { guestId: selfMicUid },
+      );
       const result = normalizeDanmakuResult(raw);
       if (result.throttled) {
         push({ tone: 'warning', title: '发送过于频繁', message: '请稍候再发送弹幕' });
@@ -1460,9 +1506,18 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         push({ tone: 'error', title: '弹幕未通过审核', message: '请更换内容后重试' });
         return;
       }
+      if (!result.accepted) {
+        push({ tone: 'error', title: '弹幕发送失败', message: '后端未接受该弹幕，请稍后重试' });
+        return;
+      }
       messageId = result.messageId;
-    } catch {
-      degraded = true;
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '弹幕发送失败',
+        message: errorText(error, '请稍后重试'),
+      });
+      return;
     } finally {
       setSendingDanmaku(false);
     }
@@ -1484,9 +1539,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       appendDanmaku(text, color);
     }
     setChatInput('');
-    if (degraded) {
-      push({ tone: 'warning', title: 'BFF 未连接', message: '弹幕已在本地演示渲染' });
-    }
   };
 
   const triggerGiftEffect = (gift: GiftItem): void => {
@@ -1496,7 +1548,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
     queue.enqueue(
       {
-        senderUid: 'uid_me',
+        senderUid: selfMicUid,
         senderName: selfDisplayName,
         giftId: gift.id,
         giftName: gift.name,
@@ -1515,63 +1567,122 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     if (!gift || sendingGift) {
       return;
     }
-    if (balanceCents < gift.priceCents) {
-      push({ tone: 'warning', title: '余额不足', message: '请先充值后再送出礼物' });
+    const receiverUid = (session?.room.anchorUid ?? '').trim();
+    if (receiverUid === '') {
+      push({ tone: 'error', title: '送礼失败', message: '当前直播间缺少真实主播信息' });
       return;
     }
     setSendingGift(true);
-    let degraded = false;
-    let remaining: number | null = null;
-    let ledgerId = '';
+    let result: ReturnType<typeof normalizeGiftResult>;
     try {
-      const raw = await api.sendGift(effectiveRoomId, {
-        receiverUid: session?.room.anchorUid || 'anchor_demo',
-        giftId: gift.id,
-        quantity: 1,
-        unitPriceCents: gift.priceCents,
-        idempotencyKey: randomToken('gift'),
+      const raw = await api.sendGift(
+        effectiveRoomId,
+        {
+          receiverUid,
+          giftId: gift.id,
+          quantity: 1,
+          unitPriceCents: gift.priceCents,
+          idempotencyKey: randomToken('gift'),
+        },
+        { guestId: selfMicUid },
+      );
+      result = normalizeGiftResult(raw);
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '送礼失败',
+        message: errorText(error, '请稍后重试'),
       });
-      const result = normalizeGiftResult(raw);
-      ledgerId = result.ledgerId;
-      if (result.deduplicated) {
-        push({ tone: 'info', title: '礼物请求已去重', message: '检测到重复的幂等键' });
-      }
-      if (result.remainingBalanceCents > 0) {
-        remaining = result.remainingBalanceCents;
-      }
-    } catch {
-      degraded = true;
+      return;
     } finally {
       setSendingGift(false);
     }
+    const ledgerId = result.ledgerId;
+    const alreadyBroadcast = ledgerId !== '' && giftDedupRef.current.has(ledgerId);
     if (ledgerId !== '') {
       giftDedupRef.current.mark(ledgerId);
     }
-    setBalanceCents((prev) => (remaining !== null ? remaining : Math.max(0, prev - gift.priceCents)));
-    const giftMessage = createGiftMessage({
-      id: ledgerId ? `gift-msg-${ledgerId}` : `gift-msg-${Date.now()}`,
-      user: selfDisplayName,
-      level: 24,
-      giftName: gift.name,
-      giftCount: 1,
-      now: Date.now(),
-    });
-    giftMessage.color = gift.color;
-    giftMessage.isSelf = true;
-    setMessages((prev) => appendChatMessage(prev, giftMessage));
-    setContributions((prev) =>
-      addContribution(prev, { uid: 'uid_me', name: selfDisplayName, amountCents: gift.priceCents, hue: 340 }),
-    );
-    setPk((prev) => ({ ...prev, homeScore: prev.homeScore + Math.max(1, Math.round(gift.priceCents / 100)) }));
-    triggerGiftEffect(gift);
-    if (degraded) {
-      push({ tone: 'warning', title: 'BFF 未连接', message: '礼物已在本地演示结算并播放特效' });
+    setBalanceCents(Math.max(0, result.remainingBalanceCents));
+    if (result.deduplicated) {
+      push({ tone: 'info', title: '礼物请求已去重', message: '检测到重复的幂等键' });
+    }
+    const giftMessageId = ledgerId ? `gift-msg-${ledgerId}` : `gift-msg-${Date.now()}`;
+    if (!alreadyBroadcast) {
+      const giftMessage = createGiftMessage({
+        id: giftMessageId,
+        user: selfDisplayName,
+        level: 24,
+        giftName: gift.name,
+        giftCount: 1,
+        now: Date.now(),
+      });
+      giftMessage.color = gift.color;
+      giftMessage.isSelf = true;
+      setMessages((prev) =>
+        prev.some((message) => message.id === giftMessage.id)
+          ? prev
+          : appendChatMessage(prev, giftMessage),
+      );
+      setContributions((prev) =>
+        addContribution(prev, {
+          uid: selfMicUid,
+          name: selfDisplayName,
+          amountCents: gift.priceCents,
+          hue: uidHue(selfMicUid),
+        }),
+      );
+      triggerGiftEffect(gift);
+    } else {
+      setMessages((prev) =>
+        prev.map((message) =>
+          message.id === giftMessageId
+            ? { ...message, user: selfDisplayName, isSelf: true }
+            : message,
+        ),
+      );
+      setContributions((prev) =>
+        prev.map((entry) =>
+          entry.uid === selfMicUid ? { ...entry, name: selfDisplayName } : entry,
+        ),
+      );
     }
   };
 
-  const handleRecharge = (): void => {
-    setBalanceCents((prev) => prev + 10000);
-    push({ tone: 'success', title: '充值成功', message: '演示模式已到账 ¥100.00' });
+  const handleRecharge = async (): Promise<void> => {
+    if (recharging) {
+      return;
+    }
+    setRecharging(true);
+    try {
+      const raw = await api.rechargeWallet(10000, randomToken('recharge'), {
+        guestId: selfMicUid,
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      const nextBalance = Math.max(0, parseInt64(raw.balanceCents, 0));
+      setBalanceCents(nextBalance);
+      push({
+        tone: 'success',
+        title: '充值成功',
+        message: raw.deduplicated
+          ? `请求已幂等去重，当前余额 ${formatCurrency(nextBalance)}`
+          : `已到账 ¥100.00，当前余额 ${formatCurrency(nextBalance)}`,
+      });
+    } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
+      push({
+        tone: 'error',
+        title: '充值失败',
+        message: errorText(error, '请稍后重试'),
+      });
+    } finally {
+      if (mountedRef.current) {
+        setRecharging(false);
+      }
+    }
   };
 
   const handleFollow = (): void => {
@@ -1627,85 +1738,57 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     );
   };
 
-  const performJoinLinkMic = async (
-    applicantUid: string,
-    fromApproval = false,
-  ): Promise<void> => {
+  const performJoinLinkMic = async (): Promise<void> => {
     if (linkMicBusy) {
       return;
     }
     setLinkMicBusy(true);
     let result: JoinLinkMicResult;
-    let degraded = false;
     try {
       const raw = await api.joinLinkMic(effectiveRoomId, { guestId: selfMicUid });
       result = normalizeJoinLinkMic(raw);
       if (result.livekitRoomName === '' && result.rtcToken === '') {
         throw new Error('BFF 返回了空的 RTC 凭证');
       }
-    } catch {
-      degraded = true;
-      result = {
-        livekitRoomName: session?.room.livekitRoomName || `lk_${effectiveRoomId}`,
-        rtcToken: `rtc_demo_${randomToken('tk').slice(3)}`,
-      };
-    }
-    setLinkMicDegraded(degraded);
-    setLinkMicResult(result);
-    if (degraded) {
-      setLiveState((prev) => {
-        if (fromApproval) {
-          const approved = approveApplicant(prev, applicantUid);
-          if (approved.approved) {
-            return approved.state;
-          }
-        }
-        return applyForMic(prev, {
-          uid: applicantUid === selfMicUid ? 'uid_me' : applicantUid,
-          name: applicantUid === selfMicUid ? selfDisplayName : applicantUid,
-          level: 24,
-          note: '观众申请连麦',
-        });
+    } catch (error) {
+      setLinkMicBusy(false);
+      push({
+        tone: 'error',
+        title: '连麦申请失败',
+        message: errorText(error, '无法获取 LiveKit RTC 凭证'),
       });
-    } else {
-      writeStoredLinkMicCredential(effectiveRoomId, result, selfMicUid);
-      if (session) {
-        const optimisticUids = Array.from(
-          new Set([...(session.room.activeMicUids ?? []), selfMicUid]),
-        );
-        setLiveState(
-          hydrateRoomUiStateFromBackend(
-            {
-              anchorUid: session.room.anchorUid,
-              activeMicUids: optimisticUids,
-              maxMicSlots: session.room.maxMicSlots,
-            },
-            { selfUid: selfMicUid, selfName: selfDisplayName },
-          ),
-        );
-      }
-      try {
-        const rawEnter = await api.enterLiveRoom(effectiveRoomId);
-        applyEnteredRoomMicState(rawEnter);
-      } catch {
-        // Keep the optimistic hydrated seat when the refresh request fails.
-      }
+      return;
+    }
+    setLinkMicResult(result);
+    writeStoredLinkMicCredential(effectiveRoomId, result, selfMicUid);
+    if (session) {
+      const optimisticUids = Array.from(
+        new Set([...(session.room.activeMicUids ?? []), selfMicUid]),
+      );
+      setLiveState(
+        hydrateRoomUiStateFromBackend(
+          {
+            anchorUid: session.room.anchorUid,
+            activeMicUids: optimisticUids,
+            maxMicSlots: session.room.maxMicSlots,
+          },
+          { selfUid: selfMicUid, selfName: selfDisplayName },
+        ),
+      );
+    }
+    try {
+      const rawEnter = await api.enterLiveRoom(effectiveRoomId);
+      applyEnteredRoomMicState(rawEnter);
+    } catch {
+      // Keep the optimistic hydrated seat when the refresh request fails.
     }
     setLinkMicBusy(false);
     setLinkMicStep('result');
-    if (degraded) {
-      push({
-        tone: 'warning',
-        title: '连麦凭证已降级',
-        message: 'BFF 不可用，已生成演示 RTC 凭证并加入连麦队列',
-      });
-    } else {
-      push({
-        tone: 'success',
-        title: 'LiveKit RTC 凭证已签发',
-        message: '已获上麦授权，可直接接入语音或用本地语音文件上麦',
-      });
-    }
+    push({
+      tone: 'success',
+      title: 'LiveKit RTC 凭证已签发',
+      message: '已获上麦授权，可直接接入语音或用本地语音文件上麦',
+    });
   };
 
   const openLinkMicModal = (): void => {
@@ -1727,12 +1810,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       });
       return;
     }
-    setLinkMicDegraded(false);
     setLinkMicStep('confirm');
   };
 
   const confirmLinkMic = async (): Promise<void> => {
-    await performJoinLinkMic(selfMicUid, false);
+    await performJoinLinkMic();
   };
 
   const handleApproveApplicant = async (uid: string): Promise<void> => {
@@ -1744,7 +1826,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       push({ tone: 'error', title: '审批失败', message: '未找到该连麦申请' });
       return;
     }
-    await performJoinLinkMic(uid, true);
+    await performJoinLinkMic();
   };
 
   const handleRejectApplicant = (uid: string): void => {
@@ -1779,7 +1861,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
     removeStoredLinkMicCredential(effectiveRoomId, selfMicUid);
     setLinkMicResult(null);
-    setLinkMicDegraded(false);
     setLinkMicStep((prev) => (prev === 'result' ? null : prev));
     try {
       const rawEnter = await api.enterLiveRoom(effectiveRoomId);
@@ -1975,13 +2056,24 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
   };
 
-  const handleLike = (): void => {
-    setLikes((prev) => prev + 1);
-    setPk((prev) => ({ ...prev, homeScore: prev.homeScore + 1 }));
+  const handleLike = async (): Promise<void> => {
+    if (effectiveRoomId === '') {
+      return;
+    }
+    try {
+      await api.sendLike(effectiveRoomId, 1, { guestId: selfMicUid });
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '点赞失败',
+        message: errorText(error, '请稍后重试'),
+      });
+    }
   };
 
   const selectedGift = GIFT_CATALOG.find((item) => item.id === selectedGiftId) ?? GIFT_CATALOG[0];
   const topContributors = [...contributions].sort((left, right) => right.scoreCents - left.scoreCents).slice(0, 3);
+  const guestSeatCount = liveState.seats.filter((seat) => seat.role !== 'host').length;
   const pendingApplicants = liveState.applicants.filter((item) => item.status === 'pending');
   const rtcStatusLabel =
     rtcSnapshot.status === 'connected'
@@ -2284,6 +2376,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                   <LiveBadge />
                 </div>
                 <div className="live-meta-row">
+                  <span className="live-meta-item live-anchor-name">主播: {anchorName}</span>
                   <span className="live-meta-item">
                     <Users size={14} aria-hidden="true" />
                     <span className="tabular-nums">{formatCount(viewers)} 在线</span>
@@ -2299,7 +2392,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                     <span>{wsStatusMeta.label}</span>
                   </span>
                   <span className="live-meta-tag">语音连麦</span>
-                  <span className="live-meta-tag">PK对抗</span>
+                  {guestSeatCount > 0 ? (
+                    <span className="live-meta-tag">连麦中 · {guestSeatCount}人</span>
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -2334,7 +2429,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               title={title}
               cover={cover}
               sceneSeed={`${cover.seed}-${effectiveRoomId}`}
-              splitScene={isSplit}
+              splitScene={false}
               playing={playing}
               onTogglePlay={handleTogglePlay}
               currentTime={currentTime}
@@ -2370,13 +2465,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                   message: `原因：${reason}，播放已自动暂停并锁定`,
                 });
               }}
-              pk={{
-                homeName: `主播：${anchorName}`,
-                awayName: `主播：${cohostName}`,
-                homeScore: pk.homeScore,
-                awayScore: pk.awayScore,
-                countdownSeconds: pk.countdownSeconds,
-              }}
+              pk={undefined}
               giftBanners={giftBanners}
               giftFullscreen={giftFullscreen}
               effectsEnabled={effectsEnabled}
@@ -2400,7 +2489,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             />
 
             <div className="mobile-live-actions" aria-label="移动端快捷互动">
-              <button type="button" className="mobile-fab" aria-label="点赞" onClick={handleLike}>
+              <button type="button" className="mobile-fab" aria-label="点赞" onClick={() => void handleLike()}>
                 <Heart size={20} aria-hidden="true" />
                 <span className="mobile-fab-count tabular-nums">{formatCount(likes)}</span>
               </button>
@@ -2428,11 +2517,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               <button type="button" className="mobile-fab" aria-label="分享直播间" onClick={() => void handleShare()}>
                 <Share2 size={20} aria-hidden="true" />
               </button>
-            </div>
-
-            <div className="stage-caption-row" aria-hidden="true">
-              <span className="stage-caption">{`主播：${anchorName}（PK中）`}</span>
-              <span className="stage-caption">{`主播：${cohostName}（PK中）`}</span>
             </div>
           </div>
 
@@ -2473,7 +2557,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             </div>
             <div className="gift-actions">
               <span className="balance-chip tabular-nums">余额 {formatCurrency(balanceCents)}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleRecharge}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleRecharge()}
+                disabled={recharging}
+              >
                 充值
               </button>
               <button
@@ -2526,20 +2615,25 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
           {activeTab === 'chat' ? (
             <div className="side-pane chat-pane" role="tabpanel" aria-label="实时聊天">
-              <div className="podium" aria-label="贡献榜前三">
-                {topContributors.map((entry, index) => {
-                  const ring = index === 0 ? 'gold' : index === 1 ? 'silver' : 'bronze';
-                  return (
-                    <div key={entry.uid} className="podium-item">
-                      <Avatar name={entry.name} hue={entry.hue} size={44} ring={ring} />
-                      <span className="podium-rank tabular-nums">No.{index + 1}</span>
-                      <span className="podium-name">{entry.name}</span>
-                    </div>
-                  );
-                })}
-              </div>
+              {topContributors.length > 0 ? (
+                <div className="podium" aria-label="贡献榜前三">
+                  {topContributors.map((entry, index) => {
+                    const ring = index === 0 ? 'gold' : index === 1 ? 'silver' : 'bronze';
+                    return (
+                      <div key={entry.uid} className="podium-item">
+                        <Avatar name={entry.name} hue={entry.hue} size={44} ring={ring} />
+                        <span className="podium-rank tabular-nums">No.{index + 1}</span>
+                        <span className="podium-name">{entry.name}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <div className="chat-list" ref={chatListRef} role="log" aria-live="polite" aria-label="聊天消息">
+                {messages.length === 0 ? (
+                  <p className="queue-empty chat-empty">暂无实时消息，发送弹幕后将通过后端实时广播</p>
+                ) : null}
                 {messages.map((message) => (
                   <div
                     key={message.id}
@@ -2601,18 +2695,25 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                 <strong>实时贡献榜</strong>
                 <span>礼物结算后即时更新</span>
               </div>
-              <ol className="rank-list">
-                {contributions.map((entry, index) => (
-                  <li key={entry.uid} className={`rank-row ${entry.uid === 'uid_me' ? 'is-self' : ''}`.trim()}>
-                    <span className={`rank-index tabular-nums ${index < 3 ? 'is-top' : ''}`.trim()}>
-                      {String(index + 1).padStart(2, '0')}
-                    </span>
-                    <Avatar name={entry.name} hue={entry.hue} size={34} />
-                    <span className="rank-name">{entry.name}{entry.uid === 'uid_me' ? '（我）' : ''}</span>
-                    <span className="rank-score tabular-nums">{formatCurrency(entry.scoreCents)}</span>
-                  </li>
-                ))}
-              </ol>
+              {contributions.length === 0 ? (
+                <p className="queue-empty">暂无贡献记录，送出礼物后将实时上榜</p>
+              ) : (
+                <ol className="rank-list">
+                  {contributions.map((entry, index) => (
+                    <li key={entry.uid} className={`rank-row ${entry.uid === selfMicUid ? 'is-self' : ''}`.trim()}>
+                      <span className={`rank-index tabular-nums ${index < 3 ? 'is-top' : ''}`.trim()}>
+                        {String(index + 1).padStart(2, '0')}
+                      </span>
+                      <Avatar name={entry.name} hue={entry.hue} size={34} />
+                      <span className="rank-name">{entry.name}{entry.uid === selfMicUid ? '（我）' : ''}</span>
+                      {entry.uid !== entry.name ? (
+                        <span className="rank-uid tabular-nums">{entry.uid}</span>
+                      ) : null}
+                      <span className="rank-score tabular-nums">{formatCurrency(entry.scoreCents)}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
             </div>
           ) : null}
 
@@ -2781,9 +2882,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           <div className="linkmic-success">
             <BadgeCheck size={20} aria-hidden="true" />
             <span>
-              {linkMicDegraded
-                ? 'BFF 不可用，已生成演示 RTC 凭证（非真实授权）。'
-                : '已获上麦授权，LiveKit RTC 凭证已签发，可直接接入语音或用本地语音文件上麦'}
+              已获上麦授权，LiveKit RTC 凭证已签发，可直接接入语音或用本地语音文件上麦
             </span>
           </div>
           {linkMicResult ? (

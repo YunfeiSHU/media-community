@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import {
-  ChevronLeft,
   ChevronRight,
   CircleAlert,
   History,
-  Layers,
   Play,
   RefreshCw,
   SearchX,
@@ -13,10 +11,9 @@ import {
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildLivePath, buildVodPath } from '../lib/routes.ts';
 import type { VideoAsset, WatchHistoryItem } from '../lib/types.ts';
-import type { CategoryId, CoverSpec, HeroSlide, LiveCardModel, VodCardModel } from '../lib/catalog.ts';
+import type { CategoryId, CoverSpec, LiveCardModel, VodCardModel } from '../lib/catalog.ts';
 import {
   CATEGORIES,
-  HERO_SLIDES,
   filterCards,
   mergeLiveCards,
   mergeVodCards,
@@ -28,7 +25,9 @@ import { formatRelativeWatchTime } from '../lib/watchHistory.ts';
 import {
   fetchSrsActiveStreams,
   formatSrsStreamMeta,
+  parseDerivedSrsStreamName,
   srsStreamToLiveRoom,
+  srsViewerCount,
 } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
 import { resolveMinioAssetUrl } from '../lib/streamUrl.ts';
@@ -95,30 +94,21 @@ function mixFeed(lives: readonly LiveCardModel[], vods: readonly VodCardModel[])
   return result;
 }
 
-function heroHue(slide: HeroSlide, cameraId: string): number {
-  const base = hashString(`${slide.id}:${cameraId}`) % 360;
-  if (slide.id.includes('jazz')) {
-    return 38;
-  }
-  if (slide.id.includes('racing')) {
-    return 204;
-  }
-  return base;
+interface LiveRoomMeta {
+  title: string;
+  anchorUid: string;
 }
 
-export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageProps) {
+export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
   const searchQuery = (route.query.q ?? '').trim();
   const [category, setCategory] = useState<CategoryId>('all');
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
   const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>([]);
   const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
-  const [roomTitles, setRoomTitles] = useState<Record<string, string>>({});
+  const [roomMeta, setRoomMeta] = useState<Record<string, LiveRoomMeta>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [srsError, setSrsError] = useState<string | null>(null);
-  const [slideIndex, setSlideIndex] = useState(0);
-  const [camIndex, setCamIndex] = useState(0);
-  const [heroPaused, setHeroPaused] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -132,7 +122,7 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
     setLoading(true);
     setLoadError(null);
     setSrsError(null);
-    setRoomTitles({});
+    setRoomMeta({});
     const [vodResult, srsResult, historyResult] = await Promise.allSettled([
       api.listVodVideos({ page: 1, pageSize: 100, onlyReady: true }),
       fetchSrsActiveStreams(),
@@ -165,30 +155,33 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
       const streams = srsResult.value;
       setSrsStreams(streams);
       const activeRoomStreams = streams.filter(
-        (stream) => stream.active !== false && stream.name.startsWith('room_'),
+        (stream) =>
+          stream.active !== false &&
+          stream.name.startsWith('room_') &&
+          parseDerivedSrsStreamName(stream.name) === null,
       );
       if (activeRoomStreams.length > 0) {
-        const titleEntries = await Promise.all(
+        const metaEntries = await Promise.all(
           activeRoomStreams.map(async (stream) => {
             try {
               const raw = await api.enterLiveRoom(stream.name);
               const title = typeof raw.room?.title === 'string' ? raw.room.title.trim() : '';
-              return [stream.name, title] as const;
+              const anchorUid =
+                typeof raw.room?.anchorUid === 'string' ? raw.room.anchorUid.trim() : '';
+              return [stream.name, { title, anchorUid }] as const;
             } catch {
-              return [stream.name, ''] as const;
+              return [stream.name, { title: '', anchorUid: '' }] as const;
             }
           }),
         );
         if (!mountedRef.current) {
           return;
         }
-        const nextTitles: Record<string, string> = {};
-        for (const [roomName, title] of titleEntries) {
-          if (title !== '') {
-            nextTitles[roomName] = title;
-          }
+        const nextMeta: Record<string, LiveRoomMeta> = {};
+        for (const [roomName, meta] of metaEntries) {
+          nextMeta[roomName] = meta;
         }
-        setRoomTitles(nextTitles);
+        setRoomMeta(nextMeta);
       }
     } else {
       setSrsStreams([]);
@@ -207,8 +200,14 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
 
   const { liveCards, vodCards } = useMemo(() => {
     const streamByRoom = new Map(srsStreams.map((stream) => [stream.name, stream]));
+    const activeRoomStreams = srsStreams.filter(
+      (stream) =>
+        stream.active !== false &&
+        stream.name.startsWith('room_') &&
+        parseDerivedSrsStreamName(stream.name) === null,
+    );
     const lives = mergeLiveCards(
-      srsStreams.map((stream) => srsStreamToLiveRoom(stream)),
+      activeRoomStreams.map((stream) => srsStreamToLiveRoom(stream)),
       [],
     ).map((card) => {
       const stream = streamByRoom.get(card.roomId);
@@ -220,10 +219,12 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
         meta,
         `${stream.app}/${stream.name}`,
       ].filter((tag) => tag !== '');
+      const backendMeta = roomMeta[stream.name];
       return {
         ...card,
-        title: roomTitles[stream.name] || `真实直播间 · ${stream.name.replace(/^room_/, '')}`,
-        anchor: 'SRS 推流中',
+        title: backendMeta?.title || `真实直播间 · ${stream.name.replace(/^room_/, '')}`,
+        anchor: backendMeta?.anchorUid || stream.name,
+        viewers: srsViewerCount(stream),
         tags,
         isPk: false,
         source: 'backend' as const,
@@ -233,7 +234,7 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
     const readyVideos = backendVideos.filter((video) => video.status === 'ready');
     const vods = mergeVodCards(readyVideos, []);
     return { liveCards: lives, vodCards: vods };
-  }, [backendVideos, srsStreams, roomTitles]);
+  }, [backendVideos, srsStreams, roomMeta]);
 
   const filteredLive = useMemo(
     () => filterCards(liveCards, category, searchQuery),
@@ -245,26 +246,11 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
   );
   const feed = useMemo(() => mixFeed(filteredLive, filteredVod), [filteredLive, filteredVod]);
 
-  const activeSlide = HERO_SLIDES[slideIndex] ?? HERO_SLIDES[0];
-  const activeLiveRoomId = srsStreams[0]?.name;
-  const heroLiveHref = buildLivePath(activeLiveRoomId);
-  const activeCam = activeSlide
-    ? activeSlide.cameras[camIndex % activeSlide.cameras.length] ?? activeSlide.cameras[0]
-    : undefined;
-
-  useEffect(() => {
-    setCamIndex(0);
-  }, [slideIndex]);
-
-  useEffect(() => {
-    if (reducedMotion || heroPaused) {
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      setSlideIndex((prev) => (prev + 1) % HERO_SLIDES.length);
-    }, 7000);
-    return () => window.clearInterval(timer);
-  }, [reducedMotion, heroPaused]);
+  const focusLive = liveCards[0] ?? null;
+  const focusStream = focusLive
+    ? srsStreams.find((stream) => stream.name === focusLive.roomId) ?? null
+    : null;
+  const focusLiveHref = focusLive ? buildLivePath(focusLive.roomId) : '/studio/live';
 
   const go = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -274,50 +260,32 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
     navigate(to);
   };
 
-  const stepSlide = (delta: number): void => {
-    setSlideIndex((prev) => (prev + delta + HERO_SLIDES.length) % HERO_SLIDES.length);
-  };
-
-  const cycleCamera = (): void => {
-    if (!activeSlide) {
-      return;
-    }
-    setCamIndex((prev) => (prev + 1) % activeSlide.cameras.length);
-  };
-
   return (
     <div className="page home-page">
-      {activeSlide && activeCam ? (
-        <section
-          className="hero-banner"
-          aria-label="焦点直播轮播"
-          onMouseEnter={() => setHeroPaused(true)}
-          onMouseLeave={() => setHeroPaused(false)}
-        >
-          <div className="hero-copy" key={activeSlide.id}>
+      {focusLive ? (
+        <section className="hero-banner" aria-label="焦点直播">
+          <div className="hero-copy" key={focusLive.roomId}>
             <div className="hero-badges">
-              <LiveBadge label={`LIVE · ${formatCount(activeSlide.viewers)}在线`} />
-              <span className="hero-4k-badge">4K HDR</span>
+              <LiveBadge label={`LIVE · ${formatCount(focusLive.viewers)}在线`} />
             </div>
-            <h1 className="hero-title">{activeSlide.title}</h1>
-            <p className="hero-subtitle">{activeSlide.subtitle}</p>
-            <p className="hero-desc">{activeSlide.description}</p>
+            <h1 className="hero-title">{focusLive.title}</h1>
+            <p className="hero-subtitle">
+              主播 {focusLive.anchor}
+              {focusStream ? ` · ${formatSrsStreamMeta(focusStream)}` : ''}
+            </p>
+            <p className="hero-desc">{focusLive.tags.join(' · ')}</p>
             <div className="hero-actions">
               <a
-                href={heroLiveHref}
+                href={focusLiveHref}
                 className="btn btn-primary btn-lg"
-                onClick={go(heroLiveHref)}
+                onClick={go(focusLiveHref)}
               >
                 <Play size={18} aria-hidden="true" fill="currentColor" />
                 <span>立即观看</span>
               </a>
-              <button type="button" className="btn btn-secondary btn-lg" onClick={cycleCamera}>
-                <Layers size={17} aria-hidden="true" />
-                <span>多视角观看</span>
-              </button>
             </div>
             <div className="hero-tags">
-              {activeSlide.tags.map((tag) => (
+              {focusLive.tags.map((tag) => (
                 <span key={tag} className="hero-tag">
                   {tag}
                 </span>
@@ -327,67 +295,35 @@ export function HomeLobbyPage({ route, navigate, reducedMotion }: HomeLobbyPageP
 
           <div className="hero-media">
             <MediaCover
-              key={`${activeSlide.id}-${activeCam.id}`}
-              cover={{
-                scene: activeCam.scene,
-                hue: heroHue(activeSlide, activeCam.id),
-                accent: activeCam.accent,
-                secondary: activeSlide.id.includes('jazz') ? '#6366F1' : '#06B6D4',
-                seed: `${activeSlide.id}-${activeCam.id}`,
-              }}
+              key={focusLive.roomId}
+              cover={focusLive.cover}
               className="hero-cover"
-              label={`${activeSlide.title} ${activeCam.label}`}
+              label={focusLive.title}
             >
               <div className="hero-media-grade" aria-hidden="true" />
-              <div className="hero-cam-strip" role="group" aria-label="多机位切换">
-                {activeSlide.cameras.map((camera, index) => (
-                  <button
-                    key={camera.id}
-                    type="button"
-                    className={`hero-cam-thumb ${index === camIndex % activeSlide.cameras.length ? 'is-active' : ''}`.trim()}
-                    aria-label={`切换机位 ${camera.label}`}
-                    aria-pressed={index === camIndex % activeSlide.cameras.length}
-                    onClick={() => setCamIndex(index)}
-                  >
-                    <MediaCover
-                      cover={{
-                        scene: camera.scene,
-                        hue: heroHue(activeSlide, camera.id),
-                        accent: camera.accent,
-                        secondary: '#06B6D4',
-                        seed: `${activeSlide.id}-${camera.id}-thumb`,
-                      }}
-                      className="hero-cam-cover"
-                    />
-                    <span className="hero-cam-label">{camera.label}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="hero-slide-controls">
-                <button type="button" className="hero-arrow" aria-label="上一场焦点直播" onClick={() => stepSlide(-1)}>
-                  <ChevronLeft size={18} aria-hidden="true" />
-                </button>
-                <div className="hero-dots" role="tablist" aria-label="轮播指示">
-                  {HERO_SLIDES.map((slide, index) => (
-                    <button
-                      key={slide.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={index === slideIndex}
-                      aria-label={`切换到 ${slide.title}`}
-                      className={`hero-dot ${index === slideIndex ? 'is-active' : ''}`.trim()}
-                      onClick={() => setSlideIndex(index)}
-                    />
-                  ))}
-                </div>
-                <button type="button" className="hero-arrow" aria-label="下一场焦点直播" onClick={() => stepSlide(1)}>
-                  <ChevronRight size={18} aria-hidden="true" />
-                </button>
-              </div>
             </MediaCover>
           </div>
         </section>
-      ) : null}
+      ) : (
+        <section className="hero-banner hero-guide" aria-label="开播引导">
+          <div className="hero-copy">
+            <h1 className="hero-title">当前暂无正在直播的 SRS 活跃流</h1>
+            <p className="hero-desc">
+              进入开播控台创建真实直播间并推流后，焦点直播横幅与直播卡片会自动展示后端真实房间标题、主播与在线人数。
+            </p>
+            <div className="hero-actions">
+              <a
+                href="/studio/live"
+                className="btn btn-primary btn-lg"
+                onClick={go('/studio/live')}
+              >
+                <Play size={18} aria-hidden="true" fill="currentColor" />
+                <span>前往开播控台</span>
+              </a>
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="lobby-toolbar" aria-label="内容筛选">
         <div className="category-pills" role="tablist" aria-label="内容分类">

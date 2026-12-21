@@ -35,6 +35,10 @@ const (
 	BffWebService_JoinLinkMic_FullMethodName           = "/bff.web.v1.BffWebService/JoinLinkMic"
 	BffWebService_SendDanmaku_FullMethodName           = "/bff.web.v1.BffWebService/SendDanmaku"
 	BffWebService_SendGift_FullMethodName              = "/bff.web.v1.BffWebService/SendGift"
+	BffWebService_SendLike_FullMethodName              = "/bff.web.v1.BffWebService/SendLike"
+	BffWebService_GetWalletBalance_FullMethodName      = "/bff.web.v1.BffWebService/GetWalletBalance"
+	BffWebService_RechargeWallet_FullMethodName        = "/bff.web.v1.BffWebService/RechargeWallet"
+	BffWebService_GetRoomContributions_FullMethodName  = "/bff.web.v1.BffWebService/GetRoomContributions"
 )
 
 // BffWebServiceClient is the client API for BffWebService service.
@@ -57,6 +61,10 @@ type BffWebServiceClient interface {
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
 	SendDanmaku(ctx context.Context, in *SendDanmakuRequest, opts ...grpc.CallOption) (*SendDanmakuResponse, error)
 	SendGift(ctx context.Context, in *SendGiftRequest, opts ...grpc.CallOption) (*SendGiftResponse, error)
+	SendLike(ctx context.Context, in *SendLikeRequest, opts ...grpc.CallOption) (*SendLikeResponse, error)
+	GetWalletBalance(ctx context.Context, in *GetWalletBalanceRequest, opts ...grpc.CallOption) (*GetWalletBalanceResponse, error)
+	RechargeWallet(ctx context.Context, in *RechargeWalletRequest, opts ...grpc.CallOption) (*RechargeWalletResponse, error)
+	GetRoomContributions(ctx context.Context, in *GetRoomContributionsRequest, opts ...grpc.CallOption) (*GetRoomContributionsResponse, error)
 }
 
 type bffWebServiceClient struct {
@@ -227,6 +235,46 @@ func (c *bffWebServiceClient) SendGift(ctx context.Context, in *SendGiftRequest,
 	return out, nil
 }
 
+func (c *bffWebServiceClient) SendLike(ctx context.Context, in *SendLikeRequest, opts ...grpc.CallOption) (*SendLikeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SendLikeResponse)
+	err := c.cc.Invoke(ctx, BffWebService_SendLike_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) GetWalletBalance(ctx context.Context, in *GetWalletBalanceRequest, opts ...grpc.CallOption) (*GetWalletBalanceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWalletBalanceResponse)
+	err := c.cc.Invoke(ctx, BffWebService_GetWalletBalance_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) RechargeWallet(ctx context.Context, in *RechargeWalletRequest, opts ...grpc.CallOption) (*RechargeWalletResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RechargeWalletResponse)
+	err := c.cc.Invoke(ctx, BffWebService_RechargeWallet_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) GetRoomContributions(ctx context.Context, in *GetRoomContributionsRequest, opts ...grpc.CallOption) (*GetRoomContributionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRoomContributionsResponse)
+	err := c.cc.Invoke(ctx, BffWebService_GetRoomContributions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BffWebServiceServer is the server API for BffWebService service.
 // All implementations must embed UnimplementedBffWebServiceServer
 // for forward compatibility.
@@ -247,6 +295,10 @@ type BffWebServiceServer interface {
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
 	SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
+	SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error)
+	GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error)
+	RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error)
+	GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error)
 	mustEmbedUnimplementedBffWebServiceServer()
 }
 
@@ -304,6 +356,18 @@ func (UnimplementedBffWebServiceServer) SendDanmaku(context.Context, *SendDanmak
 }
 func (UnimplementedBffWebServiceServer) SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SendGift not implemented")
+}
+func (UnimplementedBffWebServiceServer) SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SendLike not implemented")
+}
+func (UnimplementedBffWebServiceServer) GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWalletBalance not implemented")
+}
+func (UnimplementedBffWebServiceServer) RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RechargeWallet not implemented")
+}
+func (UnimplementedBffWebServiceServer) GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetRoomContributions not implemented")
 }
 func (UnimplementedBffWebServiceServer) mustEmbedUnimplementedBffWebServiceServer() {}
 func (UnimplementedBffWebServiceServer) testEmbeddedByValue()                       {}
@@ -614,6 +678,78 @@ func _BffWebService_SendGift_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BffWebService_SendLike_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendLikeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).SendLike(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_SendLike_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).SendLike(ctx, req.(*SendLikeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_GetWalletBalance_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWalletBalanceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).GetWalletBalance(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_GetWalletBalance_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).GetWalletBalance(ctx, req.(*GetWalletBalanceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_RechargeWallet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RechargeWalletRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).RechargeWallet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_RechargeWallet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).RechargeWallet(ctx, req.(*RechargeWalletRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_GetRoomContributions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRoomContributionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).GetRoomContributions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_GetRoomContributions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).GetRoomContributions(ctx, req.(*GetRoomContributionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BffWebService_ServiceDesc is the grpc.ServiceDesc for BffWebService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -684,6 +820,22 @@ var BffWebService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SendGift",
 			Handler:    _BffWebService_SendGift_Handler,
+		},
+		{
+			MethodName: "SendLike",
+			Handler:    _BffWebService_SendLike_Handler,
+		},
+		{
+			MethodName: "GetWalletBalance",
+			Handler:    _BffWebService_GetWalletBalance_Handler,
+		},
+		{
+			MethodName: "RechargeWallet",
+			Handler:    _BffWebService_RechargeWallet_Handler,
+		},
+		{
+			MethodName: "GetRoomContributions",
+			Handler:    _BffWebService_GetRoomContributions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

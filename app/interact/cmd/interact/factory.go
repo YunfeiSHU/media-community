@@ -95,7 +95,8 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 	}
 
 	var wallet biz.WalletEngine
-	if rdb != nil {
+	switch {
+	case rdb != nil:
 		redisWallet := data.NewRedisWalletEngineWithClient(
 			rdb, pool, data.ParseSeedBalances(os.Getenv("INTERACT_SEED_BALANCES")),
 		)
@@ -103,7 +104,15 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 			return fail(err)
 		}
 		wallet = redisWallet
-	} else {
+	case pool != nil:
+		pgWallet := data.NewPostgresWalletEngineWithSeeds(
+			pool, data.ParseSeedBalances(os.Getenv("INTERACT_SEED_BALANCES")),
+		)
+		if err := pgWallet.Initialize(initCtx); err != nil {
+			return fail(err)
+		}
+		wallet = pgWallet
+	default:
 		wallet = data.NewMemoryWalletEngine()
 	}
 
@@ -131,7 +140,9 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 		return fail(err)
 	}
 	if pool != nil {
-		uc = uc.WithModerationEventSink(data.NewPostgresModerationEventSink(pool))
+		uc = uc.
+			WithModerationEventSink(data.NewPostgresModerationEventSink(pool)).
+			WithContributionStore(data.NewPostgresContributionStore(pool))
 	}
 	svc := service.NewInteractService(uc)
 	rt.Servers = server.NewServers(cfg, svc, aggregator)

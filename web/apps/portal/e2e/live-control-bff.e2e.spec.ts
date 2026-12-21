@@ -43,6 +43,19 @@ function roomEnterPath(roomId: string): string {
   return `${BFF_BASE}/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter`;
 }
 
+function toCents(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return Math.trunc(parsed);
+    }
+  }
+  return 0;
+}
+
 async function fetchEnterRoom(
   request: APIRequestContext,
   roomId: string,
@@ -1458,6 +1471,214 @@ test('场景 8：双窗口真人互麦（guest + guest_peer2）完整麦克风 3
   expect(storedCustomAfterLeave).toBeNull();
 
   await pageB.close();
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('场景 9：直播间零假数据 + 真实弹幕/充值/送礼/PG 贡献榜持久化', async ({ page }) => {
+  test.setTimeout(120_000);
+  const room = requireAcceptanceRoom();
+  const roomId = room.roomId;
+  expect(room.anchorUid).toBe('anchor-makeine-live');
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message);
+  });
+
+  const enterPath = `/api/v1/live/rooms/${encodeURIComponent(roomId)}/enter`;
+  const walletPath = '/api/v1/interact/wallet';
+  const contributionsPath = `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/contributions`;
+  const danmakuPath = `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/danmaku`;
+  const giftsPath = `/api/v1/interact/rooms/${encodeURIComponent(roomId)}/gifts`;
+
+  const enterResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  const walletResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === walletPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  const contributionsResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === contributionsPath &&
+      response.request().method() === 'GET'
+    );
+  });
+
+  await page.goto(`/live/${encodeURIComponent(roomId)}`);
+  const [enterResponse, walletResponse, contributionsResponse] = await Promise.all([
+    enterResponsePromise,
+    walletResponsePromise,
+    contributionsResponsePromise,
+  ]);
+  expect(enterResponse.status()).toBe(200);
+  expect(walletResponse.status()).toBe(200);
+  expect(contributionsResponse.status()).toBe(200);
+
+  const initialWalletPayload = (await walletResponse.json()) as { balanceCents?: unknown };
+  const initialBalance = toCents(initialWalletPayload.balanceCents);
+  const initialContributionsPayload = (await contributionsResponse.json()) as {
+    entries?: Array<{ userUid?: string; totalCents?: unknown }>;
+  };
+  const initialGuestTotal = (initialContributionsPayload.entries ?? [])
+    .filter((entry) => entry.userUid === 'guest')
+    .reduce((sum, entry) => sum + toCents(entry.totalCents), 0);
+
+  await expect(
+    page.getByText('主播: anchor-makeine-live', { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator('.balance-chip')).toContainText(
+    `余额 ¥${(initialBalance / 100).toFixed(2)}`,
+  );
+
+  const pageText = await page.locator('body').innerText();
+  for (const forbidden of [
+    '林晨',
+    '沐沐',
+    '142.8k',
+    '103.4k',
+    '星空',
+    '浅夏',
+    '悠悠',
+    '听风吟',
+    '孤星夜雨',
+    '10.6万 在线',
+    'PK对抗',
+  ]) {
+    expect(pageText).not.toContain(forbidden);
+  }
+
+  // Real danmaku POST + visible chat entry.
+  const danmakuText = `E2E真实弹幕 ${Date.now()}`;
+  const danmakuResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === danmakuPath &&
+      response.request().method() === 'POST'
+    );
+  });
+  await page.getByLabel('弹幕输入框').fill(danmakuText);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const danmakuResponse = await danmakuResponsePromise;
+  expect(danmakuResponse.status()).toBe(200);
+  await expect(
+    page.getByRole('log', { name: '聊天消息' }),
+  ).toContainText(danmakuText);
+
+  // Real recharge POST + balance increases by exactly ¥100.00.
+  const rechargeResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === '/api/v1/interact/wallet/recharge' &&
+      response.request().method() === 'POST'
+    );
+  });
+  await page.getByRole('button', { name: '充值', exact: true }).click();
+  const rechargeResponse = await rechargeResponsePromise;
+  expect(rechargeResponse.status()).toBe(200);
+  const rechargePayload = (await rechargeResponse.json()) as { balanceCents?: unknown };
+  const afterRechargeBalance = toCents(rechargePayload.balanceCents);
+  expect(afterRechargeBalance).toBe(initialBalance + 10_000);
+  await expect(page.locator('.balance-chip')).toContainText(
+    `余额 ¥${(afterRechargeBalance / 100).toFixed(2)}`,
+  );
+
+  // Real gift POST + exact deduction + chat/rank updates.
+  const giftResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === giftsPath &&
+      response.request().method() === 'POST'
+    );
+  });
+  await page.getByRole('button', { name: /^送礼/ }).click();
+  const giftResponse = await giftResponsePromise;
+  expect(giftResponse.status()).toBe(200);
+  const giftPayload = (await giftResponse.json()) as {
+    remainingBalanceCents?: unknown;
+  };
+  const afterGiftBalance = toCents(giftPayload.remainingBalanceCents);
+  expect(afterGiftBalance).toBe(afterRechargeBalance - 100);
+  await expect(page.locator('.balance-chip')).toContainText(
+    `余额 ¥${(afterGiftBalance / 100).toFixed(2)}`,
+  );
+  await expect(
+    page.getByRole('log', { name: '聊天消息' }),
+  ).toContainText('送出 心动 x1');
+
+  await page.getByRole('tab', { name: '贡献榜', exact: true }).click();
+  const rankPanel = page.getByRole('tabpanel', { name: '贡献榜' });
+  await expect(rankPanel).toBeVisible();
+  const expectedGuestTotal = initialGuestTotal + 100;
+  await expect(rankPanel).toContainText(
+    `¥${(expectedGuestTotal / 100).toFixed(2)}`,
+  );
+  await expect(
+    rankPanel.locator('.rank-row').filter({ hasText: '夜航星' }),
+  ).toContainText('（我）');
+
+  // Reload restores real wallet balance and PG-backed contribution ranking.
+  const reloadEnterPromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  const reloadWalletPromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === walletPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  const reloadContributionsPromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === contributionsPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await page.reload();
+  const [reloadEnterResponse, reloadWalletResponse, reloadContributionsResponse] =
+    await Promise.all([
+      reloadEnterPromise,
+      reloadWalletPromise,
+      reloadContributionsPromise,
+    ]);
+  expect(reloadEnterResponse.status()).toBe(200);
+  expect(reloadWalletResponse.status()).toBe(200);
+  expect(reloadContributionsResponse.status()).toBe(200);
+
+  const reloadWalletPayload = (await reloadWalletResponse.json()) as {
+    balanceCents?: unknown;
+  };
+  expect(toCents(reloadWalletPayload.balanceCents)).toBe(afterGiftBalance);
+  await expect(page.locator('.balance-chip')).toContainText(
+    `余额 ¥${(afterGiftBalance / 100).toFixed(2)}`,
+  );
+
+  const reloadContributionsPayload = (await reloadContributionsResponse.json()) as {
+    entries?: Array<{ userUid?: string; totalCents?: unknown }>;
+  };
+  const reloadGuestTotal = (reloadContributionsPayload.entries ?? [])
+    .filter((entry) => entry.userUid === 'guest')
+    .reduce((sum, entry) => sum + toCents(entry.totalCents), 0);
+  expect(reloadGuestTotal).toBe(expectedGuestTotal);
+  await page.getByRole('tab', { name: '贡献榜', exact: true }).click();
+  const reloadRankPanel = page.getByRole('tabpanel', { name: '贡献榜' });
+  await expect(reloadRankPanel).toContainText(
+    `¥${(expectedGuestTotal / 100).toFixed(2)}`,
+  );
+  await expect(
+    reloadRankPanel.locator('.rank-row').filter({ hasText: '夜航星' }),
+  ).toContainText('（我）');
+
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

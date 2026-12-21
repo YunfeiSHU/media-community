@@ -211,6 +211,40 @@ message SendGiftResponse {
   bool deduplicated = 3;
 }
 
+message SendLikeRequest {
+  string room_id = 1;
+  int32 count = 2;
+}
+
+message SendLikeResponse {
+  int64 aggregated_window_count = 1;
+}
+
+message GetWalletBalanceRequest {}
+
+message GetWalletBalanceResponse {
+  int64 balance_cents = 1;
+}
+
+message RechargeWalletRequest {
+  int64 amount_cents = 1;
+  string idempotency_key = 2;
+}
+
+message RechargeWalletResponse {
+  int64 balance_cents = 1;
+  bool deduplicated = 2;
+}
+
+message GetRoomContributionsRequest {
+  string room_id = 1;
+  int32 limit = 2;
+}
+
+message GetRoomContributionsResponse {
+  repeated interact.v1.RoomContribution entries = 1;
+}
+
 service BffWebService {
   rpc CreateVodUpload(CreateVodUploadRequest) returns (CreateVodUploadResponse) {
     option (google.api.http) = {
@@ -314,6 +348,32 @@ service BffWebService {
     option (google.api.http) = {
       post: "/api/v1/interact/rooms/{room_id}/gifts"
       body: "*"
+    };
+  }
+
+  rpc SendLike(SendLikeRequest) returns (SendLikeResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/interact/rooms/{room_id}/likes"
+      body: "*"
+    };
+  }
+
+  rpc GetWalletBalance(GetWalletBalanceRequest) returns (GetWalletBalanceResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/interact/wallet"
+    };
+  }
+
+  rpc RechargeWallet(RechargeWalletRequest) returns (RechargeWalletResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/interact/wallet/recharge"
+      body: "*"
+    };
+  }
+
+  rpc GetRoomContributions(GetRoomContributionsRequest) returns (GetRoomContributionsResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/interact/rooms/{room_id}/contributions"
     };
   }
 }

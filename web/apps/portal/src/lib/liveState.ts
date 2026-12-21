@@ -27,24 +27,6 @@ export interface LiveRoomUiState {
   applicants: MicApplicant[];
 }
 
-export function createInitialRoomState(
-  hostName = '林晨',
-  cohostName = '沐沐',
-  now = Date.now(),
-): LiveRoomUiState {
-  return {
-    seats: [
-      { uid: 'uid_host', name: hostName, role: 'host', micEnabled: true, joinedAt: now - 600_000 },
-      { uid: 'uid_cohost', name: cohostName, role: 'cohost', micEnabled: true, joinedAt: now - 300_000 },
-    ],
-    applicants: [
-      { uid: 'uid_qianxia', name: '浅夏', level: 32, status: 'pending', appliedAt: now - 90_000 },
-      { uid: 'uid_xiaolu', name: '小鹿', level: 18, status: 'pending', appliedAt: now - 60_000 },
-      { uid: 'uid_aze', name: '阿泽', level: 25, status: 'pending', appliedAt: now - 30_000 },
-    ],
-  };
-}
-
 export interface BackendLiveRoomMicState {
   anchorUid: string;
   anchorName?: string;
@@ -275,40 +257,6 @@ export const DANMAKU_COLORS: readonly string[] = [
   '#FB7185',
 ];
 
-export const DEMO_DANMAKU_PHRASES: readonly string[] = [
-  '左边加油冲！',
-  '神仙对决太强了',
-  '全员起飞',
-  '太好听了',
-  '666666',
-  '节奏太稳了！',
-  '高音绝了',
-  '沐沐加油！反超反超',
-  '这波操作满分',
-  '礼物刷起来！',
-];
-
-export function createSeedChat(now = Date.now()): ChatMessage[] {
-  return [
-    { id: 'seed-1', user: '听风吟', level: 28, text: '节奏太稳了！', kind: 'chat', timestamp: now - 180_000 },
-    { id: 'seed-2', user: '孤星夜雨', level: 42, text: '支持林晨，冲冲冲！', kind: 'chat', timestamp: now - 150_000 },
-    { id: 'seed-3', user: '甜甜猫', level: 15, text: '声音好好听啊', kind: 'chat', timestamp: now - 120_000 },
-    {
-      id: 'seed-4',
-      user: '浩翰星海',
-      level: 45,
-      text: '送出 火箭 x1',
-      kind: 'gift',
-      giftName: '火箭',
-      giftCount: 1,
-      timestamp: now - 95_000,
-    },
-    { id: 'seed-5', user: '晚风过客', level: 31, text: '沐沐加油！反超反超', kind: 'chat', timestamp: now - 70_000 },
-    { id: 'seed-6', user: '莫小北', level: 18, text: '礼物刷起来！', kind: 'chat', timestamp: now - 45_000 },
-    { id: 'seed-7', user: '傲世群雄', level: 50, text: '精彩对决，太顶了', kind: 'chat', timestamp: now - 20_000 },
-  ];
-}
-
 export function appendChatMessage(
   messages: readonly ChatMessage[],
   message: ChatMessage,
@@ -316,14 +264,6 @@ export function appendChatMessage(
 ): ChatMessage[] {
   const next = [...messages, message];
   return next.length > limit ? next.slice(next.length - limit) : next;
-}
-
-export function createSeedContributions(): ContributionEntry[] {
-  return [
-    { uid: 'uid_xingkong', name: '星空', scoreCents: 188800, hue: 340 },
-    { uid: 'uid_qianxia', name: '浅夏', scoreCents: 128800, hue: 210 },
-    { uid: 'uid_youyou', name: '悠悠', scoreCents: 96600, hue: 30 },
-  ];
 }
 
 export function addContribution(

@@ -162,6 +162,9 @@ func (e *RedisWalletEngine) DeductGift(ctx context.Context, senderUID, idempoten
 	if totalCents <= 0 {
 		return biz.DeductResult{}, fmt.Errorf("interact: total cents must be positive")
 	}
+	if totalCents > biz.MaxWalletAmountCents {
+		return biz.DeductResult{}, fmt.Errorf("interact: total cents exceeds maximum %d", biz.MaxWalletAmountCents)
+	}
 	if e == nil {
 		return biz.DeductResult{}, errors.New("interact: redis wallet engine is nil")
 	}
@@ -186,6 +189,81 @@ func (e *RedisWalletEngine) DeductGift(ctx context.Context, senderUID, idempoten
 		return biz.DeductResult{}, fmt.Errorf("interact: redis dedut gift: %w", err)
 	}
 	return ParseDeductLuaResult(raw)
+}
+
+// GetBalance reads the current Redis wallet balance for uid after seeding.
+func (e *RedisWalletEngine) GetBalance(ctx context.Context, uid string) (int64, error) {
+	if e == nil {
+		return 0, errors.New("interact: redis wallet engine is nil")
+	}
+	if e.initErr != nil {
+		return 0, e.initErr
+	}
+	if e.client == nil {
+		return 0, errors.New("interact: REDIS_ADDR is not configured")
+	}
+	if strings.TrimSpace(uid) == "" {
+		return 0, fmt.Errorf("interact: user uid is required")
+	}
+	if err := e.Initialize(ctx); err != nil {
+		return 0, err
+	}
+	return e.Balance(ctx, uid)
+}
+
+// Recharge credits a user's Redis wallet with idempotency deduplication.
+func (e *RedisWalletEngine) Recharge(ctx context.Context, uid string, amountCents int64, idempotencyKey string) (int64, bool, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+	} else {
+		ctx = context.Background()
+	}
+	uid = strings.TrimSpace(uid)
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	if uid == "" || idempotencyKey == "" {
+		return 0, false, fmt.Errorf("interact: user uid and idempotency key are required")
+	}
+	if amountCents < biz.MinWalletAmountCents || amountCents > biz.MaxWalletAmountCents {
+		return 0, false, fmt.Errorf("interact: recharge amount out of range [%d,%d]", biz.MinWalletAmountCents, biz.MaxWalletAmountCents)
+	}
+	if e == nil {
+		return 0, false, errors.New("interact: redis wallet engine is nil")
+	}
+	if e.initErr != nil {
+		return 0, false, e.initErr
+	}
+	if e.client == nil {
+		return 0, false, errors.New("interact: REDIS_ADDR is not configured")
+	}
+	if err := e.Initialize(ctx); err != nil {
+		return 0, false, err
+	}
+	ttl := e.ttl
+	if ttl <= 0 {
+		ttl = DefaultIdempotencyTTL
+	}
+	raw, err := e.client.Eval(ctx, RechargeWalletLuaScript,
+		[]string{WalletKeyPrefix + uid, RechargeIdemKeyPrefix + idempotencyKey},
+		amountCents, int(ttl.Seconds()),
+	).Result()
+	if err != nil {
+		return 0, false, fmt.Errorf("interact: redis recharge wallet: %w", err)
+	}
+	values, ok := raw.([]any)
+	if !ok || len(values) < 2 {
+		return 0, false, fmt.Errorf("interact: unexpected recharge lua result %T %v", raw, raw)
+	}
+	balance, err := luaInt64(values[0])
+	if err != nil {
+		return 0, false, fmt.Errorf("interact: parse recharge balance: %w", err)
+	}
+	dedup, err := luaInt64(values[1])
+	if err != nil {
+		return 0, false, fmt.Errorf("interact: parse recharge dedup: %w", err)
+	}
+	return balance, dedup == 1, nil
 }
 
 // Balance reads the current Redis wallet balance for uid.

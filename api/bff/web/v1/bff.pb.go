@@ -2012,6 +2012,382 @@ func (x *SendGiftResponse) GetDeduplicated() bool {
 	return false
 }
 
+type SendLikeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	Count         int32                  `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SendLikeRequest) Reset() {
+	*x = SendLikeRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SendLikeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SendLikeRequest) ProtoMessage() {}
+
+func (x *SendLikeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SendLikeRequest.ProtoReflect.Descriptor instead.
+func (*SendLikeRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *SendLikeRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *SendLikeRequest) GetCount() int32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+type SendLikeResponse struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	AggregatedWindowCount int64                  `protobuf:"varint,1,opt,name=aggregated_window_count,json=aggregatedWindowCount,proto3" json:"aggregated_window_count,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *SendLikeResponse) Reset() {
+	*x = SendLikeResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SendLikeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SendLikeResponse) ProtoMessage() {}
+
+func (x *SendLikeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SendLikeResponse.ProtoReflect.Descriptor instead.
+func (*SendLikeResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *SendLikeResponse) GetAggregatedWindowCount() int64 {
+	if x != nil {
+		return x.AggregatedWindowCount
+	}
+	return 0
+}
+
+type GetWalletBalanceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWalletBalanceRequest) Reset() {
+	*x = GetWalletBalanceRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWalletBalanceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWalletBalanceRequest) ProtoMessage() {}
+
+func (x *GetWalletBalanceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWalletBalanceRequest.ProtoReflect.Descriptor instead.
+func (*GetWalletBalanceRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{34}
+}
+
+type GetWalletBalanceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BalanceCents  int64                  `protobuf:"varint,1,opt,name=balance_cents,json=balanceCents,proto3" json:"balance_cents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWalletBalanceResponse) Reset() {
+	*x = GetWalletBalanceResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWalletBalanceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWalletBalanceResponse) ProtoMessage() {}
+
+func (x *GetWalletBalanceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWalletBalanceResponse.ProtoReflect.Descriptor instead.
+func (*GetWalletBalanceResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *GetWalletBalanceResponse) GetBalanceCents() int64 {
+	if x != nil {
+		return x.BalanceCents
+	}
+	return 0
+}
+
+type RechargeWalletRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	AmountCents    int64                  `protobuf:"varint,1,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RechargeWalletRequest) Reset() {
+	*x = RechargeWalletRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RechargeWalletRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RechargeWalletRequest) ProtoMessage() {}
+
+func (x *RechargeWalletRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RechargeWalletRequest.ProtoReflect.Descriptor instead.
+func (*RechargeWalletRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *RechargeWalletRequest) GetAmountCents() int64 {
+	if x != nil {
+		return x.AmountCents
+	}
+	return 0
+}
+
+func (x *RechargeWalletRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type RechargeWalletResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BalanceCents  int64                  `protobuf:"varint,1,opt,name=balance_cents,json=balanceCents,proto3" json:"balance_cents,omitempty"`
+	Deduplicated  bool                   `protobuf:"varint,2,opt,name=deduplicated,proto3" json:"deduplicated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RechargeWalletResponse) Reset() {
+	*x = RechargeWalletResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RechargeWalletResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RechargeWalletResponse) ProtoMessage() {}
+
+func (x *RechargeWalletResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RechargeWalletResponse.ProtoReflect.Descriptor instead.
+func (*RechargeWalletResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *RechargeWalletResponse) GetBalanceCents() int64 {
+	if x != nil {
+		return x.BalanceCents
+	}
+	return 0
+}
+
+func (x *RechargeWalletResponse) GetDeduplicated() bool {
+	if x != nil {
+		return x.Deduplicated
+	}
+	return false
+}
+
+type GetRoomContributionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRoomContributionsRequest) Reset() {
+	*x = GetRoomContributionsRequest{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRoomContributionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRoomContributionsRequest) ProtoMessage() {}
+
+func (x *GetRoomContributionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRoomContributionsRequest.ProtoReflect.Descriptor instead.
+func (*GetRoomContributionsRequest) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *GetRoomContributionsRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *GetRoomContributionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type GetRoomContributionsResponse struct {
+	state         protoimpl.MessageState  `protogen:"open.v1"`
+	Entries       []*v15.RoomContribution `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRoomContributionsResponse) Reset() {
+	*x = GetRoomContributionsResponse{}
+	mi := &file_bff_web_v1_bff_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRoomContributionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRoomContributionsResponse) ProtoMessage() {}
+
+func (x *GetRoomContributionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_bff_web_v1_bff_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRoomContributionsResponse.ProtoReflect.Descriptor instead.
+func (*GetRoomContributionsResponse) Descriptor() ([]byte, []int) {
+	return file_bff_web_v1_bff_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *GetRoomContributionsResponse) GetEntries() []*v15.RoomContribution {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 var File_bff_web_v1_bff_proto protoreflect.FileDescriptor
 
 const file_bff_web_v1_bff_proto_rawDesc = "" +
@@ -2166,7 +2542,26 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"\x10SendGiftResponse\x12\x1b\n" +
 	"\tledger_id\x18\x01 \x01(\tR\bledgerId\x126\n" +
 	"\x17remaining_balance_cents\x18\x02 \x01(\x03R\x15remainingBalanceCents\x12\"\n" +
-	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated2\x9b\x11\n" +
+	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated\"@\n" +
+	"\x0fSendLikeRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
+	"\x05count\x18\x02 \x01(\x05R\x05count\"J\n" +
+	"\x10SendLikeResponse\x126\n" +
+	"\x17aggregated_window_count\x18\x01 \x01(\x03R\x15aggregatedWindowCount\"\x19\n" +
+	"\x17GetWalletBalanceRequest\"?\n" +
+	"\x18GetWalletBalanceResponse\x12#\n" +
+	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\"c\n" +
+	"\x15RechargeWalletRequest\x12!\n" +
+	"\famount_cents\x18\x01 \x01(\x03R\vamountCents\x12'\n" +
+	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\"a\n" +
+	"\x16RechargeWalletResponse\x12#\n" +
+	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\x12\"\n" +
+	"\fdeduplicated\x18\x02 \x01(\bR\fdeduplicated\"L\n" +
+	"\x1bGetRoomContributionsRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"W\n" +
+	"\x1cGetRoomContributionsResponse\x127\n" +
+	"\aentries\x18\x01 \x03(\v2\x1d.interact.v1.RoomContributionR\aentries2\xc0\x15\n" +
 	"\rBffWebService\x12z\n" +
 	"\x0fCreateVodUpload\x12\".bff.web.v1.CreateVodUploadRequest\x1a#.bff.web.v1.CreateVodUploadResponse\"\x1e\x82\xd3\xe4\x93\x02\x18:\x01*\"\x13/api/v1/vod/uploads\x12\x93\x01\n" +
 	"\x11CompleteVodUpload\x12$.bff.web.v1.CompleteVodUploadRequest\x1a%.bff.web.v1.CompleteVodUploadResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/vod/videos/{video_id}/complete\x12\x99\x01\n" +
@@ -2183,7 +2578,11 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"\rEnterLiveRoom\x12 .bff.web.v1.EnterLiveRoomRequest\x1a!.bff.web.v1.EnterLiveRoomResponse\"*\x82\xd3\xe4\x93\x02$\x12\"/api/v1/live/rooms/{room_id}/enter\x12\x85\x01\n" +
 	"\vJoinLinkMic\x12\x1e.bff.web.v1.JoinLinkMicRequest\x1a\x1f.bff.web.v1.JoinLinkMicResponse\"5\x82\xd3\xe4\x93\x02/:\x01*\"*/api/v1/live/rooms/{room_id}/link-mic/join\x12\x83\x01\n" +
 	"\vSendDanmaku\x12\x1e.bff.web.v1.SendDanmakuRequest\x1a\x1f.bff.web.v1.SendDanmakuResponse\"3\x82\xd3\xe4\x93\x02-:\x01*\"(/api/v1/interact/rooms/{room_id}/danmaku\x12x\n" +
-	"\bSendGift\x12\x1b.bff.web.v1.SendGiftRequest\x1a\x1c.bff.web.v1.SendGiftResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/interact/rooms/{room_id}/giftsB\xa1\x01\n" +
+	"\bSendGift\x12\x1b.bff.web.v1.SendGiftRequest\x1a\x1c.bff.web.v1.SendGiftResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/interact/rooms/{room_id}/gifts\x12x\n" +
+	"\bSendLike\x12\x1b.bff.web.v1.SendLikeRequest\x1a\x1c.bff.web.v1.SendLikeResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/api/v1/interact/rooms/{room_id}/likes\x12~\n" +
+	"\x10GetWalletBalance\x12#.bff.web.v1.GetWalletBalanceRequest\x1a$.bff.web.v1.GetWalletBalanceResponse\"\x1f\x82\xd3\xe4\x93\x02\x19\x12\x17/api/v1/interact/wallet\x12\x84\x01\n" +
+	"\x0eRechargeWallet\x12!.bff.web.v1.RechargeWalletRequest\x1a\".bff.web.v1.RechargeWalletResponse\"+\x82\xd3\xe4\x93\x02%:\x01*\" /api/v1/interact/wallet/recharge\x12\xa1\x01\n" +
+	"\x14GetRoomContributions\x12'.bff.web.v1.GetRoomContributionsRequest\x1a(.bff.web.v1.GetRoomContributionsResponse\"6\x82\xd3\xe4\x93\x020\x12./api/v1/interact/rooms/{room_id}/contributionsB\xa1\x01\n" +
 	"\x0ecom.bff.web.v1B\bBffProtoP\x01Z;github.com/media-project/media-project/api/bff/web/v1;webv1\xa2\x02\x03BWX\xaa\x02\n" +
 	"Bff.Web.V1\xca\x02\n" +
 	"Bff\\Web\\V1\xe2\x02\x16Bff\\Web\\V1\\GPBMetadata\xea\x02\fBff::Web::V1b\x06proto3"
@@ -2200,7 +2599,7 @@ func file_bff_web_v1_bff_proto_rawDescGZIP() []byte {
 	return file_bff_web_v1_bff_proto_rawDescData
 }
 
-var file_bff_web_v1_bff_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
+var file_bff_web_v1_bff_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
 var file_bff_web_v1_bff_proto_goTypes = []any{
 	(*CreateVodUploadRequest)(nil),        // 0: bff.web.v1.CreateVodUploadRequest
 	(*CreateVodUploadResponse)(nil),       // 1: bff.web.v1.CreateVodUploadResponse
@@ -2234,79 +2633,97 @@ var file_bff_web_v1_bff_proto_goTypes = []any{
 	(*SendDanmakuResponse)(nil),           // 29: bff.web.v1.SendDanmakuResponse
 	(*SendGiftRequest)(nil),               // 30: bff.web.v1.SendGiftRequest
 	(*SendGiftResponse)(nil),              // 31: bff.web.v1.SendGiftResponse
-	(*v1.UploadedPart)(nil),               // 32: vod.v1.UploadedPart
-	(v1.VideoStatus)(0),                   // 33: vod.v1.VideoStatus
-	(*v1.SignedUploadPart)(nil),           // 34: vod.v1.SignedUploadPart
-	(*v1.VideoAsset)(nil),                 // 35: vod.v1.VideoAsset
-	(*v11.SignedStreamLine)(nil),          // 36: gslb.v1.SignedStreamLine
-	(*v12.IssuePlayTokenResponse)(nil),    // 37: drm.v1.IssuePlayTokenResponse
-	(*v13.PageRequest)(nil),               // 38: common.v1.PageRequest
-	(*v13.PageResponse)(nil),              // 39: common.v1.PageResponse
-	(*v1.WatchHistoryItem)(nil),           // 40: vod.v1.WatchHistoryItem
-	(*v14.LiveRoom)(nil),                  // 41: live.v1.LiveRoom
-	(*v15.IssueWsTokenResponse)(nil),      // 42: interact.v1.IssueWsTokenResponse
-	(*v13.MediaProfile)(nil),              // 43: common.v1.MediaProfile
+	(*SendLikeRequest)(nil),               // 32: bff.web.v1.SendLikeRequest
+	(*SendLikeResponse)(nil),              // 33: bff.web.v1.SendLikeResponse
+	(*GetWalletBalanceRequest)(nil),       // 34: bff.web.v1.GetWalletBalanceRequest
+	(*GetWalletBalanceResponse)(nil),      // 35: bff.web.v1.GetWalletBalanceResponse
+	(*RechargeWalletRequest)(nil),         // 36: bff.web.v1.RechargeWalletRequest
+	(*RechargeWalletResponse)(nil),        // 37: bff.web.v1.RechargeWalletResponse
+	(*GetRoomContributionsRequest)(nil),   // 38: bff.web.v1.GetRoomContributionsRequest
+	(*GetRoomContributionsResponse)(nil),  // 39: bff.web.v1.GetRoomContributionsResponse
+	(*v1.UploadedPart)(nil),               // 40: vod.v1.UploadedPart
+	(v1.VideoStatus)(0),                   // 41: vod.v1.VideoStatus
+	(*v1.SignedUploadPart)(nil),           // 42: vod.v1.SignedUploadPart
+	(*v1.VideoAsset)(nil),                 // 43: vod.v1.VideoAsset
+	(*v11.SignedStreamLine)(nil),          // 44: gslb.v1.SignedStreamLine
+	(*v12.IssuePlayTokenResponse)(nil),    // 45: drm.v1.IssuePlayTokenResponse
+	(*v13.PageRequest)(nil),               // 46: common.v1.PageRequest
+	(*v13.PageResponse)(nil),              // 47: common.v1.PageResponse
+	(*v1.WatchHistoryItem)(nil),           // 48: vod.v1.WatchHistoryItem
+	(*v14.LiveRoom)(nil),                  // 49: live.v1.LiveRoom
+	(*v15.IssueWsTokenResponse)(nil),      // 50: interact.v1.IssueWsTokenResponse
+	(*v13.MediaProfile)(nil),              // 51: common.v1.MediaProfile
+	(*v15.RoomContribution)(nil),          // 52: interact.v1.RoomContribution
 }
 var file_bff_web_v1_bff_proto_depIdxs = []int32{
-	32, // 0: bff.web.v1.CreateVodUploadResponse.uploaded_parts:type_name -> vod.v1.UploadedPart
-	32, // 1: bff.web.v1.CompleteVodUploadRequest.parts:type_name -> vod.v1.UploadedPart
-	33, // 2: bff.web.v1.CompleteVodUploadResponse.status:type_name -> vod.v1.VideoStatus
-	34, // 3: bff.web.v1.SignVodUploadPartsResponse.parts:type_name -> vod.v1.SignedUploadPart
-	32, // 4: bff.web.v1.ListVodUploadPartsResponse.parts:type_name -> vod.v1.UploadedPart
-	35, // 5: bff.web.v1.GetVodPlaybackResponse.video:type_name -> vod.v1.VideoAsset
-	36, // 6: bff.web.v1.GetVodPlaybackResponse.dash_lines:type_name -> gslb.v1.SignedStreamLine
-	36, // 7: bff.web.v1.GetVodPlaybackResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
-	37, // 8: bff.web.v1.GetVodPlaybackResponse.drm:type_name -> drm.v1.IssuePlayTokenResponse
-	38, // 9: bff.web.v1.ListVodVideosRequest.page:type_name -> common.v1.PageRequest
-	35, // 10: bff.web.v1.ListVodVideosResponse.videos:type_name -> vod.v1.VideoAsset
-	39, // 11: bff.web.v1.ListVodVideosResponse.page:type_name -> common.v1.PageResponse
-	40, // 12: bff.web.v1.RecordVodWatchHistoryResponse.item:type_name -> vod.v1.WatchHistoryItem
-	38, // 13: bff.web.v1.ListVodWatchHistoryRequest.page:type_name -> common.v1.PageRequest
-	40, // 14: bff.web.v1.ListVodWatchHistoryResponse.items:type_name -> vod.v1.WatchHistoryItem
-	39, // 15: bff.web.v1.ListVodWatchHistoryResponse.page:type_name -> common.v1.PageResponse
-	41, // 16: bff.web.v1.CreateLiveRoomResponse.room:type_name -> live.v1.LiveRoom
-	41, // 17: bff.web.v1.EnterLiveRoomResponse.room:type_name -> live.v1.LiveRoom
-	36, // 18: bff.web.v1.EnterLiveRoomResponse.flv_lines:type_name -> gslb.v1.SignedStreamLine
-	36, // 19: bff.web.v1.EnterLiveRoomResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
-	42, // 20: bff.web.v1.EnterLiveRoomResponse.ws:type_name -> interact.v1.IssueWsTokenResponse
-	43, // 21: bff.web.v1.EnterLiveRoomResponse.abr_profiles:type_name -> common.v1.MediaProfile
-	0,  // 22: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
-	2,  // 23: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
-	4,  // 24: bff.web.v1.BffWebService.SignVodUploadParts:input_type -> bff.web.v1.SignVodUploadPartsRequest
-	6,  // 25: bff.web.v1.BffWebService.ListVodUploadParts:input_type -> bff.web.v1.ListVodUploadPartsRequest
-	8,  // 26: bff.web.v1.BffWebService.AbortVodUpload:input_type -> bff.web.v1.AbortVodUploadRequest
-	10, // 27: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
-	12, // 28: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
-	14, // 29: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
-	16, // 30: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
-	18, // 31: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
-	20, // 32: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
-	22, // 33: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
-	24, // 34: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
-	26, // 35: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
-	28, // 36: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
-	30, // 37: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
-	1,  // 38: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
-	3,  // 39: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
-	5,  // 40: bff.web.v1.BffWebService.SignVodUploadParts:output_type -> bff.web.v1.SignVodUploadPartsResponse
-	7,  // 41: bff.web.v1.BffWebService.ListVodUploadParts:output_type -> bff.web.v1.ListVodUploadPartsResponse
-	9,  // 42: bff.web.v1.BffWebService.AbortVodUpload:output_type -> bff.web.v1.AbortVodUploadResponse
-	11, // 43: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
-	13, // 44: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
-	15, // 45: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
-	17, // 46: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
-	19, // 47: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
-	21, // 48: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
-	23, // 49: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
-	25, // 50: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
-	27, // 51: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
-	29, // 52: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
-	31, // 53: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
-	38, // [38:54] is the sub-list for method output_type
-	22, // [22:38] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	40, // 0: bff.web.v1.CreateVodUploadResponse.uploaded_parts:type_name -> vod.v1.UploadedPart
+	40, // 1: bff.web.v1.CompleteVodUploadRequest.parts:type_name -> vod.v1.UploadedPart
+	41, // 2: bff.web.v1.CompleteVodUploadResponse.status:type_name -> vod.v1.VideoStatus
+	42, // 3: bff.web.v1.SignVodUploadPartsResponse.parts:type_name -> vod.v1.SignedUploadPart
+	40, // 4: bff.web.v1.ListVodUploadPartsResponse.parts:type_name -> vod.v1.UploadedPart
+	43, // 5: bff.web.v1.GetVodPlaybackResponse.video:type_name -> vod.v1.VideoAsset
+	44, // 6: bff.web.v1.GetVodPlaybackResponse.dash_lines:type_name -> gslb.v1.SignedStreamLine
+	44, // 7: bff.web.v1.GetVodPlaybackResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
+	45, // 8: bff.web.v1.GetVodPlaybackResponse.drm:type_name -> drm.v1.IssuePlayTokenResponse
+	46, // 9: bff.web.v1.ListVodVideosRequest.page:type_name -> common.v1.PageRequest
+	43, // 10: bff.web.v1.ListVodVideosResponse.videos:type_name -> vod.v1.VideoAsset
+	47, // 11: bff.web.v1.ListVodVideosResponse.page:type_name -> common.v1.PageResponse
+	48, // 12: bff.web.v1.RecordVodWatchHistoryResponse.item:type_name -> vod.v1.WatchHistoryItem
+	46, // 13: bff.web.v1.ListVodWatchHistoryRequest.page:type_name -> common.v1.PageRequest
+	48, // 14: bff.web.v1.ListVodWatchHistoryResponse.items:type_name -> vod.v1.WatchHistoryItem
+	47, // 15: bff.web.v1.ListVodWatchHistoryResponse.page:type_name -> common.v1.PageResponse
+	49, // 16: bff.web.v1.CreateLiveRoomResponse.room:type_name -> live.v1.LiveRoom
+	49, // 17: bff.web.v1.EnterLiveRoomResponse.room:type_name -> live.v1.LiveRoom
+	44, // 18: bff.web.v1.EnterLiveRoomResponse.flv_lines:type_name -> gslb.v1.SignedStreamLine
+	44, // 19: bff.web.v1.EnterLiveRoomResponse.hls_lines:type_name -> gslb.v1.SignedStreamLine
+	50, // 20: bff.web.v1.EnterLiveRoomResponse.ws:type_name -> interact.v1.IssueWsTokenResponse
+	51, // 21: bff.web.v1.EnterLiveRoomResponse.abr_profiles:type_name -> common.v1.MediaProfile
+	52, // 22: bff.web.v1.GetRoomContributionsResponse.entries:type_name -> interact.v1.RoomContribution
+	0,  // 23: bff.web.v1.BffWebService.CreateVodUpload:input_type -> bff.web.v1.CreateVodUploadRequest
+	2,  // 24: bff.web.v1.BffWebService.CompleteVodUpload:input_type -> bff.web.v1.CompleteVodUploadRequest
+	4,  // 25: bff.web.v1.BffWebService.SignVodUploadParts:input_type -> bff.web.v1.SignVodUploadPartsRequest
+	6,  // 26: bff.web.v1.BffWebService.ListVodUploadParts:input_type -> bff.web.v1.ListVodUploadPartsRequest
+	8,  // 27: bff.web.v1.BffWebService.AbortVodUpload:input_type -> bff.web.v1.AbortVodUploadRequest
+	10, // 28: bff.web.v1.BffWebService.GetVodPlayback:input_type -> bff.web.v1.GetVodPlaybackRequest
+	12, // 29: bff.web.v1.BffWebService.ListVodVideos:input_type -> bff.web.v1.ListVodVideosRequest
+	14, // 30: bff.web.v1.BffWebService.RecordVodWatchHistory:input_type -> bff.web.v1.RecordVodWatchHistoryRequest
+	16, // 31: bff.web.v1.BffWebService.ListVodWatchHistory:input_type -> bff.web.v1.ListVodWatchHistoryRequest
+	18, // 32: bff.web.v1.BffWebService.DeleteVodWatchHistory:input_type -> bff.web.v1.DeleteVodWatchHistoryRequest
+	20, // 33: bff.web.v1.BffWebService.ClearVodWatchHistory:input_type -> bff.web.v1.ClearVodWatchHistoryRequest
+	22, // 34: bff.web.v1.BffWebService.CreateLiveRoom:input_type -> bff.web.v1.CreateLiveRoomRequest
+	24, // 35: bff.web.v1.BffWebService.EnterLiveRoom:input_type -> bff.web.v1.EnterLiveRoomRequest
+	26, // 36: bff.web.v1.BffWebService.JoinLinkMic:input_type -> bff.web.v1.JoinLinkMicRequest
+	28, // 37: bff.web.v1.BffWebService.SendDanmaku:input_type -> bff.web.v1.SendDanmakuRequest
+	30, // 38: bff.web.v1.BffWebService.SendGift:input_type -> bff.web.v1.SendGiftRequest
+	32, // 39: bff.web.v1.BffWebService.SendLike:input_type -> bff.web.v1.SendLikeRequest
+	34, // 40: bff.web.v1.BffWebService.GetWalletBalance:input_type -> bff.web.v1.GetWalletBalanceRequest
+	36, // 41: bff.web.v1.BffWebService.RechargeWallet:input_type -> bff.web.v1.RechargeWalletRequest
+	38, // 42: bff.web.v1.BffWebService.GetRoomContributions:input_type -> bff.web.v1.GetRoomContributionsRequest
+	1,  // 43: bff.web.v1.BffWebService.CreateVodUpload:output_type -> bff.web.v1.CreateVodUploadResponse
+	3,  // 44: bff.web.v1.BffWebService.CompleteVodUpload:output_type -> bff.web.v1.CompleteVodUploadResponse
+	5,  // 45: bff.web.v1.BffWebService.SignVodUploadParts:output_type -> bff.web.v1.SignVodUploadPartsResponse
+	7,  // 46: bff.web.v1.BffWebService.ListVodUploadParts:output_type -> bff.web.v1.ListVodUploadPartsResponse
+	9,  // 47: bff.web.v1.BffWebService.AbortVodUpload:output_type -> bff.web.v1.AbortVodUploadResponse
+	11, // 48: bff.web.v1.BffWebService.GetVodPlayback:output_type -> bff.web.v1.GetVodPlaybackResponse
+	13, // 49: bff.web.v1.BffWebService.ListVodVideos:output_type -> bff.web.v1.ListVodVideosResponse
+	15, // 50: bff.web.v1.BffWebService.RecordVodWatchHistory:output_type -> bff.web.v1.RecordVodWatchHistoryResponse
+	17, // 51: bff.web.v1.BffWebService.ListVodWatchHistory:output_type -> bff.web.v1.ListVodWatchHistoryResponse
+	19, // 52: bff.web.v1.BffWebService.DeleteVodWatchHistory:output_type -> bff.web.v1.DeleteVodWatchHistoryResponse
+	21, // 53: bff.web.v1.BffWebService.ClearVodWatchHistory:output_type -> bff.web.v1.ClearVodWatchHistoryResponse
+	23, // 54: bff.web.v1.BffWebService.CreateLiveRoom:output_type -> bff.web.v1.CreateLiveRoomResponse
+	25, // 55: bff.web.v1.BffWebService.EnterLiveRoom:output_type -> bff.web.v1.EnterLiveRoomResponse
+	27, // 56: bff.web.v1.BffWebService.JoinLinkMic:output_type -> bff.web.v1.JoinLinkMicResponse
+	29, // 57: bff.web.v1.BffWebService.SendDanmaku:output_type -> bff.web.v1.SendDanmakuResponse
+	31, // 58: bff.web.v1.BffWebService.SendGift:output_type -> bff.web.v1.SendGiftResponse
+	33, // 59: bff.web.v1.BffWebService.SendLike:output_type -> bff.web.v1.SendLikeResponse
+	35, // 60: bff.web.v1.BffWebService.GetWalletBalance:output_type -> bff.web.v1.GetWalletBalanceResponse
+	37, // 61: bff.web.v1.BffWebService.RechargeWallet:output_type -> bff.web.v1.RechargeWalletResponse
+	39, // 62: bff.web.v1.BffWebService.GetRoomContributions:output_type -> bff.web.v1.GetRoomContributionsResponse
+	43, // [43:63] is the sub-list for method output_type
+	23, // [23:43] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_bff_web_v1_bff_proto_init() }
@@ -2320,7 +2737,7 @@ func file_bff_web_v1_bff_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_bff_web_v1_bff_proto_rawDesc), len(file_bff_web_v1_bff_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   32,
+			NumMessages:   40,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

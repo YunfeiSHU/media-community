@@ -24,6 +24,9 @@ const (
 	InteractService_SendLike_FullMethodName             = "/interact.v1.InteractService/SendLike"
 	InteractService_SendGift_FullMethodName             = "/interact.v1.InteractService/SendGift"
 	InteractService_BroadcastSystemEvent_FullMethodName = "/interact.v1.InteractService/BroadcastSystemEvent"
+	InteractService_GetWalletBalance_FullMethodName     = "/interact.v1.InteractService/GetWalletBalance"
+	InteractService_RechargeWallet_FullMethodName       = "/interact.v1.InteractService/RechargeWallet"
+	InteractService_GetRoomContributions_FullMethodName = "/interact.v1.InteractService/GetRoomContributions"
 )
 
 // InteractServiceClient is the client API for InteractService service.
@@ -35,6 +38,9 @@ type InteractServiceClient interface {
 	SendLike(ctx context.Context, in *SendLikeRequest, opts ...grpc.CallOption) (*SendLikeResponse, error)
 	SendGift(ctx context.Context, in *SendGiftRequest, opts ...grpc.CallOption) (*SendGiftResponse, error)
 	BroadcastSystemEvent(ctx context.Context, in *BroadcastSystemEventRequest, opts ...grpc.CallOption) (*BroadcastSystemEventResponse, error)
+	GetWalletBalance(ctx context.Context, in *GetWalletBalanceRequest, opts ...grpc.CallOption) (*GetWalletBalanceResponse, error)
+	RechargeWallet(ctx context.Context, in *RechargeWalletRequest, opts ...grpc.CallOption) (*RechargeWalletResponse, error)
+	GetRoomContributions(ctx context.Context, in *GetRoomContributionsRequest, opts ...grpc.CallOption) (*GetRoomContributionsResponse, error)
 }
 
 type interactServiceClient struct {
@@ -95,6 +101,36 @@ func (c *interactServiceClient) BroadcastSystemEvent(ctx context.Context, in *Br
 	return out, nil
 }
 
+func (c *interactServiceClient) GetWalletBalance(ctx context.Context, in *GetWalletBalanceRequest, opts ...grpc.CallOption) (*GetWalletBalanceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWalletBalanceResponse)
+	err := c.cc.Invoke(ctx, InteractService_GetWalletBalance_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *interactServiceClient) RechargeWallet(ctx context.Context, in *RechargeWalletRequest, opts ...grpc.CallOption) (*RechargeWalletResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RechargeWalletResponse)
+	err := c.cc.Invoke(ctx, InteractService_RechargeWallet_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *interactServiceClient) GetRoomContributions(ctx context.Context, in *GetRoomContributionsRequest, opts ...grpc.CallOption) (*GetRoomContributionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRoomContributionsResponse)
+	err := c.cc.Invoke(ctx, InteractService_GetRoomContributions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InteractServiceServer is the server API for InteractService service.
 // All implementations must embed UnimplementedInteractServiceServer
 // for forward compatibility.
@@ -104,6 +140,9 @@ type InteractServiceServer interface {
 	SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
 	BroadcastSystemEvent(context.Context, *BroadcastSystemEventRequest) (*BroadcastSystemEventResponse, error)
+	GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error)
+	RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error)
+	GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error)
 	mustEmbedUnimplementedInteractServiceServer()
 }
 
@@ -128,6 +167,15 @@ func (UnimplementedInteractServiceServer) SendGift(context.Context, *SendGiftReq
 }
 func (UnimplementedInteractServiceServer) BroadcastSystemEvent(context.Context, *BroadcastSystemEventRequest) (*BroadcastSystemEventResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BroadcastSystemEvent not implemented")
+}
+func (UnimplementedInteractServiceServer) GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetWalletBalance not implemented")
+}
+func (UnimplementedInteractServiceServer) RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RechargeWallet not implemented")
+}
+func (UnimplementedInteractServiceServer) GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetRoomContributions not implemented")
 }
 func (UnimplementedInteractServiceServer) mustEmbedUnimplementedInteractServiceServer() {}
 func (UnimplementedInteractServiceServer) testEmbeddedByValue()                         {}
@@ -240,6 +288,60 @@ func _InteractService_BroadcastSystemEvent_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InteractService_GetWalletBalance_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetWalletBalanceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InteractServiceServer).GetWalletBalance(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InteractService_GetWalletBalance_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InteractServiceServer).GetWalletBalance(ctx, req.(*GetWalletBalanceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InteractService_RechargeWallet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RechargeWalletRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InteractServiceServer).RechargeWallet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InteractService_RechargeWallet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InteractServiceServer).RechargeWallet(ctx, req.(*RechargeWalletRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InteractService_GetRoomContributions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRoomContributionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InteractServiceServer).GetRoomContributions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InteractService_GetRoomContributions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InteractServiceServer).GetRoomContributions(ctx, req.(*GetRoomContributionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InteractService_ServiceDesc is the grpc.ServiceDesc for InteractService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -266,6 +368,18 @@ var InteractService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BroadcastSystemEvent",
 			Handler:    _InteractService_BroadcastSystemEvent_Handler,
+		},
+		{
+			MethodName: "GetWalletBalance",
+			Handler:    _InteractService_GetWalletBalance_Handler,
+		},
+		{
+			MethodName: "RechargeWallet",
+			Handler:    _InteractService_RechargeWallet_Handler,
+		},
+		{
+			MethodName: "GetRoomContributions",
+			Handler:    _InteractService_GetRoomContributions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

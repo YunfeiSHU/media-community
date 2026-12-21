@@ -33,12 +33,13 @@ type InteractConfig struct {
 // InteractUsecase orchestrates WSS token issuance, danmaku throttling/broadcast,
 // aggregated likes, strong-consistency gifts and system events.
 type InteractUsecase struct {
-	wallet     WalletEngine
-	kafka      KafkaProducer
-	publisher  centrifugo.Publisher
-	aggregator *LikeAggregator
-	danmaku    *DanmakuLimiter
-	cfg        InteractConfig
+	wallet        WalletEngine
+	kafka         KafkaProducer
+	publisher     centrifugo.Publisher
+	aggregator    *LikeAggregator
+	danmaku       *DanmakuLimiter
+	contributions ContributionStore
+	cfg           InteractConfig
 
 	policyMu sync.RWMutex
 	policy   InteractPolicy
@@ -88,6 +89,7 @@ func NewInteractUsecase(
 		publisher:          publisher,
 		aggregator:         aggregator,
 		danmaku:            NewDanmakuLimiter(DefaultDanmakuMaxPerSec),
+		contributions:      NewMemoryContributionStore(),
 		cfg:                cfg,
 		policy:             DefaultInteractPolicy(),
 		moderator:          moderation.NewTrieFilter(nil),
@@ -102,6 +104,14 @@ func NewInteractUsecase(
 		}
 	}
 	return uc, nil
+}
+
+// WithContributionStore overrides the optional gift contribution store.
+func (uc *InteractUsecase) WithContributionStore(store ContributionStore) *InteractUsecase {
+	if store != nil {
+		uc.contributions = store
+	}
+	return uc
 }
 
 func (uc *InteractUsecase) handlePolicyUpdate(raw []byte) error {

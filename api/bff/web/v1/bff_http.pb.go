@@ -26,14 +26,18 @@ const OperationBffWebServiceCreateLiveRoom = "/bff.web.v1.BffWebService/CreateLi
 const OperationBffWebServiceCreateVodUpload = "/bff.web.v1.BffWebService/CreateVodUpload"
 const OperationBffWebServiceDeleteVodWatchHistory = "/bff.web.v1.BffWebService/DeleteVodWatchHistory"
 const OperationBffWebServiceEnterLiveRoom = "/bff.web.v1.BffWebService/EnterLiveRoom"
+const OperationBffWebServiceGetRoomContributions = "/bff.web.v1.BffWebService/GetRoomContributions"
 const OperationBffWebServiceGetVodPlayback = "/bff.web.v1.BffWebService/GetVodPlayback"
+const OperationBffWebServiceGetWalletBalance = "/bff.web.v1.BffWebService/GetWalletBalance"
 const OperationBffWebServiceJoinLinkMic = "/bff.web.v1.BffWebService/JoinLinkMic"
 const OperationBffWebServiceListVodUploadParts = "/bff.web.v1.BffWebService/ListVodUploadParts"
 const OperationBffWebServiceListVodVideos = "/bff.web.v1.BffWebService/ListVodVideos"
 const OperationBffWebServiceListVodWatchHistory = "/bff.web.v1.BffWebService/ListVodWatchHistory"
+const OperationBffWebServiceRechargeWallet = "/bff.web.v1.BffWebService/RechargeWallet"
 const OperationBffWebServiceRecordVodWatchHistory = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
 const OperationBffWebServiceSendDanmaku = "/bff.web.v1.BffWebService/SendDanmaku"
 const OperationBffWebServiceSendGift = "/bff.web.v1.BffWebService/SendGift"
+const OperationBffWebServiceSendLike = "/bff.web.v1.BffWebService/SendLike"
 const OperationBffWebServiceSignVodUploadParts = "/bff.web.v1.BffWebService/SignVodUploadParts"
 
 type BffWebServiceHTTPServer interface {
@@ -44,14 +48,18 @@ type BffWebServiceHTTPServer interface {
 	CreateVodUpload(context.Context, *CreateVodUploadRequest) (*CreateVodUploadResponse, error)
 	DeleteVodWatchHistory(context.Context, *DeleteVodWatchHistoryRequest) (*DeleteVodWatchHistoryResponse, error)
 	EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error)
+	GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error)
 	GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error)
+	GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
 	ListVodUploadParts(context.Context, *ListVodUploadPartsRequest) (*ListVodUploadPartsResponse, error)
 	ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error)
 	ListVodWatchHistory(context.Context, *ListVodWatchHistoryRequest) (*ListVodWatchHistoryResponse, error)
+	RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error)
 	RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error)
 	SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
+	SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error)
 	SignVodUploadParts(context.Context, *SignVodUploadPartsRequest) (*SignVodUploadPartsResponse, error)
 }
 
@@ -73,6 +81,10 @@ func RegisterBffWebServiceHTTPServer(s *http.Server, srv BffWebServiceHTTPServer
 	r.POST("/api/v1/live/rooms/{room_id}/link-mic/join", _BffWebService_JoinLinkMic0_HTTP_Handler(srv))
 	r.POST("/api/v1/interact/rooms/{room_id}/danmaku", _BffWebService_SendDanmaku0_HTTP_Handler(srv))
 	r.POST("/api/v1/interact/rooms/{room_id}/gifts", _BffWebService_SendGift0_HTTP_Handler(srv))
+	r.POST("/api/v1/interact/rooms/{room_id}/likes", _BffWebService_SendLike0_HTTP_Handler(srv))
+	r.GET("/api/v1/interact/wallet", _BffWebService_GetWalletBalance0_HTTP_Handler(srv))
+	r.POST("/api/v1/interact/wallet/recharge", _BffWebService_RechargeWallet0_HTTP_Handler(srv))
+	r.GET("/api/v1/interact/rooms/{room_id}/contributions", _BffWebService_GetRoomContributions0_HTTP_Handler(srv))
 }
 
 func _BffWebService_CreateVodUpload0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
@@ -439,6 +451,94 @@ func _BffWebService_SendGift0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx
 	}
 }
 
+func _BffWebService_SendLike0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in SendLikeRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceSendLike)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.SendLike(ctx, req.(*SendLikeRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*SendLikeResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_GetWalletBalance0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in GetWalletBalanceRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceGetWalletBalance)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.GetWalletBalance(ctx, req.(*GetWalletBalanceRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*GetWalletBalanceResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_RechargeWallet0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in RechargeWalletRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceRechargeWallet)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.RechargeWallet(ctx, req.(*RechargeWalletRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*RechargeWalletResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_GetRoomContributions0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in GetRoomContributionsRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceGetRoomContributions)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.GetRoomContributions(ctx, req.(*GetRoomContributionsRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*GetRoomContributionsResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
 type BffWebServiceHTTPClient interface {
 	AbortVodUpload(ctx context.Context, req *AbortVodUploadRequest, opts ...http.CallOption) (rsp *AbortVodUploadResponse, err error)
 	ClearVodWatchHistory(ctx context.Context, req *ClearVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ClearVodWatchHistoryResponse, err error)
@@ -447,14 +547,18 @@ type BffWebServiceHTTPClient interface {
 	CreateVodUpload(ctx context.Context, req *CreateVodUploadRequest, opts ...http.CallOption) (rsp *CreateVodUploadResponse, err error)
 	DeleteVodWatchHistory(ctx context.Context, req *DeleteVodWatchHistoryRequest, opts ...http.CallOption) (rsp *DeleteVodWatchHistoryResponse, err error)
 	EnterLiveRoom(ctx context.Context, req *EnterLiveRoomRequest, opts ...http.CallOption) (rsp *EnterLiveRoomResponse, err error)
+	GetRoomContributions(ctx context.Context, req *GetRoomContributionsRequest, opts ...http.CallOption) (rsp *GetRoomContributionsResponse, err error)
 	GetVodPlayback(ctx context.Context, req *GetVodPlaybackRequest, opts ...http.CallOption) (rsp *GetVodPlaybackResponse, err error)
+	GetWalletBalance(ctx context.Context, req *GetWalletBalanceRequest, opts ...http.CallOption) (rsp *GetWalletBalanceResponse, err error)
 	JoinLinkMic(ctx context.Context, req *JoinLinkMicRequest, opts ...http.CallOption) (rsp *JoinLinkMicResponse, err error)
 	ListVodUploadParts(ctx context.Context, req *ListVodUploadPartsRequest, opts ...http.CallOption) (rsp *ListVodUploadPartsResponse, err error)
 	ListVodVideos(ctx context.Context, req *ListVodVideosRequest, opts ...http.CallOption) (rsp *ListVodVideosResponse, err error)
 	ListVodWatchHistory(ctx context.Context, req *ListVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ListVodWatchHistoryResponse, err error)
+	RechargeWallet(ctx context.Context, req *RechargeWalletRequest, opts ...http.CallOption) (rsp *RechargeWalletResponse, err error)
 	RecordVodWatchHistory(ctx context.Context, req *RecordVodWatchHistoryRequest, opts ...http.CallOption) (rsp *RecordVodWatchHistoryResponse, err error)
 	SendDanmaku(ctx context.Context, req *SendDanmakuRequest, opts ...http.CallOption) (rsp *SendDanmakuResponse, err error)
 	SendGift(ctx context.Context, req *SendGiftRequest, opts ...http.CallOption) (rsp *SendGiftResponse, err error)
+	SendLike(ctx context.Context, req *SendLikeRequest, opts ...http.CallOption) (rsp *SendLikeResponse, err error)
 	SignVodUploadParts(ctx context.Context, req *SignVodUploadPartsRequest, opts ...http.CallOption) (rsp *SignVodUploadPartsResponse, err error)
 }
 
@@ -557,11 +661,37 @@ func (c *BffWebServiceHTTPClientImpl) EnterLiveRoom(ctx context.Context, in *Ent
 	return &out, nil
 }
 
+func (c *BffWebServiceHTTPClientImpl) GetRoomContributions(ctx context.Context, in *GetRoomContributionsRequest, opts ...http.CallOption) (*GetRoomContributionsResponse, error) {
+	var out GetRoomContributionsResponse
+	pattern := "/api/v1/interact/rooms/{room_id}/contributions"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationBffWebServiceGetRoomContributions))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *BffWebServiceHTTPClientImpl) GetVodPlayback(ctx context.Context, in *GetVodPlaybackRequest, opts ...http.CallOption) (*GetVodPlaybackResponse, error) {
 	var out GetVodPlaybackResponse
 	pattern := "/api/v1/vod/videos/{video_id}/playback"
 	path := binding.EncodeURL(pattern, in, true)
 	opts = append(opts, http.Operation(OperationBffWebServiceGetVodPlayback))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) GetWalletBalance(ctx context.Context, in *GetWalletBalanceRequest, opts ...http.CallOption) (*GetWalletBalanceResponse, error) {
+	var out GetWalletBalanceResponse
+	pattern := "/api/v1/interact/wallet"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationBffWebServiceGetWalletBalance))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
 	if err != nil {
@@ -622,6 +752,19 @@ func (c *BffWebServiceHTTPClientImpl) ListVodWatchHistory(ctx context.Context, i
 	return &out, nil
 }
 
+func (c *BffWebServiceHTTPClientImpl) RechargeWallet(ctx context.Context, in *RechargeWalletRequest, opts ...http.CallOption) (*RechargeWalletResponse, error) {
+	var out RechargeWalletResponse
+	pattern := "/api/v1/interact/wallet/recharge"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceRechargeWallet))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *BffWebServiceHTTPClientImpl) RecordVodWatchHistory(ctx context.Context, in *RecordVodWatchHistoryRequest, opts ...http.CallOption) (*RecordVodWatchHistoryResponse, error) {
 	var out RecordVodWatchHistoryResponse
 	pattern := "/api/v1/vod/history/{video_id}"
@@ -653,6 +796,19 @@ func (c *BffWebServiceHTTPClientImpl) SendGift(ctx context.Context, in *SendGift
 	pattern := "/api/v1/interact/rooms/{room_id}/gifts"
 	path := binding.EncodeURL(pattern, in, false)
 	opts = append(opts, http.Operation(OperationBffWebServiceSendGift))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) SendLike(ctx context.Context, in *SendLikeRequest, opts ...http.CallOption) (*SendLikeResponse, error) {
+	var out SendLikeResponse
+	pattern := "/api/v1/interact/rooms/{room_id}/likes"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceSendLike))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
 	if err != nil {

@@ -10,6 +10,7 @@ import {
   parseSrsStreamsResponse,
   pickActiveRoomStream,
   srsStreamToLiveRoom,
+  srsViewerCount,
 } from '../lib/srsStreams.ts';
 
 const SAMPLE_PAYLOAD = {
@@ -24,6 +25,7 @@ const SAMPLE_PAYLOAD = {
       live_ms: 1797520026588,
       recv_bytes: 58539161,
       kbps: { recv_30s: 2833, send_30s: 0 },
+      clients: 11,
       publish: { active: true, cid: 'cid-1' },
       video: { codec: 'H264', width: 1920, height: 1080 },
       audio: { codec: 'AAC' },
@@ -62,10 +64,26 @@ test('parseSrsStreamsResponse keeps active streams with bitrate/resolution metad
   assert.equal(streams[0]?.height, 1080);
   assert.equal(streams[0]?.videoCodec, 'H264');
   assert.equal(streams[0]?.roomId, 'room_75fee3fa2e32');
+  assert.equal(streams[0]?.clients, 11);
   assert.equal(streams[1]?.audioCodec, '');
+  assert.equal(streams[1]?.clients, 0);
   assert.equal(formatSrsStreamMeta(streams[0]!), '1920×1080 · 2833 kbps · H264');
   assert.deepEqual(parseSrsStreamsResponse(null), []);
   assert.deepEqual(parseSrsStreamsResponse({ code: 0, streams: 'bad' }), []);
+});
+
+test('srsViewerCount subtracts the active publisher and clamps at zero', () => {
+  const streams = parseSrsStreamsResponse(SAMPLE_PAYLOAD);
+  assert.equal(srsViewerCount(streams[0]), 10);
+  assert.equal(
+    srsViewerCount({ clients: 8, active: false }),
+    8,
+  );
+  assert.equal(srsViewerCount({ clients: 1, active: true }), 0);
+  assert.equal(srsViewerCount({ clients: 0, active: true }), 0);
+  assert.equal(srsViewerCount({ clients: -4, active: false }), 0);
+  assert.equal(srsViewerCount(null), 0);
+  assert.equal(srsViewerCount(undefined), 0);
 });
 
 test('pickActiveRoomStream prefers active room_* in live app', () => {

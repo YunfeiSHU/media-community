@@ -653,6 +653,354 @@ func (x *BroadcastSystemEventResponse) GetDelivered() bool {
 	return false
 }
 
+type GetWalletBalanceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUid       string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWalletBalanceRequest) Reset() {
+	*x = GetWalletBalanceRequest{}
+	mi := &file_interact_v1_interact_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWalletBalanceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWalletBalanceRequest) ProtoMessage() {}
+
+func (x *GetWalletBalanceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWalletBalanceRequest.ProtoReflect.Descriptor instead.
+func (*GetWalletBalanceRequest) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetWalletBalanceRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+type GetWalletBalanceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BalanceCents  int64                  `protobuf:"varint,1,opt,name=balance_cents,json=balanceCents,proto3" json:"balance_cents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetWalletBalanceResponse) Reset() {
+	*x = GetWalletBalanceResponse{}
+	mi := &file_interact_v1_interact_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWalletBalanceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWalletBalanceResponse) ProtoMessage() {}
+
+func (x *GetWalletBalanceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWalletBalanceResponse.ProtoReflect.Descriptor instead.
+func (*GetWalletBalanceResponse) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *GetWalletBalanceResponse) GetBalanceCents() int64 {
+	if x != nil {
+		return x.BalanceCents
+	}
+	return 0
+}
+
+type RechargeWalletRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	UserUid        string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	AmountCents    int64                  `protobuf:"varint,2,opt,name=amount_cents,json=amountCents,proto3" json:"amount_cents,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RechargeWalletRequest) Reset() {
+	*x = RechargeWalletRequest{}
+	mi := &file_interact_v1_interact_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RechargeWalletRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RechargeWalletRequest) ProtoMessage() {}
+
+func (x *RechargeWalletRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RechargeWalletRequest.ProtoReflect.Descriptor instead.
+func (*RechargeWalletRequest) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RechargeWalletRequest) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *RechargeWalletRequest) GetAmountCents() int64 {
+	if x != nil {
+		return x.AmountCents
+	}
+	return 0
+}
+
+func (x *RechargeWalletRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type RechargeWalletResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BalanceCents  int64                  `protobuf:"varint,1,opt,name=balance_cents,json=balanceCents,proto3" json:"balance_cents,omitempty"`
+	Deduplicated  bool                   `protobuf:"varint,2,opt,name=deduplicated,proto3" json:"deduplicated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RechargeWalletResponse) Reset() {
+	*x = RechargeWalletResponse{}
+	mi := &file_interact_v1_interact_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RechargeWalletResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RechargeWalletResponse) ProtoMessage() {}
+
+func (x *RechargeWalletResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RechargeWalletResponse.ProtoReflect.Descriptor instead.
+func (*RechargeWalletResponse) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RechargeWalletResponse) GetBalanceCents() int64 {
+	if x != nil {
+		return x.BalanceCents
+	}
+	return 0
+}
+
+func (x *RechargeWalletResponse) GetDeduplicated() bool {
+	if x != nil {
+		return x.Deduplicated
+	}
+	return false
+}
+
+type RoomContribution struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserUid       string                 `protobuf:"bytes,1,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
+	TotalCents    int64                  `protobuf:"varint,2,opt,name=total_cents,json=totalCents,proto3" json:"total_cents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoomContribution) Reset() {
+	*x = RoomContribution{}
+	mi := &file_interact_v1_interact_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoomContribution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoomContribution) ProtoMessage() {}
+
+func (x *RoomContribution) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoomContribution.ProtoReflect.Descriptor instead.
+func (*RoomContribution) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RoomContribution) GetUserUid() string {
+	if x != nil {
+		return x.UserUid
+	}
+	return ""
+}
+
+func (x *RoomContribution) GetTotalCents() int64 {
+	if x != nil {
+		return x.TotalCents
+	}
+	return 0
+}
+
+type GetRoomContributionsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRoomContributionsRequest) Reset() {
+	*x = GetRoomContributionsRequest{}
+	mi := &file_interact_v1_interact_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRoomContributionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRoomContributionsRequest) ProtoMessage() {}
+
+func (x *GetRoomContributionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRoomContributionsRequest.ProtoReflect.Descriptor instead.
+func (*GetRoomContributionsRequest) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *GetRoomContributionsRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *GetRoomContributionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type GetRoomContributionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Entries       []*RoomContribution    `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRoomContributionsResponse) Reset() {
+	*x = GetRoomContributionsResponse{}
+	mi := &file_interact_v1_interact_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRoomContributionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRoomContributionsResponse) ProtoMessage() {}
+
+func (x *GetRoomContributionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_interact_v1_interact_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRoomContributionsResponse.ProtoReflect.Descriptor instead.
+func (*GetRoomContributionsResponse) Descriptor() ([]byte, []int) {
+	return file_interact_v1_interact_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetRoomContributionsResponse) GetEntries() []*RoomContribution {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 var File_interact_v1_interact_proto protoreflect.FileDescriptor
 
 const file_interact_v1_interact_proto_rawDesc = "" +
@@ -704,13 +1052,36 @@ const file_interact_v1_interact_proto_rawDesc = "" +
 	"event_type\x18\x02 \x01(\tR\teventType\x12!\n" +
 	"\fpayload_json\x18\x03 \x01(\tR\vpayloadJson\"<\n" +
 	"\x1cBroadcastSystemEventResponse\x12\x1c\n" +
-	"\tdelivered\x18\x01 \x01(\bR\tdelivered2\xb7\x03\n" +
+	"\tdelivered\x18\x01 \x01(\bR\tdelivered\"4\n" +
+	"\x17GetWalletBalanceRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\"?\n" +
+	"\x18GetWalletBalanceResponse\x12#\n" +
+	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\"~\n" +
+	"\x15RechargeWalletRequest\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12!\n" +
+	"\famount_cents\x18\x02 \x01(\x03R\vamountCents\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"a\n" +
+	"\x16RechargeWalletResponse\x12#\n" +
+	"\rbalance_cents\x18\x01 \x01(\x03R\fbalanceCents\x12\"\n" +
+	"\fdeduplicated\x18\x02 \x01(\bR\fdeduplicated\"N\n" +
+	"\x10RoomContribution\x12\x19\n" +
+	"\buser_uid\x18\x01 \x01(\tR\auserUid\x12\x1f\n" +
+	"\vtotal_cents\x18\x02 \x01(\x03R\n" +
+	"totalCents\"L\n" +
+	"\x1bGetRoomContributionsRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\"W\n" +
+	"\x1cGetRoomContributionsResponse\x127\n" +
+	"\aentries\x18\x01 \x03(\v2\x1d.interact.v1.RoomContributionR\aentries2\xe0\x05\n" +
 	"\x0fInteractService\x12S\n" +
 	"\fIssueWsToken\x12 .interact.v1.IssueWsTokenRequest\x1a!.interact.v1.IssueWsTokenResponse\x12P\n" +
 	"\vSendDanmaku\x12\x1f.interact.v1.SendDanmakuRequest\x1a .interact.v1.SendDanmakuResponse\x12G\n" +
 	"\bSendLike\x12\x1c.interact.v1.SendLikeRequest\x1a\x1d.interact.v1.SendLikeResponse\x12G\n" +
 	"\bSendGift\x12\x1c.interact.v1.SendGiftRequest\x1a\x1d.interact.v1.SendGiftResponse\x12k\n" +
-	"\x14BroadcastSystemEvent\x12(.interact.v1.BroadcastSystemEventRequest\x1a).interact.v1.BroadcastSystemEventResponseB\xb0\x01\n" +
+	"\x14BroadcastSystemEvent\x12(.interact.v1.BroadcastSystemEventRequest\x1a).interact.v1.BroadcastSystemEventResponse\x12_\n" +
+	"\x10GetWalletBalance\x12$.interact.v1.GetWalletBalanceRequest\x1a%.interact.v1.GetWalletBalanceResponse\x12Y\n" +
+	"\x0eRechargeWallet\x12\".interact.v1.RechargeWalletRequest\x1a#.interact.v1.RechargeWalletResponse\x12k\n" +
+	"\x14GetRoomContributions\x12(.interact.v1.GetRoomContributionsRequest\x1a).interact.v1.GetRoomContributionsResponseB\xb0\x01\n" +
 	"\x0fcom.interact.v1B\rInteractProtoP\x01ZAgithub.com/media-project/media-project/api/interact/v1;interactv1\xa2\x02\x03IXX\xaa\x02\vInteract.V1\xca\x02\vInteract\\V1\xe2\x02\x17Interact\\V1\\GPBMetadata\xea\x02\fInteract::V1b\x06proto3"
 
 var (
@@ -725,7 +1096,7 @@ func file_interact_v1_interact_proto_rawDescGZIP() []byte {
 	return file_interact_v1_interact_proto_rawDescData
 }
 
-var file_interact_v1_interact_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_interact_v1_interact_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_interact_v1_interact_proto_goTypes = []any{
 	(*IssueWsTokenRequest)(nil),          // 0: interact.v1.IssueWsTokenRequest
 	(*IssueWsTokenResponse)(nil),         // 1: interact.v1.IssueWsTokenResponse
@@ -737,23 +1108,37 @@ var file_interact_v1_interact_proto_goTypes = []any{
 	(*SendGiftResponse)(nil),             // 7: interact.v1.SendGiftResponse
 	(*BroadcastSystemEventRequest)(nil),  // 8: interact.v1.BroadcastSystemEventRequest
 	(*BroadcastSystemEventResponse)(nil), // 9: interact.v1.BroadcastSystemEventResponse
+	(*GetWalletBalanceRequest)(nil),      // 10: interact.v1.GetWalletBalanceRequest
+	(*GetWalletBalanceResponse)(nil),     // 11: interact.v1.GetWalletBalanceResponse
+	(*RechargeWalletRequest)(nil),        // 12: interact.v1.RechargeWalletRequest
+	(*RechargeWalletResponse)(nil),       // 13: interact.v1.RechargeWalletResponse
+	(*RoomContribution)(nil),             // 14: interact.v1.RoomContribution
+	(*GetRoomContributionsRequest)(nil),  // 15: interact.v1.GetRoomContributionsRequest
+	(*GetRoomContributionsResponse)(nil), // 16: interact.v1.GetRoomContributionsResponse
 }
 var file_interact_v1_interact_proto_depIdxs = []int32{
-	0, // 0: interact.v1.InteractService.IssueWsToken:input_type -> interact.v1.IssueWsTokenRequest
-	2, // 1: interact.v1.InteractService.SendDanmaku:input_type -> interact.v1.SendDanmakuRequest
-	4, // 2: interact.v1.InteractService.SendLike:input_type -> interact.v1.SendLikeRequest
-	6, // 3: interact.v1.InteractService.SendGift:input_type -> interact.v1.SendGiftRequest
-	8, // 4: interact.v1.InteractService.BroadcastSystemEvent:input_type -> interact.v1.BroadcastSystemEventRequest
-	1, // 5: interact.v1.InteractService.IssueWsToken:output_type -> interact.v1.IssueWsTokenResponse
-	3, // 6: interact.v1.InteractService.SendDanmaku:output_type -> interact.v1.SendDanmakuResponse
-	5, // 7: interact.v1.InteractService.SendLike:output_type -> interact.v1.SendLikeResponse
-	7, // 8: interact.v1.InteractService.SendGift:output_type -> interact.v1.SendGiftResponse
-	9, // 9: interact.v1.InteractService.BroadcastSystemEvent:output_type -> interact.v1.BroadcastSystemEventResponse
-	5, // [5:10] is the sub-list for method output_type
-	0, // [0:5] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	14, // 0: interact.v1.GetRoomContributionsResponse.entries:type_name -> interact.v1.RoomContribution
+	0,  // 1: interact.v1.InteractService.IssueWsToken:input_type -> interact.v1.IssueWsTokenRequest
+	2,  // 2: interact.v1.InteractService.SendDanmaku:input_type -> interact.v1.SendDanmakuRequest
+	4,  // 3: interact.v1.InteractService.SendLike:input_type -> interact.v1.SendLikeRequest
+	6,  // 4: interact.v1.InteractService.SendGift:input_type -> interact.v1.SendGiftRequest
+	8,  // 5: interact.v1.InteractService.BroadcastSystemEvent:input_type -> interact.v1.BroadcastSystemEventRequest
+	10, // 6: interact.v1.InteractService.GetWalletBalance:input_type -> interact.v1.GetWalletBalanceRequest
+	12, // 7: interact.v1.InteractService.RechargeWallet:input_type -> interact.v1.RechargeWalletRequest
+	15, // 8: interact.v1.InteractService.GetRoomContributions:input_type -> interact.v1.GetRoomContributionsRequest
+	1,  // 9: interact.v1.InteractService.IssueWsToken:output_type -> interact.v1.IssueWsTokenResponse
+	3,  // 10: interact.v1.InteractService.SendDanmaku:output_type -> interact.v1.SendDanmakuResponse
+	5,  // 11: interact.v1.InteractService.SendLike:output_type -> interact.v1.SendLikeResponse
+	7,  // 12: interact.v1.InteractService.SendGift:output_type -> interact.v1.SendGiftResponse
+	9,  // 13: interact.v1.InteractService.BroadcastSystemEvent:output_type -> interact.v1.BroadcastSystemEventResponse
+	11, // 14: interact.v1.InteractService.GetWalletBalance:output_type -> interact.v1.GetWalletBalanceResponse
+	13, // 15: interact.v1.InteractService.RechargeWallet:output_type -> interact.v1.RechargeWalletResponse
+	16, // 16: interact.v1.InteractService.GetRoomContributions:output_type -> interact.v1.GetRoomContributionsResponse
+	9,  // [9:17] is the sub-list for method output_type
+	1,  // [1:9] is the sub-list for method input_type
+	1,  // [1:1] is the sub-list for extension type_name
+	1,  // [1:1] is the sub-list for extension extendee
+	0,  // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_interact_v1_interact_proto_init() }
@@ -767,7 +1152,7 @@ func file_interact_v1_interact_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_interact_v1_interact_proto_rawDesc), len(file_interact_v1_interact_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

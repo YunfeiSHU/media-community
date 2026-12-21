@@ -1235,6 +1235,12 @@
   text-overflow: ellipsis;
 }
 
+.rank-uid {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: #64748b;
+}
+
 .rank-score {
   font-size: 12px;
   font-weight: 600;

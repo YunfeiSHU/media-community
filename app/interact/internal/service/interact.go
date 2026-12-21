@@ -42,3 +42,18 @@ func (s *InteractService) SendGift(ctx context.Context, req *interactv1.SendGift
 func (s *InteractService) BroadcastSystemEvent(ctx context.Context, req *interactv1.BroadcastSystemEventRequest) (*interactv1.BroadcastSystemEventResponse, error) {
 	return s.uc.BroadcastSystemEvent(ctx, req)
 }
+
+// GetWalletBalance returns the caller's real wallet balance.
+func (s *InteractService) GetWalletBalance(ctx context.Context, req *interactv1.GetWalletBalanceRequest) (*interactv1.GetWalletBalanceResponse, error) {
+	return s.uc.GetWalletBalance(ctx, req)
+}
+
+// RechargeWallet credits the caller's wallet idempotently.
+func (s *InteractService) RechargeWallet(ctx context.Context, req *interactv1.RechargeWalletRequest) (*interactv1.RechargeWalletResponse, error) {
+	return s.uc.RechargeWallet(ctx, req)
+}
+
+// GetRoomContributions returns the room gift contribution ranking.
+func (s *InteractService) GetRoomContributions(ctx context.Context, req *interactv1.GetRoomContributionsRequest) (*interactv1.GetRoomContributionsResponse, error) {
+	return s.uc.GetRoomContributions(ctx, req)
+}

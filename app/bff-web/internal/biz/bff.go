@@ -737,6 +737,83 @@ func (uc *BffUsecase) SendGift(ctx context.Context, req *bffwebv1.SendGiftReques
 	}, nil
 }
 
+// SendLike forwards aggregated likes to interact with the caller's identity.
+func (uc *BffUsecase) SendLike(ctx context.Context, req *bffwebv1.SendLikeRequest) (*bffwebv1.SendLikeResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Interact.SendLike(ctx, &interactv1.SendLikeRequest{
+		RoomId:  req.GetRoomId(),
+		UserUid: uid,
+		Count:   req.GetCount(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.SendLikeResponse{
+		AggregatedWindowCount: resp.GetAggregatedWindowCount(),
+	}, nil
+}
+
+// GetWalletBalance forwards the caller's real wallet balance query to interact.
+func (uc *BffUsecase) GetWalletBalance(ctx context.Context, req *bffwebv1.GetWalletBalanceRequest) (*bffwebv1.GetWalletBalanceResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Interact.GetWalletBalance(ctx, &interactv1.GetWalletBalanceRequest{
+		UserUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.GetWalletBalanceResponse{BalanceCents: resp.GetBalanceCents()}, nil
+}
+
+// RechargeWallet forwards an idempotent recharge request for the authenticated caller.
+func (uc *BffUsecase) RechargeWallet(ctx context.Context, req *bffwebv1.RechargeWalletRequest) (*bffwebv1.RechargeWalletResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Interact.RechargeWallet(ctx, &interactv1.RechargeWalletRequest{
+		UserUid:        uid,
+		AmountCents:    req.GetAmountCents(),
+		IdempotencyKey: req.GetIdempotencyKey(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.RechargeWalletResponse{
+		BalanceCents: resp.GetBalanceCents(),
+		Deduplicated: resp.GetDeduplicated(),
+	}, nil
+}
+
+// GetRoomContributions forwards the room contribution ranking query to interact.
+func (uc *BffUsecase) GetRoomContributions(ctx context.Context, req *bffwebv1.GetRoomContributionsRequest) (*bffwebv1.GetRoomContributionsResponse, error) {
+	if uc.clients.Interact == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("interact service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	resp, err := uc.clients.Interact.GetRoomContributions(ctx, &interactv1.GetRoomContributionsRequest{
+		RoomId: req.GetRoomId(),
+		Limit:  req.GetLimit(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.GetRoomContributionsResponse{Entries: resp.GetEntries()}, nil
+}
+
 func fallbackLines(path string) []*gslbv1.SignedStreamLine {
 	if path == "" {
 		return nil
