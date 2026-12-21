@@ -38,6 +38,7 @@ const (
 	liveABRTargetFPS          = 30
 	liveABRTargetGOP          = 60
 	liveABRIdleReapWait       = 2 * time.Second
+	liveABRIdleProbeTimeout   = 1 * time.Second
 	liveABRCloseWait          = 5 * time.Second
 )
 
@@ -706,12 +707,19 @@ func (m *LiveABRManager) StopRoomABR(ctx context.Context, roomID string) error {
 }
 
 // ReapIdle stops pull_on_demand room tasks idle longer than IdleTTL and returns the count reaped.
+// Before reaping, it probes SRS active streams and renews any room whose origin or
+// derived rendition still has an active viewer (Clients > 1), so transcode
+// processes never get killed while viewers are watching HLS/FLV derivatives.
 func (m *LiveABRManager) ReapIdle(now time.Time) int {
 	if m == nil {
 		return 0
 	}
+	type reapCandidate struct {
+		roomID string
+		task   *liveABRTask
+	}
 	m.mu.Lock()
-	victims := make([]*liveABRTask, 0)
+	candidates := make([]reapCandidate, 0)
 	for roomID, task := range m.tasks {
 		if task.mode != LiveABRModePullOnDemand || task.stopping {
 			continue
@@ -723,10 +731,48 @@ func (m *LiveABRManager) ReapIdle(now time.Time) int {
 		if now.Sub(lastViewerAt) <= m.cfg.IdleTTL {
 			continue
 		}
+		candidates = append(candidates, reapCandidate{roomID: roomID, task: task})
+	}
+	m.mu.Unlock()
+	if len(candidates) == 0 {
+		return 0
+	}
+
+	activeRooms := make(map[string]bool)
+	if m.prober != nil {
+		streams := m.probeActiveStreamsForIdle()
+		for _, candidate := range candidates {
+			if roomHasActiveViewers(streams, candidate.task.app, candidate.task.stream) {
+				activeRooms[candidate.roomID] = true
+			}
+		}
+	}
+
+	victims := make([]*liveABRTask, 0, len(candidates))
+	m.mu.Lock()
+	for _, candidate := range candidates {
+		task, ok := m.tasks[candidate.roomID]
+		if !ok || task != candidate.task || task.stopping {
+			continue
+		}
+		if task.mode != LiveABRModePullOnDemand {
+			continue
+		}
+		lastViewerAt := task.lastViewerAt
+		if latest, ok := m.lastViewerAt[candidate.roomID]; ok && latest.After(lastViewerAt) {
+			lastViewerAt = latest
+		}
+		if now.Sub(lastViewerAt) <= m.cfg.IdleTTL {
+			continue
+		}
+		if activeRooms[candidate.roomID] {
+			task.lastViewerAt = now
+			continue
+		}
 		task.stopping = true
-		delete(m.tasks, roomID)
-		delete(m.lastViewerAt, roomID)
-		delete(m.published, roomID)
+		delete(m.tasks, candidate.roomID)
+		delete(m.lastViewerAt, candidate.roomID)
+		delete(m.published, candidate.roomID)
 		victims = append(victims, task)
 	}
 	m.mu.Unlock()
@@ -745,6 +791,64 @@ func (m *LiveABRManager) ReapIdle(now time.Time) int {
 		}
 	}
 	return len(victims)
+}
+
+func (m *LiveABRManager) probeActiveStreamsForIdle() []srs.StreamInfo {
+	if m.prober == nil {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), liveABRIdleProbeTimeout)
+	defer cancel()
+	type probeResult struct {
+		streams []srs.StreamInfo
+		err     error
+	}
+	resultCh := make(chan probeResult, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				resultCh <- probeResult{err: fmt.Errorf("live stream prober panicked: %v", r)}
+			}
+		}()
+		streams, err := m.prober.ListActiveStreams(probeCtx)
+		resultCh <- probeResult{streams: streams, err: err}
+	}()
+	select {
+	case result := <-resultCh:
+		if result.err != nil {
+			return nil
+		}
+		return result.streams
+	case <-probeCtx.Done():
+		return nil
+	}
+}
+
+func roomHasActiveViewers(streams []srs.StreamInfo, app, stream string) bool {
+	stream = strings.TrimSpace(stream)
+	if stream == "" {
+		return false
+	}
+	app = strings.TrimSpace(app)
+	for i := range streams {
+		info := streams[i]
+		// Clients counts the publisher plus viewers; >1 means at least one viewer.
+		if info.Clients <= 1 {
+			continue
+		}
+		if info.App != "" && app != "" && info.App != app {
+			continue
+		}
+		name := strings.TrimSpace(info.Name)
+		if name != stream {
+			base, _, ok := srs.ParseDerivedStreamName(name)
+			if !ok || base != stream {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // Close cancels and drains all active ABR tasks and is safe to call concurrently.

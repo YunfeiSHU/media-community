@@ -49,6 +49,19 @@ func (p *fakeABRProber) callCount() int {
 	return p.calls
 }
 
+func (p *fakeABRProber) setResult(streams []srs.StreamInfo, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.streams = append([]srs.StreamInfo(nil), streams...)
+	p.err = err
+}
+
+func (p *fakeABRProber) setDelay(delay time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.delay = delay
+}
+
 type fakeABRRunner struct {
 	mu        sync.Mutex
 	started   chan biz.LiveTranscodeJob
@@ -657,6 +670,171 @@ func TestLiveABRManager_IdleTTLReapAndRenewal(t *testing.T) {
 	if runner.jobCount() != 2 {
 		t.Fatalf("jobs after re-ensure = %d, want 2", runner.jobCount())
 	}
+}
+
+func TestLiveABRManager_ReapIdleRenewsWhenViewersActive(t *testing.T) {
+	cases := []struct {
+		name    string
+		streams []srs.StreamInfo
+	}{
+		{
+			name: "origin_viewer",
+			streams: []srs.StreamInfo{
+				{
+					App: "live", Name: "room_viewers", Active: true, Clients: 2,
+					Width: 1920, Height: 1080, BitrateKbps: 6000,
+				},
+			},
+		},
+		{
+			name: "derived_viewer",
+			streams: []srs.StreamInfo{
+				{
+					App: "live", Name: "room_viewers", Active: true, Clients: 1,
+					Width: 1920, Height: 1080, BitrateKbps: 6000,
+				},
+				{
+					App: "live", Name: "room_viewers_480p", Active: true, Clients: 2,
+					Width: 854, Height: 480, BitrateKbps: 1000,
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			room := abrTestRoom("room_viewers")
+			runner := newFakeABRRunner()
+			prober := &fakeABRProber{streams: tc.streams}
+			clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+			mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
+				Mode:          biz.LiveABRModePullOnDemand,
+				IdleTTL:       90 * time.Second,
+				InternalToken: "test-abr-token",
+				Now:           clock.Now,
+			}, prober, runner)
+			t.Cleanup(func() { _ = mgr.Close() })
+
+			if _, err := mgr.EnsureRoomABR(ctx, room, false); err != nil {
+				t.Fatalf("EnsureRoomABR failed: %v", err)
+			}
+			runner.waitStarted(t)
+			t0 := clock.Now()
+			probeCallsBefore := prober.callCount()
+
+			if reaped := mgr.ReapIdle(t0.Add(91 * time.Second)); reaped != 0 {
+				t.Fatalf("active viewers must prevent reap, got %d", reaped)
+			}
+			if prober.callCount() <= probeCallsBefore {
+				t.Fatalf("ReapIdle must probe SRS before reaping")
+			}
+			if runner.stopCount() != 0 || runner.activeCount() != 1 {
+				t.Fatalf("active transcode was stopped: active=%d stops=%d",
+					runner.activeCount(), runner.stopCount())
+			}
+
+			// The viewer check refreshed lastViewerAt to t0+91s, so at t0+120s it is
+			// still within the 90s idle TTL even after viewers leave.
+			prober.setResult([]srs.StreamInfo{
+				{
+					App: "live", Name: "room_viewers", Active: true, Clients: 1,
+					Width: 1920, Height: 1080, BitrateKbps: 6000,
+				},
+			}, nil)
+			if reaped := mgr.ReapIdle(t0.Add(120 * time.Second)); reaped != 0 {
+				t.Fatalf("renewed task must stay alive inside TTL, got %d", reaped)
+			}
+			if reaped := mgr.ReapIdle(t0.Add(182 * time.Second)); reaped != 1 {
+				t.Fatalf("task with no viewers should be reaped after renewed TTL, got %d", reaped)
+			}
+			runner.waitStopped(t)
+			if runner.activeCount() != 0 || runner.stopCount() != 1 {
+				t.Fatalf("task not stopped after reap: active=%d stops=%d",
+					runner.activeCount(), runner.stopCount())
+			}
+		})
+	}
+}
+
+func TestLiveABRManager_ReapIdleFallsBackWhenProbeFailsOrTimesOut(t *testing.T) {
+	t.Run("probe_error_reaps", func(t *testing.T) {
+		ctx := context.Background()
+		room := abrTestRoom("room_probe_err")
+		runner := newFakeABRRunner()
+		prober := &fakeABRProber{streams: []srs.StreamInfo{fullHDStream("room_probe_err")}}
+		clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+		mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
+			Mode:          biz.LiveABRModePullOnDemand,
+			IdleTTL:       90 * time.Second,
+			InternalToken: "test-abr-token",
+			Now:           clock.Now,
+		}, prober, runner)
+		t.Cleanup(func() { _ = mgr.Close() })
+		if _, err := mgr.EnsureRoomABR(ctx, room, false); err != nil {
+			t.Fatalf("EnsureRoomABR failed: %v", err)
+		}
+		runner.waitStarted(t)
+		prober.setResult(nil, errors.New("srs probe failed"))
+		if reaped := mgr.ReapIdle(clock.Now().Add(91 * time.Second)); reaped != 1 {
+			t.Fatalf("probe failure should fall back to reaping, got %d", reaped)
+		}
+		runner.waitStopped(t)
+	})
+
+	t.Run("probe_empty_reaps", func(t *testing.T) {
+		ctx := context.Background()
+		room := abrTestRoom("room_probe_empty")
+		runner := newFakeABRRunner()
+		prober := &fakeABRProber{streams: []srs.StreamInfo{fullHDStream("room_probe_empty")}}
+		clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+		mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
+			Mode:          biz.LiveABRModePullOnDemand,
+			IdleTTL:       90 * time.Second,
+			InternalToken: "test-abr-token",
+			Now:           clock.Now,
+		}, prober, runner)
+		t.Cleanup(func() { _ = mgr.Close() })
+		if _, err := mgr.EnsureRoomABR(ctx, room, false); err != nil {
+			t.Fatalf("EnsureRoomABR failed: %v", err)
+		}
+		runner.waitStarted(t)
+		prober.setResult(nil, nil)
+		if reaped := mgr.ReapIdle(clock.Now().Add(91 * time.Second)); reaped != 1 {
+			t.Fatalf("empty probe should fall back to reaping, got %d", reaped)
+		}
+		runner.waitStopped(t)
+	})
+
+	t.Run("probe_timeout_is_bounded_and_reaps", func(t *testing.T) {
+		ctx := context.Background()
+		room := abrTestRoom("room_probe_timeout")
+		runner := newFakeABRRunner()
+		prober := &fakeABRProber{streams: []srs.StreamInfo{fullHDStream("room_probe_timeout")}}
+		clock := &abrFakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+		mgr := biz.NewLiveABRManager(biz.LiveABRConfig{
+			Mode:          biz.LiveABRModePullOnDemand,
+			IdleTTL:       90 * time.Second,
+			InternalToken: "test-abr-token",
+			Now:           clock.Now,
+		}, prober, runner)
+		t.Cleanup(func() { _ = mgr.Close() })
+		if _, err := mgr.EnsureRoomABR(ctx, room, false); err != nil {
+			t.Fatalf("EnsureRoomABR failed: %v", err)
+		}
+		runner.waitStarted(t)
+		prober.setDelay(2 * time.Second)
+		start := time.Now()
+		reaped := mgr.ReapIdle(clock.Now().Add(91 * time.Second))
+		elapsed := time.Since(start)
+		if reaped != 1 {
+			t.Fatalf("probe timeout should fall back to reaping, got %d", reaped)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("idle probe timeout took too long: %s", elapsed)
+		}
+		runner.waitStopped(t)
+	})
 }
 
 func TestLiveABRManager_StopWaitsAndCloseConcurrentSafe(t *testing.T) {

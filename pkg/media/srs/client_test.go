@@ -105,6 +105,7 @@ func TestSRSClient_ListActiveStreams(t *testing.T) {
 					"name": "room_flat",
 					"client_id": "cid-flat",
 					"active": true,
+					"clients": 3,
 					"width": 1920,
 					"height": 1080,
 					"bitrate_kbps": 4200,
@@ -114,6 +115,7 @@ func TestSRSClient_ListActiveStreams(t *testing.T) {
 				{
 					"app": "live",
 					"name": "room_srs5",
+					"clients": 2,
 					"publish": {"active": true, "cid": "cid-srs5"},
 					"kbps": {"recv_30s": 2650.4},
 					"video": {"width": 1280, "height": 720, "codec": "H264"},
@@ -142,17 +144,17 @@ func TestSRSClient_ListActiveStreams(t *testing.T) {
 	}
 	flat := streams[0]
 	if flat.App != "live" || flat.Name != "room_flat" || flat.ClientID != "cid-flat" ||
-		!flat.Active || flat.Width != 1920 || flat.Height != 1080 ||
+		!flat.Active || flat.Clients != 3 || flat.Width != 1920 || flat.Height != 1080 ||
 		flat.BitrateKbps != 4200 || flat.VideoCodec != "H264" || flat.AudioCodec != "AAC" {
 		t.Fatalf("unexpected flat stream: %+v", flat)
 	}
 	srs5 := streams[1]
-	if srs5.ClientID != "cid-srs5" || !srs5.Active || srs5.Width != 1280 ||
+	if srs5.ClientID != "cid-srs5" || !srs5.Active || srs5.Clients != 2 || srs5.Width != 1280 ||
 		srs5.Height != 720 || srs5.BitrateKbps != 2650 ||
 		srs5.VideoCodec != "H264" || srs5.AudioCodec != "AAC" {
 		t.Fatalf("unexpected SRS5 stream: %+v", srs5)
 	}
-	if streams[2].Active || streams[2].ClientID != "cid-off" {
+	if streams[2].Active || streams[2].ClientID != "cid-off" || streams[2].Clients != 0 {
 		t.Fatalf("unexpected inactive stream: %+v", streams[2])
 	}
 }

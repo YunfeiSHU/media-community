@@ -85,6 +85,7 @@ type StreamInfo struct {
 	Name        string
 	ClientID    string
 	Active      bool
+	Clients     int32
 	Width       int32
 	Height      int32
 	BitrateKbps int32
@@ -102,6 +103,7 @@ type srsStreamRecord struct {
 	Name        string `json:"name"`
 	ClientID    string `json:"client_id"`
 	Active      *bool  `json:"active"`
+	Clients     int32  `json:"clients"`
 	Width       int32  `json:"width"`
 	Height      int32  `json:"height"`
 	BitrateKbps int32  `json:"bitrate_kbps"`
@@ -165,6 +167,7 @@ func normalizeStreamRecord(raw srsStreamRecord) StreamInfo {
 		App:         raw.App,
 		Name:        raw.Name,
 		ClientID:    raw.ClientID,
+		Clients:     raw.Clients,
 		Width:       raw.Width,
 		Height:      raw.Height,
 		BitrateKbps: raw.BitrateKbps,

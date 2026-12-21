@@ -39,6 +39,7 @@ import { applyHlsQualitySwitch, buildHlsPlayerConfig } from '../utils/hlsQuality
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import { LiveAbrHysteresisController } from '../utils/liveAbrPolicy.ts';
 import {
+  isLiveHlsPlaybackStale,
   pauseLivePlayback,
   resumeLivePlayback,
 } from '../utils/livePlaybackControl.ts';
@@ -146,6 +147,14 @@ export interface PlayerStageProps {
 type OpenMenu = 'quality' | 'line' | 'speed' | null;
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const LIVE_HLS_SWITCH_WATCHDOG_MS = 3000;
+const LIVE_HLS_STALL_RESYNC_COOLDOWN_MS = 4000;
+const LIVE_HLS_RECOVERABLE_STALL_DETAILS = new Set([
+  'bufferStalledError',
+  'bufferNudgeOnStall',
+  'fragLoadError',
+  'fragLoadTimeOut',
+]);
 
 const FALLBACK_COVER: CoverSpec = {
   scene: 'stage',
@@ -415,6 +424,7 @@ export function PlayerStage(props: PlayerStageProps) {
   initialPositionRef.current = initialPositionSec;
   const initialSeekKeyRef = useRef('');
   const seekTargetRef = useRef(0);
+  const [hlsReloadNonce, setHlsReloadNonce] = useState(0);
   const hlsInstanceRef = useRef<Hls | null>(null);
   const liveAbrControllerRef = useRef<LiveAbrHysteresisController | null>(null);
   const mpegtsPlayerRef = useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
@@ -429,6 +439,10 @@ export function PlayerStage(props: PlayerStageProps) {
   resumeKeyRef.current = resumeKey;
   const lastTimeRef = useRef(0);
   const bufferingRef = useRef(false);
+  const hlsResyncDisposeRef = useRef<(() => void) | null>(null);
+  const hlsSwitchWatchdogRef = useRef<number | null>(null);
+  const hlsPendingSwitchRef = useRef<{ auto: boolean; targetIndex: number } | null>(null);
+  const liveHlsStallResyncAtRef = useRef(0);
   const pendingResumeRef = useRef<{ key: string; time: number } | null>(null);
   const prevSourceRef = useRef<{ src: string; resumeKey: string } | null>(null);
 
@@ -481,6 +495,40 @@ export function PlayerStage(props: PlayerStageProps) {
       hideTimerRef.current = null;
     }
   }, []);
+
+  const clearHlsResync = useCallback(() => {
+    const dispose = hlsResyncDisposeRef.current;
+    hlsResyncDisposeRef.current = null;
+    if (!dispose) {
+      return;
+    }
+    try {
+      dispose();
+    } catch {
+      // Ignore listener cleanup errors while tearing down.
+    }
+  }, []);
+
+  const clearHlsSwitchWatchdog = useCallback(() => {
+    if (hlsSwitchWatchdogRef.current !== null) {
+      window.clearTimeout(hlsSwitchWatchdogRef.current);
+      hlsSwitchWatchdogRef.current = null;
+    }
+    hlsPendingSwitchRef.current = null;
+  }, []);
+
+  const runLiveHlsResync = useCallback(
+    (_instance: Hls, _video: HTMLVideoElement, _targetLevel?: number) => {
+      clearHlsSwitchWatchdog();
+      clearHlsResync();
+      // Live SRS origin and MOT derived streams can carry disjoint initPTS and
+      // EXT-X-MEDIA-SEQUENCE timelines (or fall outside the 10s live window
+      // after a stall). Recreating the Hls instance resets MediaSource/initPTS
+      // cleanly and starts directly at the newest live edge of the active rung.
+      setHlsReloadNonce((prev) => prev + 1);
+    },
+    [clearHlsResync, clearHlsSwitchWatchdog],
+  );
 
   const scheduleHide = useCallback(() => {
     clearHideTimer();
@@ -611,6 +659,7 @@ export function PlayerStage(props: PlayerStageProps) {
     setStreamErrorMessage(null);
     let cancelled = false;
     wasLivePausedRef.current = false;
+    liveHlsStallResyncAtRef.current = 0;
     let mpegtsPlayer: ReturnType<typeof mpegts.createPlayer> | null = null;
     let mpegtsUnloadListener: (() => void) | null = null;
     let hlsInstance: Hls | null = null;
@@ -742,13 +791,16 @@ export function PlayerStage(props: PlayerStageProps) {
         );
       } else if (Hls.isSupported()) {
         try {
+          const baseHlsConfig = buildHlsPlayerConfig(mode, {
+            enabled: drmEnabled,
+            videoId: drmVideoId,
+            playToken: drmPlayToken,
+            licenseEndpoint: drmLicenseEndpoint,
+          });
           const instance = new Hls(
-            buildHlsPlayerConfig(mode, {
-              enabled: drmEnabled,
-              videoId: drmVideoId,
-              playToken: drmPlayToken,
-              licenseEndpoint: drmLicenseEndpoint,
-            }),
+            mode === 'live'
+              ? { ...baseHlsConfig, autoStartLoad: false }
+              : baseHlsConfig,
           );
           hlsInstance = instance;
           hlsInstanceRef.current = instance;
@@ -811,7 +863,28 @@ export function PlayerStage(props: PlayerStageProps) {
                 }
               }
             }
-            applyActiveQuality(instance);
+            if (mode === 'live') {
+              const requested = activeQualityIdRef.current;
+              const auto = requested === '' || isAutoQualityId(requested);
+              const pinnedIndex = auto
+                ? -1
+                : resolveHlsLevelIndex(parsedLevels, requested);
+              try {
+                if (!auto && pinnedIndex >= 0) {
+                  instance.startLevel = pinnedIndex;
+                  instance.currentLevel = pinnedIndex;
+                  instance.nextLevel = pinnedIndex;
+                  instance.loadLevel = pinnedIndex;
+                } else {
+                  applyActiveQuality(instance);
+                }
+                instance.startLoad(-1);
+              } catch {
+                // Ignore level pinning/startLoad errors before media attaches.
+              }
+            } else {
+              applyActiveQuality(instance);
+            }
             const fallbackIndex =
               instance.currentLevel >= 0 ? instance.currentLevel : data.firstLevel;
             const activeLevel =
@@ -829,6 +902,15 @@ export function PlayerStage(props: PlayerStageProps) {
             });
           });
           instance.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+            const pending = hlsPendingSwitchRef.current;
+            if (pending) {
+              const landed = pending.auto
+                ? instance.autoLevelEnabled
+                : data.level === pending.targetIndex;
+              if (landed) {
+                clearHlsSwitchWatchdog();
+              }
+            }
             if (liveAbrController) {
               const requested = activeQualityIdRef.current;
               const auto = requested === '' || isAutoQualityId(requested);
@@ -947,6 +1029,38 @@ export function PlayerStage(props: PlayerStageProps) {
                   : `DRM 解密/许可获取失败（${errorType} / ${errorDetails}）：请确认 PlayToken 未过期且未被使用，并检查 drm-license 的 /drm/v1/clearkey 服务是否可用。`,
               );
               return;
+            }
+            if (
+              mode === 'live' &&
+              LIVE_HLS_RECOVERABLE_STALL_DETAILS.has(errorDetails)
+            ) {
+              const stale = isLiveHlsPlaybackStale(
+                video,
+                instance.liveSyncPosition,
+              );
+              const sustainedStall =
+                bufferingRef.current || video.readyState <= 2;
+              const nowMs = Date.now();
+              if (
+                (stale || sustainedStall) &&
+                nowMs - liveHlsStallResyncAtRef.current >=
+                  LIVE_HLS_STALL_RESYNC_COOLDOWN_MS
+              ) {
+                liveHlsStallResyncAtRef.current = nowMs;
+                const requested = activeQualityIdRef.current;
+                const requestedAuto =
+                  requested === '' || isAutoQualityId(requested);
+                let targetLevel: number | undefined = -1;
+                if (!requestedAuto) {
+                  const resolvedIndex = resolveHlsLevelIndex(
+                    hlsLevelsRef.current,
+                    requested,
+                  );
+                  targetLevel = resolvedIndex >= 0 ? resolvedIndex : undefined;
+                }
+                runLiveHlsResync(instance, video, targetLevel);
+                return;
+              }
             }
             if (!data.fatal) {
               return;
@@ -1153,6 +1267,9 @@ export function PlayerStage(props: PlayerStageProps) {
 
     return () => {
       cancelled = true;
+      clearHlsSwitchWatchdog();
+      clearHlsResync();
+      liveHlsStallResyncAtRef.current = 0;
       if (mpegtsUnloadListener) {
         window.removeEventListener('beforeunload', mpegtsUnloadListener);
         window.removeEventListener('pagehide', mpegtsUnloadListener);
@@ -1259,6 +1376,10 @@ export function PlayerStage(props: PlayerStageProps) {
     drmVideoId,
     drmPlayToken,
     drmLicenseEndpoint,
+    clearHlsSwitchWatchdog,
+    clearHlsResync,
+    runLiveHlsResync,
+    hlsReloadNonce,
   ]);
 
   // Apply quality changes directly onto the active hls.js instance without
@@ -1272,18 +1393,11 @@ export function PlayerStage(props: PlayerStageProps) {
     const targetIndex = auto
       ? -1
       : resolveHlsLevelIndex(hlsLevelsRef.current, activeQualityId);
-    try {
-      applyHlsQualitySwitch(instance, {
-        mode: mode === 'live' ? 'live' : 'vod',
-        qualityId: activeQualityId,
-        targetIndex,
-      });
-    } catch {
-      // Ignore level switch errors before manifest is ready.
-    }
     const liveAbrController = liveAbrControllerRef.current;
-    if (mode === 'live' && liveAbrController) {
-      const auto = activeQualityId === '' || isAutoQualityId(activeQualityId);
+    const syncLiveAbrPolicy = (): void => {
+      if (mode !== 'live' || !liveAbrController) {
+        return;
+      }
       liveAbrController.setAutoEnabled(auto);
       try {
         if (auto) {
@@ -1295,8 +1409,107 @@ export function PlayerStage(props: PlayerStageProps) {
       } catch {
         // Ignore capping errors before manifest is ready.
       }
+    };
+
+    if (mode === 'live') {
+      const video = videoRef.current;
+      if (!video) {
+        syncLiveAbrPolicy();
+        return;
+      }
+      if (hlsLevelsRef.current.length === 0) {
+        // MANIFEST_PARSED applies the active quality once levels are known.
+        syncLiveAbrPolicy();
+        return;
+      }
+      const stalled =
+        bufferingRef.current ||
+        video.readyState <= 2 ||
+        isLiveHlsPlaybackStale(video, instance.liveSyncPosition);
+      if (stalled) {
+        const resyncTarget = auto
+          ? -1
+          : targetIndex >= 0
+            ? targetIndex
+            : undefined;
+        runLiveHlsResync(instance, video, resyncTarget);
+        syncLiveAbrPolicy();
+        return;
+      }
+      try {
+        applyHlsQualitySwitch(instance, {
+          mode: 'live',
+          qualityId: activeQualityId,
+          targetIndex,
+        });
+      } catch {
+        // Ignore level switch errors before manifest is ready.
+      }
+      syncLiveAbrPolicy();
+      clearHlsSwitchWatchdog();
+      if (auto || targetIndex >= 0) {
+        hlsPendingSwitchRef.current = { auto, targetIndex };
+        hlsSwitchWatchdogRef.current = window.setTimeout(() => {
+          hlsSwitchWatchdogRef.current = null;
+          const pending = hlsPendingSwitchRef.current;
+          hlsPendingSwitchRef.current = null;
+          if (!pending) {
+            return;
+          }
+          const current = hlsInstanceRef.current;
+          const currentVideo = videoRef.current;
+          if (!current || current !== instance || !currentVideo) {
+            return;
+          }
+          if (pending.auto) {
+            if (current.autoLevelEnabled) {
+              return;
+            }
+          } else if (current.currentLevel === pending.targetIndex) {
+            return;
+          }
+          const resyncTarget = pending.auto
+            ? -1
+            : pending.targetIndex >= 0
+              ? pending.targetIndex
+              : undefined;
+          if (resyncTarget === undefined) {
+            return;
+          }
+          runLiveHlsResync(current, currentVideo, resyncTarget);
+          const activeAbrController = liveAbrControllerRef.current;
+          if (activeAbrController) {
+            activeAbrController.setAutoEnabled(pending.auto);
+            try {
+              current.autoLevelCapping = pending.auto
+                ? activeAbrController.getCappedMaxLevel()
+                : -1;
+            } catch {
+              // Ignore capping errors while forcing a live level switch.
+            }
+          }
+        }, LIVE_HLS_SWITCH_WATCHDOG_MS);
+      }
+      return;
     }
-  }, [activeQualityId, mode, normalizedVideoSrc, resolvedStreamType]);
+
+    try {
+      applyHlsQualitySwitch(instance, {
+        mode: 'vod',
+        qualityId: activeQualityId,
+        targetIndex,
+      });
+    } catch {
+      // Ignore level switch errors before manifest is ready.
+    }
+  }, [
+    activeQualityId,
+    mode,
+    normalizedVideoSrc,
+    resolvedStreamType,
+    clearHlsSwitchWatchdog,
+    runLiveHlsResync,
+  ]);
 
   // Apply manual/auto quality changes onto the active Shaka Player instance
   // without recreating the player or flushing the buffer.
@@ -1422,7 +1635,7 @@ export function PlayerStage(props: PlayerStageProps) {
       video.removeEventListener('loadedmetadata', attemptPlay);
       disposeLiveResume?.();
     };
-  }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef, mode]);
+  }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef, mode, hlsReloadNonce]);
 
   useEffect(() => {
     if (normalizedVideoSrc && Number.isFinite(currentTime) && currentTime > 0) {

@@ -1625,6 +1625,26 @@
   border: 0;
 }
 
+.linkmic-loop-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 9px;
+  background: #111115;
+  border: 1px solid rgba(49, 46, 129, 0.32);
+  font-size: 11px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.linkmic-loop-toggle input {
+  accent-color: #e11d48;
+  width: 14px;
+  height: 14px;
+}
+
 @media (max-width: 1200px) {
   .live-layout {
     grid-template-columns: minmax(0, 1fr) 320px;

@@ -108,6 +108,32 @@ function requireAcceptanceRoom(): AcceptanceRoomFile {
   return room;
 }
 
+function buildTestWav(durationSec = 0.5, sampleRate = 44100): Buffer {
+  const sampleCount = Math.floor(durationSec * sampleRate);
+  const dataSize = sampleCount * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sample = Math.round(
+      Math.sin((2 * Math.PI * 440 * index) / sampleRate) * 0.2 * 32767,
+    );
+    buffer.writeInt16LE(sample, 44 + index * 2);
+  }
+  return buffer;
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test('场景 1：主播开播控台真实 UI 建房 → 真实 PostgreSQL 落库', async ({ page }) => {
@@ -519,17 +545,104 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
   );
   await expect(lineButton).toContainText('HLS 线路1');
 
+  // 真实画质切换 720P -> 480P：验证切档后真实请求衍生流清单/切片、状态徽标
+  // 更新为 480P 且 <video> currentTime 持续推进，不会停在旧时间点卡死。
+  const qualityButton = page.getByRole('button', { name: '切换清晰度' });
+  await expect(qualityButton).toBeVisible();
+  const qualityMenu = page.getByRole('menu', { name: '清晰度选择' });
+  const qualityBadge = page.locator('.player-badge-quality');
+
+  await page.locator('.player-stage').hover();
+  await qualityButton.click();
+  await expect(qualityMenu).toBeVisible();
+  const option720 = qualityMenu.getByRole('menuitemradio', { name: /720P/i });
+  await expect(option720).toBeVisible({ timeout: 20_000 });
+  const request720Promise = page.waitForRequest(
+    (request) => {
+      const pathname = new URL(request.url()).pathname;
+      return (
+        pathname.includes(`/${room.roomId}_720p`) &&
+        /\.(m3u8|ts)$/i.test(pathname)
+      );
+    },
+    { timeout: 20_000 },
+  );
+  await option720.click();
+  const request720 = await request720Promise;
+  expect(new URL(request720.url()).pathname).toContain(`/${room.roomId}_720p`);
+  await expect(qualityMenu).toBeHidden();
+  await expect(qualityBadge).toContainText('720P', { timeout: 20_000 });
+
+  await page.locator('.player-stage').hover();
+  await qualityButton.click();
+  await expect(qualityMenu).toBeVisible();
+  const option480 = qualityMenu.getByRole('menuitemradio', { name: /480P/i });
+  await expect(option480).toBeVisible({ timeout: 20_000 });
+  const request480Promise = page.waitForRequest(
+    (request) => {
+      const pathname = new URL(request.url()).pathname;
+      return (
+        pathname.includes(`/${room.roomId}_480p`) &&
+        /\.(m3u8|ts)$/i.test(pathname)
+      );
+    },
+    { timeout: 20_000 },
+  );
+  await option480.click();
+  const request480 = await request480Promise;
+  expect(new URL(request480.url()).pathname).toContain(`/${room.roomId}_480p`);
+  await expect(qualityMenu).toBeHidden();
+  await expect(qualityBadge).toContainText('480P', { timeout: 20_000 });
+
+  const video = page.locator('video.player-video');
+  await expect(video).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0.2);
+  const timeAfter480 = await video.evaluate(
+    (element) => (element as HTMLVideoElement).currentTime,
+  );
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(timeAfter480 + 0.2);
+  await expect
+    .poll(async () =>
+      video.evaluate((element) => (element as HTMLVideoElement).paused),
+    )
+    .toBe(false);
+
   await page.locator('.player-stage').hover();
   await lineButton.click();
   await expect(lineMenu).toBeVisible();
   const backFlvRequestPromise = page.waitForRequest((request) => {
-    return new URL(request.url()).pathname === flvPath;
+    const pathname = new URL(request.url()).pathname;
+    return (
+      pathname === flvPath ||
+      pathname === `/srs-live/live/${room.roomId}_480p.flv`
+    );
   });
   await lineMenu
     .getByRole('menuitemradio', { name: /FLV 线路1 · 阿里云/ })
     .click();
   const backFlvRequest = await backFlvRequestPromise;
-  expect(new URL(backFlvRequest.url()).pathname).toBe(flvPath);
+  expect([
+    flvPath,
+    `/srs-live/live/${room.roomId}_480p.flv`,
+  ]).toContain(new URL(backFlvRequest.url()).pathname);
   await expect(lineButton).toContainText('FLV 线路1');
   await expect(lineButton.locator('svg.spin')).toHaveCount(0);
 
@@ -539,11 +652,18 @@ test('场景 5：默认 HTTP-FLV，HLS 线路 LL-HLS 缓存头与切回 FLV 恢�
 
 test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与 PG activeMicUids 落库', async ({
   page,
-}) => {
+  request,
+}, testInfo) => {
   const room = requireAcceptanceRoom();
+  // Ensure idempotent initial state if a prior run was interrupted before leaving mic.
+  await request.post(
+    `${BFF_BASE}/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/link-mic/leave`,
+    { data: { targetUid: 'guest' } },
+  );
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   let joinRequestCount = 0;
+  let mediaLocalAudioInfoRequestCount = 0;
   page.on('console', (message) => {
     if (message.type() === 'error') {
       consoleErrors.push(message.text());
@@ -560,6 +680,9 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
       request.method() === 'POST'
     ) {
       joinRequestCount += 1;
+    }
+    if (pathname === '/media-local-audio/info') {
+      mediaLocalAudioInfoRequestCount += 1;
     }
   });
 
@@ -631,12 +754,6 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     );
   });
   const refreshEnterPromise = waitEnter();
-  const audioInfoResponsePromise = page.waitForResponse((response) => {
-    return (
-      new URL(response.url()).pathname === '/media-local-audio/info' &&
-      response.request().method() === 'GET'
-    );
-  });
   await applicantRow
     .getByRole('button', { name: '同意上麦（房主授权）', exact: true })
     .click();
@@ -661,17 +778,6 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     : [];
   expect(refreshedActiveUids).toContain('guest');
 
-  const audioInfoResponse = await audioInfoResponsePromise;
-  expect(audioInfoResponse.status()).toBe(200);
-  const audioInfoPayload = (await audioInfoResponse.json()) as {
-    available?: boolean;
-    fileName?: string;
-    url?: string;
-  };
-  expect(audioInfoPayload.available).toBe(true);
-  expect(audioInfoPayload.url).toBe('/media-local-audio/sample');
-  expect((audioInfoPayload.fileName ?? '').endsWith('.mp3')).toBe(true);
-
   const resultDialog = page.getByRole('dialog');
   await expect(
     resultDialog.getByRole('heading', { name: '连麦申请已提交', exact: true }),
@@ -687,17 +793,26 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     resultConsole.getByRole('button', { name: '接入 LiveKit 语音', exact: true }),
   ).toBeVisible();
   await expect(
-    resultConsole.getByText('选择语音文件上麦（循环）'),
+    resultConsole.getByText('上传本地音频上麦', { exact: true }),
   ).toBeVisible();
   await expect(
-    resultDialog.getByLabel('选择语音文件上麦（循环）', { exact: true }),
+    resultDialog.getByLabel('上传本地音频上麦', { exact: true }),
   ).toHaveAttribute('accept', 'audio/*');
   await expect(
-    resultConsole.getByRole('button', {
-      name: '一键用 Botan 测试语音上麦',
-      exact: true,
-    }),
-  ).toBeVisible();
+    resultConsole.getByRole('button', { name: /Botan/i }),
+  ).toHaveCount(0);
+  const resultLoopToggle = resultConsole.getByLabel('循环播放本地音频', {
+    exact: true,
+  });
+  await expect(resultLoopToggle).toBeVisible();
+  await expect(resultLoopToggle).toBeChecked();
+  await resultLoopToggle.uncheck();
+  await expect(resultLoopToggle).not.toBeChecked();
+  await resultLoopToggle.check();
+  await expect(resultLoopToggle).toBeChecked();
+  await expect(
+    resultConsole.getByRole('button', { name: '停止音频', exact: true }),
+  ).toHaveCount(0);
   const monitorButton = resultConsole.getByRole('button', {
     name: '本地监听开/关',
     exact: true,
@@ -742,10 +857,13 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
   const queueConsole = queuePanel.locator('.linkmic-console');
   await expect(queueConsole).toBeVisible();
   await expect(
-    queueConsole.getByRole('button', {
-      name: '一键用 Botan 测试语音上麦',
-      exact: true,
-    }),
+    queueConsole.getByRole('button', { name: /Botan/i }),
+  ).toHaveCount(0);
+  await expect(
+    queueConsole.getByLabel('上传本地音频上麦', { exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    queueConsole.getByLabel('循环播放本地音频', { exact: true }),
   ).toBeVisible();
 
   await page.getByRole('link', { name: '开播控台', exact: true }).click();
@@ -787,6 +905,7 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
 
   const reloadQueueConsole = reloadQueuePanel.locator('.linkmic-console');
   await expect(reloadQueueConsole).toBeVisible();
+  await expect(reloadQueueConsole).not.toContainText(/Botan|cohost-botan/i);
   await reloadQueueConsole
     .getByRole('button', { name: '接入 LiveKit 语音', exact: true })
     .click();
@@ -794,9 +913,49 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     '已连接',
     { timeout: 20_000 },
   );
-  await expect(reloadQueueConsole).toContainText('cohost-botan', {
+  await expect(reloadQueueConsole.locator('.linkmic-console-actions')).not.toContainText(
+    /Botan/i,
+  );
+  const reloadLoopToggle = reloadQueueConsole.getByLabel('循环播放本地音频', {
+    exact: true,
+  });
+  await expect(reloadLoopToggle).toBeVisible();
+  await expect(reloadLoopToggle).toBeChecked();
+  const wavPath = testInfo.outputPath('linkmic-upload.wav');
+  fs.mkdirSync(path.dirname(wavPath), { recursive: true });
+  fs.writeFileSync(wavPath, buildTestWav(8, 44100));
+  const uploadInput = reloadQueueConsole.getByLabel('上传本地音频上麦', {
+    exact: true,
+  });
+  await expect(uploadInput).toHaveAttribute('accept', 'audio/*');
+  await uploadInput.setInputFiles(wavPath);
+  await expect(reloadQueueConsole).toContainText('正在推流', {
     timeout: 20_000,
   });
+  await expect(reloadQueueConsole).toContainText('linkmic-upload.wav', {
+    timeout: 20_000,
+  });
+  const stopAudioButton = reloadQueueConsole.getByRole('button', {
+    name: '停止音频',
+    exact: true,
+  });
+  await expect(stopAudioButton).toBeVisible();
+  await reloadLoopToggle.uncheck();
+  await expect(reloadLoopToggle).not.toBeChecked();
+  await expect(reloadQueueConsole).toContainText('单次播放');
+  await reloadLoopToggle.check();
+  await expect(reloadLoopToggle).toBeChecked();
+  await expect(reloadQueueConsole).toContainText('循环播放');
+  await stopAudioButton.click();
+  await expect(reloadQueueConsole).not.toContainText('正在推流', {
+    timeout: 15_000,
+  });
+  await expect(
+    reloadQueueConsole.getByRole('button', { name: '停止音频', exact: true }),
+  ).toHaveCount(0);
+  await expect(reloadQueueConsole.locator('.linkmic-rtc-status')).toContainText(
+    '已连接',
+  );
 
   const reloadSelfSeatRow = reloadSeatList
     .locator('.seat-row')
@@ -832,6 +991,8 @@ test('场景 6：房主审批授权上麦、真实 LiveKit 控制台、下麦与
     return window.sessionStorage.getItem(key);
   }, storedKey);
   expect(storedAfterLeave).toBeNull();
+  expect(mediaLocalAudioInfoRequestCount).toBe(0);
+  await expect(page.getByRole('button', { name: /Botan/i })).toHaveCount(0);
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);

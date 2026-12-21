@@ -28,6 +28,7 @@ const (
 	liveDefaultFallbackBandwidth  = 500000
 	liveH264OriginCodecs          = "avc1.640028,mp4a.40.2"
 	liveH264720Codecs             = "avc1.4d401f,mp4a.40.2"
+	liveH264480Codecs             = "avc1.4d401f,mp4a.40.2"
 	liveH264SDCodecs              = "avc1.4d401e,mp4a.40.2"
 	liveH265Codecs                = "hvc1.1.6.L93.B0,mp4a.40.2"
 	liveMasterPlaylistHeader      = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n"
@@ -426,6 +427,9 @@ func liveVariantCodecs(quality, videoCodec string) string {
 	}
 	if strings.EqualFold(quality, "720p") {
 		return liveH264720Codecs
+	}
+	if strings.EqualFold(quality, "480p") {
+		return liveH264480Codecs
 	}
 	return liveH264SDCodecs
 }

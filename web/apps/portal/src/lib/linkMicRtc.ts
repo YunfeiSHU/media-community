@@ -56,6 +56,7 @@ export interface LinkMicRtcSnapshot {
   audioLevel: number;
   publishingSource: LinkMicPublishingSource;
   publishingLabel: string;
+  fileLoopEnabled: boolean;
   monitorEnabled: boolean;
   remoteMembers: LinkMicRemoteMember[];
   error: string;
@@ -154,6 +155,7 @@ export function createIdleLinkMicSnapshot(
     audioLevel: 0,
     publishingSource: 'none',
     publishingLabel: '',
+    fileLoopEnabled: true,
     monitorEnabled: false,
     remoteMembers: [],
     error: '',
@@ -174,6 +176,7 @@ export class LinkMicRtcController {
   private monitorEnabled = false;
   private publishingSource: LinkMicPublishingSource = 'none';
   private publishingLabel = '';
+  private fileLoopEnabled = true;
   private audioContext: AudioContext | null = null;
   private fileState: PublishedFileState | null = null;
   private micPublication: LocalTrackPublication | null = null;
@@ -241,6 +244,7 @@ export class LinkMicRtcController {
       audioLevel: Math.max(localLevel, remoteLevel),
       publishingSource: this.publishingSource,
       publishingLabel: this.publishingLabel,
+      fileLoopEnabled: this.fileLoopEnabled,
       monitorEnabled: this.monitorEnabled,
       remoteMembers,
       error: this.error,
@@ -547,6 +551,11 @@ export class LinkMicRtcController {
 
   private cleanupFileNodes(state: PublishedFileState): void {
     try {
+      state.source.onended = null;
+    } catch {
+      // Ignore onended cleanup errors.
+    }
+    try {
       state.source.stop();
     } catch {
       // Source may already be stopped.
@@ -623,7 +632,11 @@ export class LinkMicRtcController {
     }
   }
 
-  async publishAudioFile(file: File | Blob, label?: string): Promise<void> {
+  async publishAudioFile(
+    file: File | Blob,
+    label?: string,
+    options?: { loop?: boolean },
+  ): Promise<void> {
     if (!file) {
       throw new Error('未选择语音文件');
     }
@@ -648,7 +661,8 @@ export class LinkMicRtcController {
     const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
     const source = audioContext.createBufferSource();
     source.buffer = decoded;
-    source.loop = true;
+    const loop = options?.loop ?? this.fileLoopEnabled;
+    source.loop = loop;
     const destination = audioContext.createMediaStreamDestination();
     const monitorGain = audioContext.createGain();
     monitorGain.gain.value = 1;
@@ -683,6 +697,12 @@ export class LinkMicRtcController {
       label: resolvedLabel,
     };
     this.fileState = state;
+    source.onended = () => {
+      if (this.fileState !== state) {
+        return;
+      }
+      void this.stopFileSource();
+    };
     try {
       const publication = await room.localParticipant.publishTrack(localTrack, {
         name: resolvedLabel,
@@ -719,6 +739,10 @@ export class LinkMicRtcController {
     this.publishingLabel = resolvedLabel;
     this.localMuted = false;
     this.emit();
+  }
+
+  async stopAudioFile(): Promise<void> {
+    await this.stopFileSource();
   }
 
   async publishAudioUrl(url: string, label?: string): Promise<void> {
@@ -825,6 +849,19 @@ export class LinkMicRtcController {
         } catch {
           // Ignore connect errors if audio context is closed.
         }
+      }
+    }
+    this.emit();
+  }
+
+  setFileLoopEnabled(enabled: boolean): void {
+    this.fileLoopEnabled = enabled === true;
+    const state = this.fileState;
+    if (state) {
+      try {
+        state.source.loop = this.fileLoopEnabled;
+      } catch {
+        // Ignore source.loop update errors while tearing down.
       }
     }
     this.emit();

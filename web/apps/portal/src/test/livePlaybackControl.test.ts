@@ -5,7 +5,10 @@ import {
   LIVE_FLV_BUFFERED_TAIL_OFFSET_SEC,
   LIVE_HLS_RESYNC_THRESHOLD_SEC,
   LIVE_HLS_SEEKABLE_TAIL_OFFSET_SEC,
+  LIVE_HLS_STALE_THRESHOLD_SEC,
+  isLiveHlsPlaybackStale,
   pauseLivePlayback,
+  resyncLiveHlsToEdge,
   resolveLiveFlvSeekTarget,
   resolveLiveHlsSeekTarget,
   resumeLivePlayback,
@@ -30,6 +33,13 @@ function makeRangeList(ranges: Array<[number, number]>) {
   return {
     get length() {
       return ranges.length;
+    },
+    start(index: number) {
+      const range = ranges[index];
+      if (!range) {
+        throw new RangeError(`no range at ${index}`);
+      }
+      return range[0];
     },
     end(index: number) {
       const range = ranges[index];
@@ -100,6 +110,8 @@ function makeVideo(options: {
 
 interface FakeHls extends LiveHlsInstanceLike {
   liveSyncPosition: number | null;
+  currentLevel: number;
+  nextLevel: number;
   stopCalls: number;
   startCalls: Array<number | undefined>;
   listeners: Map<string, Set<(...args: unknown[]) => void>>;
@@ -110,6 +122,8 @@ function makeHls(liveSyncPosition: number | null = 12): FakeHls {
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const hls: FakeHls = {
     liveSyncPosition,
+    currentLevel: -1,
+    nextLevel: -1,
     stopCalls: 0,
     startCalls: [],
     listeners,
@@ -390,4 +404,136 @@ test('resumeLivePlayback without any player instance is a safe no-op', () => {
   assert.equal(result.protocol, null);
   assert.equal(video.playCalls, 0);
   assert.equal(video.currentTime, 3);
+});
+
+test('isLiveHlsPlaybackStale returns false while playback is healthy near live edge', () => {
+  const video = makeVideo({ currentTime: 18, seekable: [[10, 30]] });
+  assert.equal(isLiveHlsPlaybackStale(video, 21), false);
+  assert.equal(isLiveHlsPlaybackStale(video, null), false);
+  assert.equal(isLiveHlsPlaybackStale(makeVideo({ currentTime: 5 }), 8), false);
+  assert.equal(isLiveHlsPlaybackStale(null, 20), false);
+});
+
+test('isLiveHlsPlaybackStale detects lagging more than 6s behind liveSyncPosition', () => {
+  const video = makeVideo({ currentTime: 10, seekable: [[0, 40]] });
+  assert.equal(
+    isLiveHlsPlaybackStale(video, 10 + LIVE_HLS_STALE_THRESHOLD_SEC),
+    false,
+  );
+  assert.equal(
+    isLiveHlsPlaybackStale(video, 10 + LIVE_HLS_STALE_THRESHOLD_SEC + 0.01),
+    true,
+  );
+  assert.equal(isLiveHlsPlaybackStale(video, 24), true);
+  // Custom threshold overrides the 6s default.
+  assert.equal(isLiveHlsPlaybackStale(video, 13, 2), true);
+  assert.equal(isLiveHlsPlaybackStale(video, 13, 4), false);
+});
+
+test('isLiveHlsPlaybackStale detects currentTime falling before seekable.start', () => {
+  const video = makeVideo({ currentTime: 5, seekable: [[10, 30]] });
+  // 5 is only 3s behind liveSyncPosition 8, but it fell out of seekable start (10 - 0.25).
+  assert.equal(isLiveHlsPlaybackStale(video, 8), true);
+  const boundary = makeVideo({ currentTime: 9.75, seekable: [[10, 30]] });
+  assert.equal(isLiveHlsPlaybackStale(boundary, 12), false);
+  const behindBoundary = makeVideo({ currentTime: 9.74, seekable: [[10, 30]] });
+  assert.equal(isLiveHlsPlaybackStale(behindBoundary, 12), true);
+});
+
+test('resyncLiveHlsToEdge forces level, reloads at -1, seeks immediately and plays', () => {
+  const video = makeVideo({ currentTime: 2, seekable: [[0, 30]] });
+  const hls = makeHls(18);
+  hls.currentLevel = 0;
+  hls.nextLevel = 0;
+  const dispose = resyncLiveHlsToEdge({ video, hls, targetLevel: 2 });
+
+  assert.equal(hls.stopCalls, 1);
+  assert.deepEqual(hls.startCalls, [-1]);
+  assert.equal(hls.currentLevel, 2);
+  assert.equal(hls.nextLevel, 2);
+  assert.equal(video.currentTime, 18);
+  assert.equal(video.playCalls, 1);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated)?.size, 1);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered)?.size, 1);
+  dispose();
+});
+
+test('resyncLiveHlsToEdge auto target -1 clears level override and keeps auto ABR', () => {
+  const video = makeVideo({ currentTime: 4, seekable: [[0, 20]] });
+  const hls = makeHls(15);
+  hls.currentLevel = 1;
+  hls.nextLevel = 1;
+  const dispose = resyncLiveHlsToEdge({ video, hls, targetLevel: -1 });
+  assert.equal(hls.currentLevel, -1);
+  assert.equal(hls.nextLevel, -1);
+  assert.deepEqual(hls.startCalls, [-1]);
+  assert.equal(video.currentTime, 15);
+  dispose();
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated)?.size, 0);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered)?.size, 0);
+});
+
+test('resyncLiveHlsToEdge recalibrates once on LEVEL_UPDATED to the newest live slice', () => {
+  const video = makeVideo({ currentTime: 1, seekable: [[0, 30]] });
+  const hls = makeHls(14);
+  resyncLiveHlsToEdge({ video, hls, targetLevel: 1 });
+  assert.equal(video.currentTime, 14);
+  assert.equal(video.playCalls, 1);
+
+  video.currentTime = 5;
+  video.seekHistory.length = 0;
+  hls.liveSyncPosition = 23.5;
+  hls.emit(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated);
+  assert.equal(video.currentTime, 23.5);
+  assert.deepEqual(video.seekHistory, [23.5]);
+  assert.equal(video.playCalls, 2);
+  // One-shot calibration disposes its listeners after recalibrating.
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated)?.size, 0);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered)?.size, 0);
+
+  video.seekHistory.length = 0;
+  hls.liveSyncPosition = 30;
+  hls.emit(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated);
+  assert.deepEqual(video.seekHistory, []);
+});
+
+test('resyncLiveHlsToEdge recalibrates on FRAG_BUFFERED with seekable tail fallback', () => {
+  const video = makeVideo({ currentTime: 3, seekable: [[0, 24]] });
+  const hls = makeHls(null);
+  const dispose = resyncLiveHlsToEdge({
+    video,
+    hls,
+    targetLevel: 0,
+    events: { fragBuffered: 'FRAG_BUFFERED', levelUpdated: 'LEVEL_UPDATED' },
+  });
+  assert.equal(video.currentTime, 24 - LIVE_HLS_SEEKABLE_TAIL_OFFSET_SEC);
+  assert.equal(hls.listeners.get('FRAG_BUFFERED')?.size, 1);
+  assert.equal(hls.listeners.get('LEVEL_UPDATED')?.size, 1);
+
+  video.currentTime = 6;
+  video.seekHistory.length = 0;
+  video.setRanges([[0, 28]]);
+  hls.emit('FRAG_BUFFERED');
+  assert.equal(video.currentTime, 28 - LIVE_HLS_SEEKABLE_TAIL_OFFSET_SEC);
+  assert.deepEqual(video.seekHistory, [28 - LIVE_HLS_SEEKABLE_TAIL_OFFSET_SEC]);
+  assert.equal(video.playCalls, 2);
+  assert.equal(hls.listeners.get('FRAG_BUFFERED')?.size, 0);
+  assert.equal(hls.listeners.get('LEVEL_UPDATED')?.size, 0);
+  dispose();
+});
+
+test('resyncLiveHlsToEdge dispose removes pending listeners and is idempotent', () => {
+  const video = makeVideo({ currentTime: 2, seekable: [[0, 20]] });
+  const hls = makeHls(12);
+  const dispose = resyncLiveHlsToEdge({ video, hls });
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated)?.size, 1);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered)?.size, 1);
+  dispose();
+  dispose();
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.levelUpdated)?.size, 0);
+  assert.equal(hls.listeners.get(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered)?.size, 0);
+  video.seekHistory.length = 0;
+  hls.liveSyncPosition = 19;
+  hls.emit(DEFAULT_LIVE_HLS_RESUME_EVENTS.fragBuffered);
+  assert.deepEqual(video.seekHistory, []);
 });

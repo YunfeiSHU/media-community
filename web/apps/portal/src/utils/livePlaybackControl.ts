@@ -11,6 +11,7 @@ export type PlaybackMode = 'live' | 'vod';
 
 export interface PlaybackRangeListLike {
   readonly length: number;
+  start?(index: number): number;
   end(index: number): number;
 }
 
@@ -26,6 +27,8 @@ export interface LivePlaybackVideoLike {
 
 export interface LiveHlsInstanceLike {
   liveSyncPosition?: number | null;
+  currentLevel?: number;
+  nextLevel?: number;
   stopLoad(): void;
   startLoad(startPosition?: number): void;
   on?(event: string, listener: (...args: unknown[]) => void): void;
@@ -50,6 +53,8 @@ export const DEFAULT_LIVE_HLS_RESUME_EVENTS: LiveHlsResumeEvents = {
 export const LIVE_HLS_SEEKABLE_TAIL_OFFSET_SEC = 0.5;
 export const LIVE_FLV_BUFFERED_TAIL_OFFSET_SEC = 0.3;
 export const LIVE_HLS_RESYNC_THRESHOLD_SEC = 2.5;
+export const LIVE_HLS_STALE_THRESHOLD_SEC = 6;
+export const LIVE_HLS_SEEKABLE_START_TOLERANCE_SEC = 0.25;
 
 function positiveFiniteSeconds(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -90,6 +95,54 @@ export function resolveLiveHlsSeekTarget(
   } catch {
     return null;
   }
+}
+
+/**
+ * Returns true when live HLS playback has fallen off the live edge:
+ * - `video.currentTime` lags `liveSyncPosition` by more than `thresholdSec`
+ *   (defaults to 6s); or
+ * - `video.seekable` is non-empty and `video.currentTime` fell before
+ *   `seekable.start(0) - 0.25s`.
+ */
+export function isLiveHlsPlaybackStale(
+  video: Pick<LivePlaybackVideoLike, 'currentTime' | 'seekable'> | null | undefined,
+  liveSyncPosition?: number | null,
+  thresholdSec: number = LIVE_HLS_STALE_THRESHOLD_SEC,
+): boolean {
+  if (!video) {
+    return false;
+  }
+  const currentTime =
+    typeof video.currentTime === 'number' && Number.isFinite(video.currentTime)
+      ? video.currentTime
+      : 0;
+  const syncPosition = positiveFiniteSeconds(liveSyncPosition);
+  if (syncPosition !== null) {
+    const threshold = normalizedOffset(thresholdSec, LIVE_HLS_STALE_THRESHOLD_SEC);
+    if (syncPosition - currentTime > threshold) {
+      return true;
+    }
+  }
+  const seekable = video.seekable;
+  if (!seekable || seekable.length <= 0) {
+    return false;
+  }
+  try {
+    if (typeof seekable.start !== 'function') {
+      return false;
+    }
+    const start = seekable.start(0);
+    if (
+      typeof start === 'number' &&
+      Number.isFinite(start) &&
+      currentTime < start - LIVE_HLS_SEEKABLE_START_TOLERANCE_SEC
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 /**
@@ -395,4 +448,110 @@ export function resumeLivePlayback(
     };
   }
   return base;
+}
+
+export interface ResyncLiveHlsToEdgeOptions {
+  video: LivePlaybackVideoLike;
+  hls: LiveHlsInstanceLike;
+  /** Explicit level index to force, or -1 for auto ABR. Omit to keep levels unchanged. */
+  targetLevel?: number | null;
+  events?: Partial<LiveHlsResumeEvents>;
+  hlsSeekableTailOffsetSec?: number;
+}
+
+/**
+ * Force-resyncs live HLS playback to the latest live slice. Used both after a
+ * stall recovery and as the quality-switch watchdog fallback when a smooth
+ * `nextLevel` switch cannot land (e.g. origin vs derived PTS/sequence reset):
+ * 1. `stopLoad()` -> optionally pin `currentLevel`/`nextLevel` -> `startLoad(-1)`;
+ * 2. immediately seek `<video>` to `liveSyncPosition` (or `seekable.end - 0.5s`)
+ *    and call `play()`;
+ * 3. listen once for `LEVEL_UPDATED` / `FRAG_BUFFERED`, recalibrate to the newest
+ *    live edge, play again, and clean up.
+ *
+ * Returns a `dispose()` cleanup function for aborted switches/unmounts.
+ */
+export function resyncLiveHlsToEdge(
+  options: ResyncLiveHlsToEdgeOptions,
+): () => void {
+  const noop = (): void => undefined;
+  const video = options?.video;
+  const hls = options?.hls;
+  if (!video || !hls) {
+    return noop;
+  }
+  try {
+    hls.stopLoad();
+  } catch {
+    // Continue: stopLoad failure must not block forced level/seek recovery.
+  }
+  const targetLevel = options.targetLevel;
+  if (typeof targetLevel === 'number' && Number.isFinite(targetLevel)) {
+    try {
+      hls.currentLevel = targetLevel;
+      hls.nextLevel = targetLevel;
+    } catch {
+      // Ignore level assignment errors while tearing down.
+    }
+  }
+  try {
+    hls.startLoad(-1);
+  } catch {
+    // Ignore startLoad errors; seek may still recover playback.
+  }
+
+  const seekToEdge = (): void => {
+    const target = resolveLiveHlsSeekTarget(
+      video,
+      hls.liveSyncPosition,
+      options.hlsSeekableTailOffsetSec,
+    );
+    applySeek(video, target);
+    safePlay(video);
+  };
+  seekToEdge();
+
+  const events: LiveHlsResumeEvents = {
+    ...DEFAULT_LIVE_HLS_RESUME_EVENTS,
+    ...(options.events ?? {}),
+  };
+  let disposed = false;
+  const cleanups: Array<() => void> = [];
+  let dispose = (): void => {
+    disposed = true;
+  };
+  const onResyncEvent = (): void => {
+    if (disposed) {
+      return;
+    }
+    seekToEdge();
+    dispose();
+  };
+  if (typeof hls.on === 'function') {
+    hls.on(events.levelUpdated, onResyncEvent);
+    hls.on(events.fragBuffered, onResyncEvent);
+    cleanups.push(() => {
+      try {
+        hls.off?.(events.levelUpdated, onResyncEvent);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+      try {
+        hls.off?.(events.fragBuffered, onResyncEvent);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    });
+  }
+  dispose = (): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    while (cleanups.length > 0) {
+      const cleanup = cleanups.pop();
+      cleanup?.();
+    }
+  };
+  return dispose;
 }

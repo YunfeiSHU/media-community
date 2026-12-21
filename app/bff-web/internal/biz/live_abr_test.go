@@ -213,7 +213,7 @@ func TestBuildLiveMasterPlaylist_FullLadderSortedWithNoCDN(t *testing.T) {
 	}
 	origin := "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",NAME=\"origin\"\n/srs-live/live/room_abr.m3u8\n"
 	hd := "#EXT-X-STREAM-INF:BANDWIDTH=2628000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\",NAME=\"720p\"\n/srs-live/live/room_abr_720p.m3u8\n"
-	sd480 := "#EXT-X-STREAM-INF:BANDWIDTH=1128000,RESOLUTION=854x480,CODECS=\"avc1.4d401e,mp4a.40.2\",NAME=\"480p\"\n/srs-live/live/room_abr_480p.m3u8\n"
+	sd480 := "#EXT-X-STREAM-INF:BANDWIDTH=1128000,RESOLUTION=854x480,CODECS=\"avc1.4d401f,mp4a.40.2\",NAME=\"480p\"\n/srs-live/live/room_abr_480p.m3u8\n"
 	sd360 := "#EXT-X-STREAM-INF:BANDWIDTH=728000,RESOLUTION=640x360,CODECS=\"avc1.4d401e,mp4a.40.2\",NAME=\"360p\"\n/srs-live/live/room_abr_360p.m3u8\n"
 	io, ih, i480, i360 := strings.Index(out, origin), strings.Index(out, hd), strings.Index(out, sd480), strings.Index(out, sd360)
 	if io < 0 || ih < 0 || i480 < 0 || i360 < 0 {

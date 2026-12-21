@@ -19,6 +19,7 @@ import {
   Send,
   Share2,
   Smile,
+  Square,
   Users,
   X,
 } from 'lucide-react';
@@ -198,12 +199,6 @@ function removeStoredLinkMicCredential(roomId: string): void {
   }
 }
 
-interface LinkMicAudioInfo {
-  available: boolean;
-  fileName: string;
-  url: string;
-}
-
 function lineProtocolFor(line: Pick<LineOption, 'id' | 'url'>): 'flv' | 'hls' {
   const id = typeof line.id === 'string' ? line.id : '';
   const url = typeof line.url === 'string' ? line.url : '';
@@ -344,7 +339,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [rtcSnapshot, setRtcSnapshot] = useState<LinkMicRtcSnapshot>(() =>
     createIdleLinkMicSnapshot(),
   );
-  const [audioInfo, setAudioInfo] = useState<LinkMicAudioInfo | null>(null);
 
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
@@ -739,49 +733,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     };
   }, [linkMicResult?.livekitRoomName, linkMicResult?.rtcToken]);
 
-  // Detect the local looped test voice endpoint as soon as a credential exists.
-  useEffect(() => {
-    if (!linkMicResult) {
-      setAudioInfo(null);
-      return undefined;
-    }
-    let cancelled = false;
-    const loadInfo = async (): Promise<void> => {
-      try {
-        const response = await fetch('/media-local-audio/info', {
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const payload = (await response.json()) as Partial<LinkMicAudioInfo> | null;
-        if (cancelled) {
-          return;
-        }
-        setAudioInfo({
-          available: payload?.available === true,
-          fileName: typeof payload?.fileName === 'string' ? payload.fileName : '',
-          url:
-            typeof payload?.url === 'string' && payload.url.trim() !== ''
-              ? payload.url
-              : '/media-local-audio/sample',
-        });
-      } catch {
-        if (!cancelled) {
-          setAudioInfo({
-            available: false,
-            fileName: '',
-            url: '/media-local-audio/sample',
-          });
-        }
-      }
-    };
-    void loadInfo();
-    return () => {
-      cancelled = true;
-    };
-  }, [linkMicResult]);
-
   // Probe SRS active streams, then load / auto-create the real BFF live room.
   useEffect(() => {
     let cancelled = false;
@@ -797,7 +748,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setQualityId('origin');
     setLinkMicDegraded(false);
     setRequireApproval(false);
-    setAudioInfo(null);
     setDanmakuItems(seedDanmaku());
     setMessages(createSeedChat());
     setContributions(createSeedContributions());
@@ -1816,18 +1766,44 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     }
     try {
       await controller.publishAudioFile(file, file.name);
+      const loopEnabled = controller.getSnapshot().fileLoopEnabled;
       push({
         tone: 'success',
-        title: '语音文件已上麦（循环）',
+        title: loopEnabled ? '本地音频已上麦（循环播放）' : '本地音频已上麦',
         message: `正在通过 LiveKit 推流：${file.name}`,
       });
     } catch (error) {
       push({
         tone: 'error',
-        title: '语音文件上麦失败',
+        title: '本地音频上麦失败',
         message: errorText(error),
       });
     }
+  };
+
+  const handleRtcStopAudio = async (): Promise<void> => {
+    const controller = rtcControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    try {
+      await controller.stopAudioFile();
+      push({ tone: 'success', title: '本地音频已停止推流' });
+    } catch (error) {
+      push({
+        tone: 'error',
+        title: '停止本地音频失败',
+        message: errorText(error),
+      });
+    }
+  };
+
+  const handleRtcSetFileLoop = (enabled: boolean): void => {
+    const controller = rtcControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    controller.setFileLoopEnabled(enabled);
   };
 
   const handleRtcFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -1837,30 +1813,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       return;
     }
     void handleRtcPublishFile(file);
-  };
-
-  const handleRtcPublishBotan = async (): Promise<void> => {
-    const controller = rtcControllerRef.current;
-    if (!controller) {
-      push({ tone: 'error', title: 'LiveKit 语音不可用', message: '请先获取连麦 RTC 凭证' });
-      return;
-    }
-    const url = audioInfo?.url || '/media-local-audio/sample';
-    const label = audioInfo?.fileName || 'Botan 测试语音';
-    try {
-      await controller.publishAudioUrl(url, label);
-      push({
-        tone: 'success',
-        title: 'Botan 测试语音已上麦（循环）',
-        message: `正在通过 LiveKit 推流：${label}`,
-      });
-    } catch (error) {
-      push({
-        tone: 'error',
-        title: 'Botan 测试语音上麦失败',
-        message: errorText(error),
-      });
-    }
   };
 
   const handleRtcToggleMonitor = (): void => {
@@ -1924,7 +1876,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               : '未连接';
   const rtcSourceLabel =
     rtcSnapshot.publishingSource === 'file'
-      ? `本地语音文件循环（${rtcSnapshot.publishingLabel || '语音文件'}）`
+      ? `${rtcSnapshot.fileLoopEnabled ? '循环播放' : '单次播放'} · 正在推流：${rtcSnapshot.publishingLabel || '本地音频'}`
       : rtcSnapshot.publishingSource === 'microphone'
         ? '麦克风实时采集'
         : '未上麦';
@@ -1970,7 +1922,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           </div>
           {rtcSnapshot.remoteMembers.length === 0 ? (
             <p className="linkmic-members-empty">
-              接入后自动订阅并播放 cohost-botan 等远端成员语音。
+              接入后自动订阅并播放远端连麦成员语音。
             </p>
           ) : (
             <ul className="linkmic-member-list">
@@ -2018,23 +1970,32 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           </button>
           <label className="btn btn-secondary btn-sm linkmic-file-label">
             <FileAudio size={14} aria-hidden="true" />
-            <span>选择语音文件上麦（循环）</span>
+            <span>上传本地音频上麦</span>
             <input
               type="file"
               accept="audio/*"
               className="linkmic-file-input"
-              aria-label="选择语音文件上麦（循环）"
+              aria-label="上传本地音频上麦"
               onChange={handleRtcFileChange}
             />
           </label>
-          {audioInfo?.available ? (
+          <label className="linkmic-loop-toggle">
+            <input
+              type="checkbox"
+              aria-label="循环播放本地音频"
+              checked={rtcSnapshot.fileLoopEnabled}
+              onChange={(event) => handleRtcSetFileLoop(event.target.checked)}
+            />
+            <span>循环播放</span>
+          </label>
+          {rtcSnapshot.publishingSource === 'file' ? (
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => void handleRtcPublishBotan()}
+              onClick={() => void handleRtcStopAudio()}
             >
-              <Headphones size={14} aria-hidden="true" />
-              <span>一键用 Botan 测试语音上麦</span>
+              <Square size={13} aria-hidden="true" />
+              <span>停止音频</span>
             </button>
           ) : null}
           <button
@@ -2077,11 +2038,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             <span>下麦并断开</span>
           </button>
         </div>
-        {audioInfo && !audioInfo.available ? (
-          <p className="linkmic-console-hint">
-            未检测到本地 Botan 测试语音文件（/media-local-audio/info 不可用）。
-          </p>
-        ) : null}
       </section>
     );
   };
