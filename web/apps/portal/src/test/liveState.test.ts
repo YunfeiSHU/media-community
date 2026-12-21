@@ -15,6 +15,7 @@ import {
   createSeedContributions,
   formatLevelBadge,
   formatMicSlotSummary,
+  hydrateRoomUiStateFromBackend,
   ignoreApplicant,
   removeSeat,
   seatCount,
@@ -185,4 +186,88 @@ test('format helpers and exported constants', () => {
   assert.ok(DANMAKU_COLORS.includes('#F8FAFC'));
   assert.ok(DANMAKU_COLORS.length >= 6);
   assert.ok(DEMO_DANMAKU_PHRASES.length >= 8);
+});
+
+test('hydrateRoomUiStateFromBackend builds real host and deduped active mic guests', () => {
+  const state = hydrateRoomUiStateFromBackend(
+    {
+      anchorUid: 'anchor-makeine-live',
+      anchorName: '败犬女主主播',
+      activeMicUids: ['guest', 'cohost-botan', 'guest', '  ', 'anchor-makeine-live'],
+      maxMicSlots: 8,
+    },
+    { selfUid: 'guest', selfName: '夜航星', now: 5000 },
+  );
+  assert.deepEqual(
+    state.seats.map((seat) => ({
+      uid: seat.uid,
+      name: seat.name,
+      role: seat.role,
+      micEnabled: seat.micEnabled,
+    })),
+    [
+      {
+        uid: 'anchor-makeine-live',
+        name: '败犬女主主播',
+        role: 'host',
+        micEnabled: true,
+      },
+      {
+        uid: 'guest',
+        name: '夜航星',
+        role: 'guest',
+        micEnabled: true,
+      },
+      {
+        uid: 'cohost-botan',
+        name: 'cohost-botan',
+        role: 'guest',
+        micEnabled: true,
+      },
+    ],
+  );
+  assert.deepEqual(state.applicants, []);
+  assert.equal(state.seats[0]?.joinedAt, 5000 - 600_000);
+  assert.equal(seatCount(state), 3);
+  assert.equal(formatMicSlotSummary(state, 8), '3/8');
+});
+
+test('hydrateRoomUiStateFromBackend keeps only the real host when no mics are active', () => {
+  const state = hydrateRoomUiStateFromBackend({
+    anchorUid: 'anchor_real',
+    activeMicUids: [],
+    maxMicSlots: 4,
+  });
+  assert.equal(state.seats.length, 1);
+  assert.equal(state.seats[0]?.uid, 'anchor_real');
+  assert.equal(state.seats[0]?.name, 'anchor_real');
+  assert.equal(state.seats[0]?.role, 'host');
+  assert.deepEqual(state.applicants, []);
+  assert.equal(formatMicSlotSummary(state, 4), '1/4');
+  assert.equal(formatMicSlotSummary(state), '1/9');
+});
+
+test('hydrateRoomUiStateFromBackend maps self uid to selfName even for host or guest', () => {
+  const asHost = hydrateRoomUiStateFromBackend(
+    { anchorUid: 'guest', activeMicUids: ['other-guest'] },
+    { selfUid: 'guest', selfName: '夜航星' },
+  );
+  assert.equal(asHost.seats[0]?.name, '夜航星');
+  assert.equal(asHost.seats[0]?.role, 'host');
+  assert.equal(asHost.seats[1]?.uid, 'other-guest');
+  assert.equal(asHost.seats[1]?.role, 'guest');
+});
+
+test('formatMicSlotSummary honors real maxMicSlots and falls back to MAX_MIC_SEATS', () => {
+  const state = hydrateRoomUiStateFromBackend({
+    anchorUid: 'anchor',
+    activeMicUids: ['guest-a', 'guest-b'],
+    maxMicSlots: 4,
+  });
+  assert.equal(formatMicSlotSummary(state, 4), '3/4');
+  assert.equal(formatMicSlotSummary(state, 8), '3/8');
+  assert.equal(formatMicSlotSummary(state), '3/9');
+  assert.equal(formatMicSlotSummary(state, 0), '3/9');
+  assert.equal(formatMicSlotSummary(state, -2), '3/9');
+  assert.equal(formatMicSlotSummary(state, Number.NaN), '3/9');
 });

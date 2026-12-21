@@ -45,6 +45,78 @@ export function createInitialRoomState(
   };
 }
 
+export interface BackendLiveRoomMicState {
+  anchorUid: string;
+  anchorName?: string;
+  activeMicUids: readonly string[];
+  maxMicSlots?: number;
+}
+
+export interface HydrateRoomUiStateOptions {
+  selfUid?: string;
+  selfName?: string;
+  now?: number;
+}
+
+/**
+ * Hydrates the live-room UI seats from the real backend `room` payload:
+ * the host (`anchorUid`) plus every deduplicated `activeMicUids` guest.
+ * Demo applicants are intentionally empty because `JoinLinkMic` seats guests
+ * immediately in `activeMicUids` when a slot is free.
+ */
+export function hydrateRoomUiStateFromBackend(
+  room: BackendLiveRoomMicState,
+  options: HydrateRoomUiStateOptions = {},
+): LiveRoomUiState {
+  const now =
+    typeof options.now === 'number' && Number.isFinite(options.now)
+      ? options.now
+      : Date.now();
+  const anchorUid = (room?.anchorUid ?? '').trim() || 'anchor';
+  const anchorNameRaw =
+    typeof room?.anchorName === 'string' ? room.anchorName.trim() : '';
+  const selfUid = (options.selfUid ?? '').trim();
+  const selfName = (options.selfName ?? '').trim();
+  const hostName =
+    anchorNameRaw !== ''
+      ? anchorNameRaw
+      : selfUid !== '' && selfUid === anchorUid && selfName !== ''
+        ? selfName
+        : anchorUid;
+  const seats: MicSeat[] = [
+    {
+      uid: anchorUid,
+      name: hostName,
+      role: 'host',
+      micEnabled: true,
+      joinedAt: now - 600_000,
+    },
+  ];
+  const seen = new Set<string>([anchorUid]);
+  const activeMicUids = Array.isArray(room?.activeMicUids) ? room.activeMicUids : [];
+  let guestIndex = 0;
+  for (const rawUid of activeMicUids) {
+    const uid = typeof rawUid === 'string' ? rawUid.trim() : '';
+    if (uid === '' || seen.has(uid)) {
+      continue;
+    }
+    seen.add(uid);
+    const name =
+      selfUid !== '' && uid === selfUid && selfName !== ''
+        ? selfName
+        : uid;
+    seats.push({
+      uid,
+      name,
+      role: 'guest',
+      micEnabled: true,
+      joinedAt: now + guestIndex,
+    });
+    guestIndex += 1;
+  }
+  return { seats, applicants: [] };
+}
+
 export function seatCount(state: LiveRoomUiState): number {
   return state.seats.length;
 }
@@ -306,6 +378,13 @@ export function formatLevelBadge(level: number): string {
   return `Lv.${safe}`;
 }
 
-export function formatMicSlotSummary(state: LiveRoomUiState): string {
-  return `${state.seats.length}/${MAX_MIC_SEATS}`;
+export function formatMicSlotSummary(
+  state: LiveRoomUiState,
+  maxSlots: number = MAX_MIC_SEATS,
+): string {
+  const safeSlots =
+    typeof maxSlots === 'number' && Number.isFinite(maxSlots) && maxSlots > 0
+      ? Math.floor(maxSlots)
+      : MAX_MIC_SEATS;
+  return `${state.seats.length}/${safeSlots}`;
 }

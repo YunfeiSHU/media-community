@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
 
@@ -64,6 +66,46 @@ function requireStudioRoom(): CreatedRoom {
     throw new Error('场景 1 尚未创建真实直播间，无法继续后续串行场景');
   }
   return studioRoom;
+}
+
+interface AcceptanceRoomFile {
+  roomId: string;
+  anchorUid?: string;
+  title?: string;
+  srsApp?: string;
+  srsStream?: string;
+}
+
+let cachedAcceptanceRoom: AcceptanceRoomFile | null = null;
+
+function loadAcceptanceRoom(): AcceptanceRoomFile | null {
+  if (cachedAcceptanceRoom) {
+    return cachedAcceptanceRoom;
+  }
+  const candidates = [
+    path.resolve(process.cwd(), '.tmp', 'acceptance-room.json'),
+    path.resolve(process.cwd(), 'web', '.tmp', 'acceptance-room.json'),
+    path.resolve(process.cwd(), '..', '..', '..', '.tmp', 'acceptance-room.json'),
+  ];
+  for (const candidate of candidates) {
+    if (!fs.existsSync(candidate)) {
+      continue;
+    }
+    const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as AcceptanceRoomFile;
+    if (parsed && typeof parsed.roomId === 'string' && parsed.roomId.trim() !== '') {
+      cachedAcceptanceRoom = parsed;
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function requireAcceptanceRoom(): AcceptanceRoomFile {
+  const room = loadAcceptanceRoom();
+  if (!room) {
+    throw new Error('缺少 .tmp/acceptance-room.json，无法执行真实推流直播验收场景');
+  }
+  return room;
 }
 
 test.describe.configure({ mode: 'serial' });
@@ -385,4 +427,307 @@ test('场景 4：已认证主播 vs 已认证观众 stream_key 权限边界 + �
     `${BFF_BASE}/api/v1/live/rooms/room_does_not_exist_e2e/enter`,
   );
   expect(missing.status()).toBe(404);
+});
+
+test('场景 5：真实直播线路菜单同时展示 FLV/HLS，HLS ABR 文案与 FLV/HLS 协议切换一致', async ({
+  page,
+}) => {
+  const room = requireAcceptanceRoom();
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message);
+  });
+
+  const enterPath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/enter`;
+  const enterResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === enterPath &&
+      response.request().method() === 'GET'
+    );
+  });
+  await page.goto(`/live/${encodeURIComponent(room.roomId)}`);
+  const enterResponse = await enterResponsePromise;
+  expect(enterResponse.status()).toBe(200);
+
+  const lineButton = page.getByRole('button', { name: '切换 CDN 线路' });
+  await expect(lineButton).toBeVisible();
+  // Auto ABR defaults to the real HLS master playlist, so the line button
+  // must show the HLS line instead of a stale FLV label.
+  await expect(lineButton).toContainText('HLS 线路1');
+
+  await page.locator('.player-stage').hover();
+  await lineButton.click();
+  const lineMenu = page.getByRole('menu', { name: 'CDN 线路选择' });
+  await expect(lineMenu).toBeVisible();
+  const flvOptions = lineMenu.getByRole('menuitemradio', { name: /FLV 线路/ });
+  const hlsOptions = lineMenu.getByRole('menuitemradio', { name: /HLS 线路/ });
+  expect(await flvOptions.count()).toBeGreaterThan(0);
+  expect(await hlsOptions.count()).toBeGreaterThan(0);
+  const flvLine1 = lineMenu.getByRole('menuitemradio', {
+    name: /FLV 线路1 · 阿里云/,
+  });
+  await expect(flvLine1).toBeVisible();
+  await expect(
+    lineMenu.getByRole('menuitemradio', { name: /HLS 线路1 · 阿里云/ }),
+  ).toBeVisible();
+
+  const flvRequestPromise = page.waitForRequest((request) => {
+    const pathname = new URL(request.url()).pathname;
+    return pathname.startsWith('/srs-live/') && /\.flv$/i.test(pathname);
+  });
+  await flvLine1.click();
+  const flvRequest = await flvRequestPromise;
+  expect(new URL(flvRequest.url()).pathname).toBe(
+    `/srs-live/live/${room.roomId}.flv`,
+  );
+  await expect(lineButton).toContainText('FLV 线路1');
+  await expect(lineButton.locator('svg.spin')).toHaveCount(0);
+
+  await page.locator('.player-stage').hover();
+  await lineButton.click();
+  await expect(lineMenu).toBeVisible();
+  const hlsRequestPromise = page.waitForRequest((request) => {
+    const pathname = new URL(request.url()).pathname;
+    return /\.m3u8$/i.test(pathname);
+  });
+  await lineMenu
+    .getByRole('menuitemradio', { name: /HLS 线路1 · 阿里云/ })
+    .click();
+  const hlsRequest = await hlsRequestPromise;
+  expect(new URL(hlsRequest.url()).pathname).toBe(
+    `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/master.m3u8`,
+  );
+  await expect(lineButton).toContainText('HLS 线路1');
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('场景 6：连麦队列接真实后端 activeMicUids，切页与刷新后仍保留真实上麦席位', async ({
+  page,
+}) => {
+  const room = requireAcceptanceRoom();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message);
+  });
+
+  const enterPath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/enter`;
+  const joinPath = `/api/v1/live/rooms/${encodeURIComponent(room.roomId)}/link-mic/join`;
+  const waitEnter = () =>
+    page.waitForResponse((response) => {
+      return (
+        new URL(response.url()).pathname === enterPath &&
+        response.request().method() === 'GET'
+      );
+    });
+
+  const enterResponsePromise = waitEnter();
+  await page.goto(`/live/${encodeURIComponent(room.roomId)}`);
+  const enterResponse = await enterResponsePromise;
+  expect(enterResponse.status()).toBe(200);
+  const enterPayload = (await enterResponse.json()) as {
+    room?: {
+      anchorUid?: string;
+      maxMicSlots?: number | string;
+      activeMicUids?: string[];
+    };
+  };
+  const anchorUid = enterPayload.room?.anchorUid ?? '';
+  const maxMicSlots = Number(enterPayload.room?.maxMicSlots ?? 9);
+  const activeMicUids = Array.isArray(enterPayload.room?.activeMicUids)
+    ? enterPayload.room.activeMicUids.filter(
+        (uid): uid is string => typeof uid === 'string' && uid.trim() !== '',
+      )
+    : [];
+
+  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
+  const queuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
+  await expect(queuePanel).toBeVisible();
+  const seatList = queuePanel.locator('.seat-list');
+  const expectedInitialSeats = new Set([anchorUid, ...activeMicUids]);
+  await expect(seatList.locator('.seat-row')).toHaveCount(expectedInitialSeats.size);
+  await expect(seatList).toContainText(anchorUid);
+  await expect(seatList).not.toContainText('浅夏');
+  await expect(seatList).not.toContainText('小鹿');
+  await expect(seatList).not.toContainText('阿泽');
+  await expect(queuePanel.locator('.queue-summary')).toContainText(
+    `/${maxMicSlots}`,
+  );
+
+  await queuePanel.getByRole('button', { name: '申请上麦', exact: true }).click();
+  const joinResponsePromise = page.waitForResponse((response) => {
+    return (
+      new URL(response.url()).pathname === joinPath &&
+      response.request().method() === 'POST'
+    );
+  });
+  const refreshEnterPromise = waitEnter();
+  await page.getByRole('button', { name: '确认申请', exact: true }).click();
+  const joinResponse = await joinResponsePromise;
+  expect(joinResponse.status()).toBe(200);
+  const joinPayload = (await joinResponse.json()) as {
+    livekitRoomName?: string;
+    rtcToken?: string;
+  };
+  expect((joinPayload.livekitRoomName ?? '').trim().length).toBeGreaterThan(0);
+  expect((joinPayload.rtcToken ?? '').trim().length).toBeGreaterThan(0);
+  const refreshEnterResponse = await refreshEnterPromise;
+  expect(refreshEnterResponse.status()).toBe(200);
+  const refreshedPayload = (await refreshEnterResponse.json()) as {
+    room?: { activeMicUids?: string[] };
+  };
+  const refreshedActiveUids = Array.isArray(refreshedPayload.room?.activeMicUids)
+    ? refreshedPayload.room.activeMicUids.filter(
+        (uid): uid is string => typeof uid === 'string' && uid.trim() !== '',
+      )
+    : [];
+  expect(refreshedActiveUids).toContain('guest');
+  await expect(
+    page.getByRole('heading', { name: '连麦申请已提交', exact: true }),
+  ).toBeVisible();
+
+  const storedKey = `media_portal_linkmic:${room.roomId}`;
+  const storedRaw = await page.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, storedKey);
+  expect(storedRaw).not.toBeNull();
+  const storedCredential = JSON.parse(storedRaw ?? '{}') as {
+    roomId?: string;
+    livekitRoomName?: string;
+    rtcToken?: string;
+  };
+  expect(storedCredential.roomId).toBe(room.roomId);
+  expect(storedCredential.livekitRoomName).toBe(joinPayload.livekitRoomName);
+  expect(storedCredential.rtcToken).toBe(joinPayload.rtcToken);
+
+  await page.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(seatList).toContainText('夜航星');
+  const expectedAfterJoinSeats = new Set([anchorUid, ...refreshedActiveUids]);
+  await expect(seatList.locator('.seat-row')).toHaveCount(expectedAfterJoinSeats.size);
+
+  await page.getByRole('link', { name: 'STREAMING 首页' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  const backEnterPromise = waitEnter();
+  await page.goBack();
+  await backEnterPromise;
+  await expect(page).toHaveURL(new RegExp(`/live/${room.roomId}$`));
+
+  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
+  const backQueuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
+  await expect(backQueuePanel).toBeVisible();
+  const backSeatList = backQueuePanel.locator('.seat-list');
+  await expect(backSeatList).toContainText('夜航星');
+  await expect(backSeatList.locator('.seat-row')).toHaveCount(
+    expectedAfterJoinSeats.size,
+  );
+  await expect(backSeatList).not.toContainText('浅夏');
+  await expect(backSeatList).not.toContainText('小鹿');
+  await expect(backSeatList).not.toContainText('阿泽');
+
+  const reloadEnterPromise = waitEnter();
+  await page.reload();
+  await reloadEnterPromise;
+  await page.getByRole('tab', { name: '连麦队列', exact: true }).click();
+  const reloadQueuePanel = page.getByRole('tabpanel', { name: '连麦队列' });
+  await expect(reloadQueuePanel).toBeVisible();
+  const reloadSeatList = reloadQueuePanel.locator('.seat-list');
+  await expect(reloadSeatList).toContainText('夜航星');
+  await expect(reloadSeatList.locator('.seat-row')).toHaveCount(
+    expectedAfterJoinSeats.size,
+  );
+  const reloadStoredRaw = await page.evaluate((key) => {
+    return window.sessionStorage.getItem(key);
+  }, storedKey);
+  expect(reloadStoredRaw).not.toBeNull();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('场景 7：真实直播暂停丢弃旧缓冲，恢复后追帧至最新直播边缘且 0 console error', async ({
+  page,
+}) => {
+  const room = requireAcceptanceRoom();
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on('pageerror', (error) => {
+    pageErrors.push(error.message);
+  });
+
+  await page.goto(`/live/${encodeURIComponent(room.roomId)}`);
+  const video = page.locator('video.player-video');
+  await expect(video).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 25_000 },
+    )
+    .toBeGreaterThan(0.2);
+  await expect
+    .poll(async () =>
+      video.evaluate((element) => (element as HTMLVideoElement).paused),
+    )
+    .toBe(false);
+
+  await page.locator('.player-stage').hover();
+  const pauseButton = page.getByRole('button', { name: '暂停', exact: true });
+  await expect(pauseButton).toBeVisible();
+  await pauseButton.click();
+  await expect
+    .poll(async () =>
+      video.evaluate((element) => (element as HTMLVideoElement).paused),
+    )
+    .toBe(true);
+  const centerPlayButton = page.getByRole('button', {
+    name: '播放视频',
+    exact: true,
+  });
+  await expect(centerPlayButton).toBeVisible();
+  const pausedAt = await video.evaluate(
+    (element) => (element as HTMLVideoElement).currentTime,
+  );
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      }),
+  );
+
+  await centerPlayButton.click();
+  await expect
+    .poll(async () =>
+      video.evaluate((element) => (element as HTMLVideoElement).paused),
+    )
+    .toBe(false);
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((element) => {
+          const media = element as HTMLVideoElement;
+          return Number.isFinite(media.currentTime) ? media.currentTime : 0;
+        }),
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(pausedAt);
+  await expect(page.locator('.player-offline-mask')).toHaveCount(0);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
 });

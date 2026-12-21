@@ -39,10 +39,12 @@ import {
   createSeedContributions,
   formatLevelBadge,
   formatMicSlotSummary,
+  hydrateRoomUiStateFromBackend,
 } from '../lib/liveState.ts';
 import type { ChatMessage, ContributionEntry, LiveRoomUiState } from '../lib/liveState.ts';
 import { api } from '../lib/api.ts';
 import {
+  normalizeEnterLiveRoomResponse,
   normalizeDanmakuResult,
   normalizeGiftResult,
   normalizeJoinLinkMic,
@@ -97,6 +99,112 @@ const FALLBACK_COVER: CoverSpec = {
   secondary: '#06B6D4',
   seed: 'live-room-stage',
 };
+
+const LINK_MIC_STORAGE_PREFIX = 'media_portal_linkmic:';
+const SELF_LINK_MIC_UID = 'guest';
+const SELF_DISPLAY_NAME = '夜航星';
+
+interface StoredLinkMicCredential extends JoinLinkMicResult {
+  roomId: string;
+}
+
+function getSessionStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function linkMicStorageKey(roomId: string): string {
+  return `${LINK_MIC_STORAGE_PREFIX}${roomId}`;
+}
+
+function readStoredLinkMicCredential(roomId: string): StoredLinkMicCredential | null {
+  const id = roomId.trim();
+  const storage = getSessionStorage();
+  if (id === '' || !storage) {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(linkMicStorageKey(id));
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<StoredLinkMicCredential> | null;
+    const livekitRoomName =
+      typeof parsed?.livekitRoomName === 'string' ? parsed.livekitRoomName.trim() : '';
+    const rtcToken = typeof parsed?.rtcToken === 'string' ? parsed.rtcToken.trim() : '';
+    if (livekitRoomName === '' && rtcToken === '') {
+      return null;
+    }
+    return {
+      roomId: typeof parsed?.roomId === 'string' && parsed.roomId.trim() !== '' ? parsed.roomId : id,
+      livekitRoomName,
+      rtcToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLinkMicCredential(
+  roomId: string,
+  credential: JoinLinkMicResult,
+): void {
+  const id = roomId.trim();
+  const storage = getSessionStorage();
+  if (id === '' || !storage) {
+    return;
+  }
+  try {
+    const payload: StoredLinkMicCredential = {
+      roomId: id,
+      livekitRoomName: credential.livekitRoomName,
+      rtcToken: credential.rtcToken,
+    };
+    storage.setItem(linkMicStorageKey(id), JSON.stringify(payload));
+  } catch {
+    // Session storage errors (private mode / quota) are non-fatal.
+  }
+}
+
+function lineProtocolFor(line: Pick<LineOption, 'id' | 'url'>): 'flv' | 'hls' {
+  const id = typeof line.id === 'string' ? line.id : '';
+  const url = typeof line.url === 'string' ? line.url : '';
+  if (
+    id.startsWith('live-hls-') ||
+    id === 'live-srs-hls' ||
+    /\.m3u8(\?|$)/i.test(url)
+  ) {
+    return 'hls';
+  }
+  if (
+    id.startsWith('live-flv-') ||
+    id === 'live-srs-flv' ||
+    /\.flv(\?|$)/i.test(url)
+  ) {
+    return 'flv';
+  }
+  return 'flv';
+}
+
+function hydrateLiveStateFromSession(session: LiveRoomSession): LiveRoomUiState {
+  if (session.source === 'demo') {
+    return createInitialRoomState('林晨', '沐沐');
+  }
+  return hydrateRoomUiStateFromBackend(
+    {
+      anchorUid: session.room.anchorUid,
+      activeMicUids: session.room.activeMicUids ?? [],
+      maxMicSlots: session.room.maxMicSlots,
+    },
+    {
+      selfUid: SELF_LINK_MIC_UID,
+      selfName: SELF_DISPLAY_NAME,
+    },
+  );
+}
 
 function seedDanmaku(): DanmakuItem[] {
   return [
@@ -162,7 +270,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [colorIndex, setColorIndex] = useState(0);
   const [sendingDanmaku, setSendingDanmaku] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'rank' | 'queue'>('chat');
-  const [liveState, setLiveState] = useState<LiveRoomUiState>(() => createInitialRoomState('林晨', '沐沐'));
+  const [liveState, setLiveState] = useState<LiveRoomUiState>(() => ({ seats: [], applicants: [] }));
   const [followed, setFollowed] = useState(false);
   const [likes, setLikes] = useState(106000);
   const [selectedGiftId, setSelectedGiftId] = useState('heart');
@@ -316,6 +424,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     if (!session) {
       return [];
     }
+    const mergedLines: LineOption[] = [];
     const flvLines: LineOption[] = [];
     const sortedFlv = session.flvLines
       .slice()
@@ -336,9 +445,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         });
       }
     }
-    if (flvLines.length > 0) {
-      return flvLines;
-    }
+    mergedLines.push(...flvLines);
     const hlsLines: LineOption[] = [];
     const sortedHls = session.hlsLines
       .slice()
@@ -359,8 +466,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
         });
       }
     }
-    if (hlsLines.length > 0) {
-      return hlsLines;
+    mergedLines.push(...hlsLines);
+    if (mergedLines.length > 0) {
+      return mergedLines;
     }
     if (liveSources.flvUrl !== '') {
       return [
@@ -456,6 +564,37 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     liveProtocol,
   ]);
 
+  // Keep the active line button aligned with the real playback protocol so
+  // HLS ABR never displays a stale FLV line label (and vice versa).
+  useEffect(() => {
+    if (!session || !isRoomLive || lines.length === 0) {
+      return;
+    }
+    const effective = livePlaybackTarget.effectiveProtocol;
+    const current = lines.find((line) => line.id === activeLineId) ?? null;
+    if (current && lineProtocolFor(current) === effective) {
+      return;
+    }
+    const sameProvider = current
+      ? lines.find(
+          (line) =>
+            lineProtocolFor(line) === effective &&
+            line.provider === current.provider,
+        )
+      : undefined;
+    const target =
+      sameProvider ?? lines.find((line) => lineProtocolFor(line) === effective);
+    if (target && target.id !== activeLineId) {
+      setActiveLineId(target.id);
+    }
+  }, [
+    session,
+    isRoomLive,
+    lines,
+    activeLineId,
+    livePlaybackTarget.effectiveProtocol,
+  ]);
+
   useEffect(() => {
     if (liveStreamType !== 'hls') {
       setActiveLiveHlsLevel(null);
@@ -544,7 +683,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setDanmakuItems(seedDanmaku());
     setMessages(createSeedChat());
     setContributions(createSeedContributions());
-    setLiveState(createInitialRoomState('林晨', '沐沐'));
+    setLiveState({ seats: [], applicants: [] });
+    setLinkMicResult(null);
+    setLinkMicStep(null);
     setPk({ homeScore: 142800, awayScore: 103400, countdownSeconds: 165 });
     setFollowed(false);
     setPlaying(true);
@@ -590,6 +731,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             : null);
         setMatchedSrsStream(matched);
         setSession(result.session);
+        setLiveState(hydrateLiveStateFromSession(result.session));
+        setLinkMicResult(
+          readStoredLinkMicCredential(
+            result.session.room.roomId || result.effectiveRoomId,
+          ),
+        );
         const startSec = result.session.room.startedAtUnix > 0
           ? Math.max(0, Math.floor(Date.now() / 1000) - result.session.room.startedAtUnix)
           : 0;
@@ -611,7 +758,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             srsStream: targetRoomId,
           }) ?? srsList.find((stream) => stream.name === targetRoomId) ?? null;
         setMatchedSrsStream(matched);
-        setSession({
+        const fallbackSession: LiveRoomSession = {
           room: {
             roomId: targetRoomId,
             anchorUid: 'anchor_offline',
@@ -636,7 +783,10 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           abrMode: '',
           source: 'backend',
           requestedRoomId: targetRoomId,
-        });
+        };
+        setSession(fallbackSession);
+        setLiveState(hydrateLiveStateFromSession(fallbackSession));
+        setLinkMicResult(readStoredLinkMicCredential(targetRoomId));
         setCurrentTime(0);
         setLoadError(
           [errorText(error, 'BFF 直播接口不可用'), srsProbeError]
@@ -951,6 +1101,12 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           : null);
       setMatchedSrsStream(matched);
       setSession(result.session);
+      setLiveState(hydrateLiveStateFromSession(result.session));
+      setLinkMicResult(
+        readStoredLinkMicCredential(
+          result.session.room.roomId || result.effectiveRoomId,
+        ),
+      );
       setLoadError(null);
       if (matched) {
         push({
@@ -1107,7 +1263,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       if (!target) {
         throw new Error('目标线路不可用');
       }
-      if (session?.source === 'backend') {
+      if (session?.source !== 'demo') {
         // Refresh signed lines from bff-web for the chosen provider region.
         const raw = await api.enterLiveRoom(effectiveRoomId, {
           region: target.provider,
@@ -1118,7 +1274,15 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           throw new Error('BFF 未返回可用签名流');
         }
       }
+      const targetProtocol = lineProtocolFor(target);
+      qualityTouchedRef.current = true;
       setActiveLineId(id);
+      setLiveProtocol(targetProtocol);
+      if (targetProtocol === 'flv' && isAutoQualityId(qualityId)) {
+        // Auto ABR resolves to the HLS master playlist; drop back to origin
+        // so selecting an FLV line really plays low-latency HTTP-FLV.
+        setQualityId('origin');
+      }
       push({
         tone: 'success',
         title: 'CDN 线路已切换',
@@ -1322,9 +1486,58 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
       };
     }
     setLinkMicResult(result);
-    setLiveState((prev) =>
-      applyForMic(prev, { uid: 'uid_me', name: '夜航星', level: 24, note: '观众申请连麦' }),
-    );
+    if (degraded) {
+      setLiveState((prev) =>
+        applyForMic(prev, { uid: 'uid_me', name: '夜航星', level: 24, note: '观众申请连麦' }),
+      );
+    } else {
+      writeStoredLinkMicCredential(effectiveRoomId, result);
+      if (session) {
+        const optimisticUids = Array.from(
+          new Set([...(session.room.activeMicUids ?? []), SELF_LINK_MIC_UID]),
+        );
+        setLiveState(
+          hydrateRoomUiStateFromBackend(
+            {
+              anchorUid: session.room.anchorUid,
+              activeMicUids: optimisticUids,
+              maxMicSlots: session.room.maxMicSlots,
+            },
+            { selfUid: SELF_LINK_MIC_UID, selfName: SELF_DISPLAY_NAME },
+          ),
+        );
+      }
+      try {
+        const rawEnter = await api.enterLiveRoom(effectiveRoomId);
+        const refreshed = normalizeEnterLiveRoomResponse(rawEnter, requestedRoomId);
+        if (refreshed.room.roomId !== '') {
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  room: {
+                    ...prev.room,
+                    activeMicUids: refreshed.room.activeMicUids,
+                    maxMicSlots: refreshed.room.maxMicSlots,
+                  },
+                }
+              : prev,
+          );
+          setLiveState(
+            hydrateRoomUiStateFromBackend(
+              {
+                anchorUid: refreshed.room.anchorUid,
+                activeMicUids: refreshed.room.activeMicUids,
+                maxMicSlots: refreshed.room.maxMicSlots,
+              },
+              { selfUid: SELF_LINK_MIC_UID, selfName: SELF_DISPLAY_NAME },
+            ),
+          );
+        }
+      } catch {
+        // Keep the optimistic hydrated seat when the refresh request fails.
+      }
+    }
     setLinkMicBusy(false);
     setLinkMicStep('result');
     if (degraded) {
@@ -1712,7 +1925,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
             <div className="side-pane queue-pane" role="tabpanel" aria-label="连麦队列">
               <div className="queue-summary">
                 <span>
-                  <Mic size={15} aria-hidden="true" /> 连麦席位（{formatMicSlotSummary(liveState)}）
+                  <Mic size={15} aria-hidden="true" /> 连麦席位（{formatMicSlotSummary(liveState, session?.room.maxMicSlots)}）
                 </span>
                 <button type="button" className="btn btn-primary btn-sm" onClick={openLinkMicModal}>
                   <Mic size={14} aria-hidden="true" />

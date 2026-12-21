@@ -44,7 +44,7 @@ test('VOD invalid manual target index is ignored without writing any level prope
   assert.equal(target.currentLevel, 1);
 });
 
-test('live mode keeps immediate switching and auto reset behavior', () => {
+test('live mode switches smoothly via nextLevel without flushing currentLevel', () => {
   const manual = { currentLevel: 0, nextLevel: 0 };
   assert.equal(
     applyHlsQualitySwitch(manual, {
@@ -54,7 +54,7 @@ test('live mode keeps immediate switching and auto reset behavior', () => {
     }),
     true,
   );
-  assert.equal(manual.currentLevel, 2);
+  assert.equal(manual.currentLevel, 0);
   assert.equal(manual.nextLevel, 2);
 
   const auto = { currentLevel: 2, nextLevel: 2 };
@@ -66,7 +66,7 @@ test('live mode keeps immediate switching and auto reset behavior', () => {
     }),
     true,
   );
-  assert.equal(auto.currentLevel, -1);
+  assert.equal(auto.currentLevel, 2);
   assert.equal(auto.nextLevel, -1);
 });
 
@@ -81,8 +81,11 @@ test('hls player config adds VOD buffer limits and preserves live low latency', 
 
   const live = buildHlsPlayerConfig('live');
   assert.equal(live.lowLatencyMode, true);
-  assert.equal(live.backBufferLength, 90);
+  assert.equal(live.backBufferLength, 0);
+  assert.equal(live.liveSyncDurationCount, 2);
+  assert.equal(live.liveMaxLatencyDurationCount, 4);
   assert.equal(live.maxBufferLength, undefined);
+  assert.equal(live.maxMaxBufferLength, undefined);
   assert.equal(vod.emeEnabled, false);
   assert.equal(live.emeEnabled, false);
   assert.equal(vod.drmSystems, undefined);

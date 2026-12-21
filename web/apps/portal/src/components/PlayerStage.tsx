@@ -38,6 +38,10 @@ import { formatCompactK } from '../utils/misc.ts';
 import { applyHlsQualitySwitch, buildHlsPlayerConfig } from '../utils/hlsQualitySwitch.ts';
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import {
+  pauseLivePlayback,
+  resumeLivePlayback,
+} from '../utils/livePlaybackControl.ts';
+import {
   buildShakaClearKeyConfig,
   mapShakaVariantTracksToLevels,
   resolveShakaStartTime,
@@ -362,6 +366,8 @@ export function PlayerStage(props: PlayerStageProps) {
   const initialSeekKeyRef = useRef('');
   const seekTargetRef = useRef(0);
   const hlsInstanceRef = useRef<Hls | null>(null);
+  const mpegtsPlayerRef = useRef<ReturnType<typeof mpegts.createPlayer> | null>(null);
+  const wasLivePausedRef = useRef(false);
   const hlsLevelsRef = useRef<HlsLevelInfo[]>([]);
   const shakaPlayerRef = useRef<shaka.Player | null>(null);
   const shakaLevelsRef = useRef<HlsLevelInfo[]>([]);
@@ -553,6 +559,7 @@ export function PlayerStage(props: PlayerStageProps) {
     }
     setStreamErrorMessage(null);
     let cancelled = false;
+    wasLivePausedRef.current = false;
     let mpegtsPlayer: ReturnType<typeof mpegts.createPlayer> | null = null;
     let hlsInstance: Hls | null = null;
     let shakaPlayer: shaka.Player | null = null;
@@ -633,6 +640,7 @@ export function PlayerStage(props: PlayerStageProps) {
             },
           );
           mpegtsPlayer = player;
+          mpegtsPlayerRef.current = player;
           player.on(mpegts.Events.ERROR, (errorType, errorDetail, errorInfo) => {
             let detail = '';
             if (errorInfo && typeof errorInfo === 'object') {
@@ -956,6 +964,9 @@ export function PlayerStage(props: PlayerStageProps) {
       if (mpegtsPlayer) {
         const player = mpegtsPlayer;
         mpegtsPlayer = null;
+        if (mpegtsPlayerRef.current === player) {
+          mpegtsPlayerRef.current = null;
+        }
         try {
           player.pause();
         } catch {
@@ -1107,12 +1118,38 @@ export function PlayerStage(props: PlayerStageProps) {
       return undefined;
     }
     if (!playing) {
-      try {
-        video.pause();
-      } catch {
-        // Ignore pause errors.
+      if (mode === 'live') {
+        const result = pauseLivePlayback({
+          mode: 'live',
+          video,
+          hls: hlsInstanceRef.current,
+          flvPlayer: mpegtsPlayerRef.current,
+        });
+        wasLivePausedRef.current = result.wasLivePaused;
+      } else {
+        try {
+          video.pause();
+        } catch {
+          // Ignore pause errors.
+        }
       }
       return undefined;
+    }
+    let disposeLiveResume: (() => void) | null = null;
+    if (mode === 'live' && wasLivePausedRef.current) {
+      wasLivePausedRef.current = false;
+      const resumed = resumeLivePlayback({
+        mode: 'live',
+        wasLivePaused: true,
+        video,
+        hls: hlsInstanceRef.current,
+        flvPlayer: mpegtsPlayerRef.current,
+        events: {
+          fragBuffered: Hls.Events.FRAG_BUFFERED,
+          levelUpdated: Hls.Events.LEVEL_UPDATED,
+        },
+      });
+      disposeLiveResume = resumed.dispose;
     }
     if (video.ended) {
       try {
@@ -1160,8 +1197,9 @@ export function PlayerStage(props: PlayerStageProps) {
       cancelled = true;
       video.removeEventListener('canplay', attemptPlay);
       video.removeEventListener('loadedmetadata', attemptPlay);
+      disposeLiveResume?.();
     };
-  }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef]);
+  }, [normalizedVideoSrc, resolvedStreamType, playing, videoRef, mode]);
 
   useEffect(() => {
     if (normalizedVideoSrc && Number.isFinite(currentTime) && currentTime > 0) {
