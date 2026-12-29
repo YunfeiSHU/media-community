@@ -54,7 +54,7 @@ func TestSendGift_Concurrent100ZeroOverdraft(t *testing.T) {
 		roomID       = "room-gift-concurrent"
 		senderUID    = "sender-1"
 		receiverUID  = "anchor-1"
-		giftID       = "gift-rocket"
+		giftID       = "heart"
 	)
 	env.wallet.SetBalance(senderUID, balance)
 
@@ -167,7 +167,7 @@ func TestSendGift_IdempotentReplayConcurrent100(t *testing.T) {
 				RoomId:         "room-idem",
 				SenderUid:      senderUID,
 				ReceiverUid:    "anchor-idem",
-				GiftId:         "gift-1",
+				GiftId:         "heart",
 				Quantity:       1,
 				UnitPriceCents: giftPrice,
 				IdempotencyKey: idempotencyKey,
@@ -219,15 +219,14 @@ func TestSendGift_IdempotentReplayConcurrent100(t *testing.T) {
 func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 	env := newTestEnv(t, nil)
 	const senderUID = "sender-seq"
-	env.wallet.SetBalance(senderUID, 250)
+	env.wallet.SetBalance(senderUID, 500)
 	ctx := context.Background()
 	req := &interactv1.SendGiftRequest{
 		RoomId:         "room-seq",
 		SenderUid:      senderUID,
 		ReceiverUid:    "anchor-seq",
-		GiftId:         "gift-seq",
+		GiftId:         "heart",
 		Quantity:       2,
-		UnitPriceCents: 50,
 		IdempotencyKey: "idem-seq-1",
 	}
 
@@ -235,14 +234,14 @@ func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first SendGift failed: %v", err)
 	}
-	if first.GetDeduplicated() || first.GetRemainingBalanceCents() != 150 || first.GetLedgerId() == "" {
+	if first.GetDeduplicated() || first.GetRemainingBalanceCents() != 300 || first.GetLedgerId() == "" {
 		t.Fatalf("unexpected first response: %+v", first)
 	}
 	if env.kafka.Count() != 1 || len(env.pub.MessagesByChannel(centrifugo.GiftChannel("room-seq"))) != 1 {
 		t.Fatalf("expected one ledger event and one broadcast after first gift")
 	}
 	event := env.kafka.Events()[0]
-	if event.LedgerID != first.GetLedgerId() || event.TotalCents != 100 || event.Quantity != 2 {
+	if event.LedgerID != first.GetLedgerId() || event.TotalCents != 200 || event.UnitPriceCents != 100 || event.Quantity != 2 || event.CatalogVersion != 1 {
 		t.Fatalf("unexpected ledger event: %+v", event)
 	}
 	giftMsgs := env.pub.MessagesByChannel(centrifugo.GiftChannel("room-seq"))
@@ -250,7 +249,7 @@ func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 	if err := json.Unmarshal([]byte(giftMsgs[0].Payload), &broadcast); err != nil {
 		t.Fatalf("unmarshal gift broadcast: %v", err)
 	}
-	if broadcast["ledger_id"] != first.GetLedgerId() || broadcast["total_cents"] != float64(100) || broadcast["type"] != "gift" {
+	if broadcast["ledger_id"] != first.GetLedgerId() || broadcast["total_cents"] != float64(200) || broadcast["unit_price_cents"] != float64(100) || broadcast["type"] != "gift" {
 		t.Fatalf("unexpected gift broadcast payload: %+v", broadcast)
 	}
 
@@ -262,11 +261,11 @@ func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 	if !replay.GetDeduplicated() {
 		t.Fatalf("expected replay to be deduplicated")
 	}
-	if replay.GetLedgerId() != first.GetLedgerId() || replay.GetRemainingBalanceCents() != 150 {
+	if replay.GetLedgerId() != first.GetLedgerId() || replay.GetRemainingBalanceCents() != 300 {
 		t.Fatalf("unexpected replay response: %+v", replay)
 	}
-	if env.wallet.Balance(senderUID) != 150 {
-		t.Fatalf("balance after replay = %d, want 150", env.wallet.Balance(senderUID))
+	if env.wallet.Balance(senderUID) != 300 {
+		t.Fatalf("balance after replay = %d, want 300", env.wallet.Balance(senderUID))
 	}
 	if env.kafka.Count() != 1 || len(env.pub.MessagesByChannel(centrifugo.GiftChannel("room-seq"))) != 1 {
 		t.Fatalf("replay must not emit duplicate ledger events or broadcasts")
@@ -277,9 +276,8 @@ func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 		RoomId:         "room-seq",
 		SenderUid:      senderUID,
 		ReceiverUid:    "anchor-seq",
-		GiftId:         "gift-big",
+		GiftId:         "mic",
 		Quantity:       1,
-		UnitPriceCents: 200,
 		IdempotencyKey: "idem-seq-2",
 	})
 	if err == nil {
@@ -291,7 +289,7 @@ func TestSendGift_IdempotencyReplayAndInsufficientBalance402(t *testing.T) {
 	if code := kerrors.FromError(err).Code; code != 402 {
 		t.Fatalf("error code = %d, want 402", code)
 	}
-	if env.wallet.Balance(senderUID) != 150 {
+	if env.wallet.Balance(senderUID) != 300 {
 		t.Fatalf("balance changed on insufficient gift: %d", env.wallet.Balance(senderUID))
 	}
 	if env.kafka.Count() != 1 || len(env.pub.MessagesByChannel(centrifugo.GiftChannel("room-seq"))) != 1 {

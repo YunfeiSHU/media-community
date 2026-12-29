@@ -1,6 +1,6 @@
 # BUG-004：礼物单价 `unit_price_cents` 由客户端声明，服务端无价目表校验
 
-- **状态**：待评审 / 待修复
+- **状态**：✅ 已修复（`REQ-10.2`，见 [REQ-10.2](../delivery/phase-10/REQ-10.2-server-gift-catalog.md)）
 - **严重级别**：P1（账务完整性：任意用户可以任意低价完成送礼与余额扣减）
 - **模块**：`bff-web`（`SendGift`）、`interact`（`SendGift` 计价）、`api/bff/web/v1/bff.proto`、`api/interact/v1/interact.proto`
 - **发现日期**：2026-12-19
@@ -105,8 +105,8 @@ result, err := uc.wallet.DeductGift(ctx, senderUID, idempotencyKey, totalCents, 
 
 ## 7. 验收标准
 
-- [ ] **AC-1**：客户端传入与目录不一致的 `unit_price_cents` 时请求被拒绝，余额不变。
-- [ ] **AC-2**：不传 `unit_price_cents` 的请求按目录价扣款，账本金额 = 目录价 × 数量。
-- [ ] **AC-3**：目录热更新后新价格立即生效（无需重启），且已有幂等键的重放请求返回原账本结果不受影响。
-- [ ] **AC-4**：`TestChaos_HighConcurrencyGift2000Requests` 仍通过；新增「改价前后账本金额正确」单测。
-- [ ] **AC-5**：`buf breaking` 通过；前端 `types.ts` / `api.ts` / `adapters.ts` 同步更新，`npm test` 全绿。
+- [x] **AC-1**：客户端传入与目录不一致的 `unit_price_cents` 时请求被拒绝，余额不变。
+- [x] **AC-2**：不传 `unit_price_cents` 的请求按目录价扣款，账本金额 = 目录价 × 数量。
+- [x] **AC-3**：目录热更新后新价格立即生效（无需重启），且已有幂等键的重放请求返回原账本结果不受影响。
+- [x] **AC-4**：`TestChaos_HighConcurrencyGift2000Requests` 仍通过；新增「改价前后账本金额正确」单测。
+- [x] **AC-5**：`buf breaking` 通过；前端 `api.ts` / `LiveRoomPage.tsx` 同步更新，`npm test` 全绿。

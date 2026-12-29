@@ -44,6 +44,9 @@ type InteractUsecase struct {
 	policyMu sync.RWMutex
 	policy   InteractPolicy
 
+	catalogMu sync.RWMutex
+	catalog   GiftCatalogSnapshot
+
 	moderationMu       sync.RWMutex
 	moderator          TextModerator
 	muteStore          MuteStore
@@ -92,6 +95,7 @@ func NewInteractUsecase(
 		contributions:      NewMemoryContributionStore(),
 		cfg:                cfg,
 		policy:             DefaultInteractPolicy(),
+		catalog:            DefaultGiftCatalog(),
 		moderator:          moderation.NewTrieFilter(nil),
 		muteStore:          NewMemoryMuteStore(),
 		auditSink:          NewMemoryModerationEventSink(),
@@ -102,8 +106,51 @@ func NewInteractUsecase(
 		if err := hotConfig.Watch(PolicyConfigKey, uc.handlePolicyUpdate); err != nil {
 			return nil, fmt.Errorf("interact: watch %s: %w", PolicyConfigKey, err)
 		}
+		if err := hotConfig.Watch(GiftCatalogConfigKey, uc.handleGiftCatalogUpdate); err != nil {
+			return nil, fmt.Errorf("interact: watch %s: %w", GiftCatalogConfigKey, err)
+		}
 	}
 	return uc, nil
+}
+
+// WithGiftCatalog replaces the active server-authoritative gift catalog.
+func (uc *InteractUsecase) WithGiftCatalog(snapshot GiftCatalogSnapshot) *InteractUsecase {
+	if len(snapshot.Items) == 0 {
+		return uc
+	}
+	uc.catalogMu.Lock()
+	defer uc.catalogMu.Unlock()
+	if snapshot.Version <= 0 {
+		snapshot.Version = 1
+	}
+	uc.catalog = snapshot.Clone()
+	return uc
+}
+
+func (uc *InteractUsecase) handleGiftCatalogUpdate(raw []byte) error {
+	uc.catalogMu.Lock()
+	defer uc.catalogMu.Unlock()
+	next, err := ParseGiftCatalog(raw, uc.catalog)
+	if err != nil {
+		return err
+	}
+	uc.catalog = next
+	return nil
+}
+
+// GiftCatalog returns a copy of the active server-authoritative gift catalog.
+func (uc *InteractUsecase) GiftCatalog() GiftCatalogSnapshot {
+	uc.catalogMu.RLock()
+	defer uc.catalogMu.RUnlock()
+	return uc.catalog.Clone()
+}
+
+// LookupGift resolves one gift SKU and catalog version from the server catalog.
+func (uc *InteractUsecase) LookupGift(giftID string) (GiftCatalogItem, int64, bool) {
+	uc.catalogMu.RLock()
+	defer uc.catalogMu.RUnlock()
+	item, ok := uc.catalog.Items[giftID]
+	return item, uc.catalog.Version, ok
 }
 
 // WithContributionStore overrides the optional gift contribution store.

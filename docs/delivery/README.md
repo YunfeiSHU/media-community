@@ -111,7 +111,7 @@
 | 阶段 | 需求编号 | 小需求名称 | 状态 | 规划锚点 | 关键目标 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **阶段 10** | **REQ-10.1** | 当前工作树回归修复、本地配置对齐与基线收口 | ✅ 已验收 | [REQ-10.1](phase-10/REQ-10.1-baseline-regression-fix.md) | 修 `TestLiveWebhookAuth_EndToEndRegression` 红灯、全库绿灯提交 |
-| **阶段 10** | **REQ-10.2** | 服务端礼物价目表权威化与计价安全收口（BUG-004） | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-102服务端礼物价目表权威化与计价安全收口修复-bug-004) | `GiftCatalog` 热配置权威计价，阻断 1 分刷高价礼物 |
+| **阶段 10** | **REQ-10.2** | 服务端礼物价目表权威化与计价安全收口（BUG-004） | ✅ 已验收 | [REQ-10.2](phase-10/REQ-10.2-server-gift-catalog.md) | `GiftCatalog` 热配置权威计价，阻断 1 分刷高价礼物 |
 | **阶段 10** | **REQ-10.3** | 生产认证、DRM 与启动配置 Fail-Fast 闸门 | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-103生产认证drm-与启动配置-fail-fast-闸门) | `bff-web` 强鉴权、`drm-license` ClearKey/KMS 闸门与 VIP 数据化 |
 | **阶段 10** | **REQ-10.4** | 礼物账务 Redis Outbox 补偿与双钱包对账（DT-013/014） | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-104礼物账务-redis-outbox-补偿与双钱包对账闭环-dt-013--dt-014) | Lua 原子 `XADD` Outbox、PG 死信隔离与钱包对账器 |
 | **阶段 11** | **REQ-11.1** | 连麦审批流、PK 状态机与 `StartLinkMic` 控制面闭环 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-111连麦审批流pk-状态机与-startlinkmic-控制面闭环) | `000014` 迁移、审批前置、BFF 暴露 `StartLinkMic`/PK 契约 |

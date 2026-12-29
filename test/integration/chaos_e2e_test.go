@@ -477,7 +477,7 @@ func TestChaos_HighConcurrencyGift2000Requests(t *testing.T) {
 		senderUID      = "sender-gift-chaos"
 		roomID         = "room-gift-chaos"
 		receiverUID    = "anchor-gift-chaos"
-		giftID         = "gift-chaos-100"
+		giftID         = "heart"
 	)
 	stack.interact.SetWalletBalance(senderUID, initialBalance)
 
@@ -638,7 +638,7 @@ func BenchmarkSendGift(b *testing.B) {
 		senderUID  = "bench-sender"
 		receiverID = "bench-anchor"
 		roomID     = "bench-gift-room"
-		giftID     = "bench-gift"
+		giftID     = "heart"
 	)
 	stack.interact.SetWalletBalance(senderUID, int64(1<<60))
 	conn := newGRPCConn(b, stack.bff.GRPCAddr)

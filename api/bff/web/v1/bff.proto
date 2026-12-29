@@ -201,7 +201,9 @@ message SendGiftRequest {
   string receiver_uid = 2;
   string gift_id = 3;
   int32 quantity = 4;
-  int64 unit_price_cents = 5;
+  // Optional legacy display price. Pricing is authoritative on the server;
+  // non-zero values that differ from the active gift catalog are rejected.
+  int64 unit_price_cents = 5 [deprecated = true];
   string idempotency_key = 6;
 }
 

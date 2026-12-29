@@ -95,10 +95,15 @@ test('PortalApiClient calls all BFF and QoE endpoints with expected payloads', a
     receiverUid: 'anchor',
     giftId: 'heart',
     quantity: 1,
-    unitPriceCents: 100,
     idempotencyKey: 'key_1',
   });
   assert.equal(calls[8]?.url, 'http://bff.test/api/v1/interact/rooms/room_1/gifts');
+  assert.deepEqual(JSON.parse(String(calls[8]?.init?.body)), {
+    receiverUid: 'anchor',
+    giftId: 'heart',
+    quantity: 1,
+    idempotencyKey: 'key_1',
+  });
 
   const events = [
     {

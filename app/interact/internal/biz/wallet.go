@@ -160,6 +160,7 @@ type GiftLedgerEvent struct {
 	Quantity        int32  `json:"quantity"`
 	UnitPriceCents  int64  `json:"unit_price_cents"`
 	TotalCents      int64  `json:"total_cents"`
+	CatalogVersion  int64  `json:"catalog_version,omitempty"`
 	CreatedAtUnixMs int64  `json:"created_at_unix_ms"`
 }
 
@@ -178,6 +179,7 @@ type giftBroadcastPayload struct {
 	Quantity       int32  `json:"quantity"`
 	UnitPriceCents int64  `json:"unit_price_cents"`
 	TotalCents     int64  `json:"total_cents"`
+	CatalogVersion int64  `json:"catalog_version,omitempty"`
 	TimestampMs    int64  `json:"timestamp_ms"`
 }
 
@@ -197,10 +199,24 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id, sender_uid, receiver_uid, gift_id and idempotency_key are required")
 	}
 	quantity := int64(req.GetQuantity())
-	unitPrice := req.GetUnitPriceCents()
-	if quantity <= 0 || unitPrice <= 0 {
-		return nil, commonv1.ErrorErrorReasonInvalidArgument("quantity and unit_price_cents must be positive")
+	if quantity <= 0 {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("quantity must be positive")
 	}
+	item, catalogVersion, ok := uc.LookupGift(giftID)
+	if !ok || !item.Enabled || item.PriceCents <= 0 {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("unknown or disabled gift_id %q", giftID)
+	}
+	clientPrice := req.GetUnitPriceCents()
+	if clientPrice < 0 {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("unit_price_cents must be non-negative")
+	}
+	if clientPrice > 0 && clientPrice != item.PriceCents {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument(
+			"gift %q price mismatch: client=%d server=%d",
+			giftID, clientPrice, item.PriceCents,
+		)
+	}
+	unitPrice := item.PriceCents
 	if quantity > math.MaxInt64/unitPrice {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("gift total amount overflows")
 	}
@@ -240,6 +256,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		Quantity:        int32(quantity),
 		UnitPriceCents:  unitPrice,
 		TotalCents:      totalCents,
+		CatalogVersion:  catalogVersion,
 		CreatedAtUnixMs: now.UnixMilli(),
 	}
 
@@ -267,6 +284,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		Quantity:       int32(quantity),
 		UnitPriceCents: unitPrice,
 		TotalCents:     totalCents,
+		CatalogVersion: catalogVersion,
 		TimestampMs:    now.UnixMilli(),
 	})
 	if err != nil {

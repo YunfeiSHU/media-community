@@ -136,7 +136,8 @@ export interface SendGiftBody {
   receiverUid: string;
   giftId: string;
   quantity: number;
-  unitPriceCents: number;
+  /** Optional legacy display price; pricing is authoritative on the server. */
+  unitPriceCents?: number;
   idempotencyKey: string;
 }
 

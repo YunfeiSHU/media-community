@@ -1701,7 +1701,6 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           receiverUid,
           giftId: gift.id,
           quantity: 1,
-          unitPriceCents: gift.priceCents,
           idempotencyKey: randomToken('gift'),
         },
         { guestId: selfMicUid },

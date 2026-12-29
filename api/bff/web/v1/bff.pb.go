@@ -1869,13 +1869,17 @@ func (x *SendDanmakuResponse) GetMessageId() string {
 }
 
 type SendGiftRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	RoomId         string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
-	ReceiverUid    string                 `protobuf:"bytes,2,opt,name=receiver_uid,json=receiverUid,proto3" json:"receiver_uid,omitempty"`
-	GiftId         string                 `protobuf:"bytes,3,opt,name=gift_id,json=giftId,proto3" json:"gift_id,omitempty"`
-	Quantity       int32                  `protobuf:"varint,4,opt,name=quantity,proto3" json:"quantity,omitempty"`
-	UnitPriceCents int64                  `protobuf:"varint,5,opt,name=unit_price_cents,json=unitPriceCents,proto3" json:"unit_price_cents,omitempty"`
-	IdempotencyKey string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	RoomId      string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	ReceiverUid string                 `protobuf:"bytes,2,opt,name=receiver_uid,json=receiverUid,proto3" json:"receiver_uid,omitempty"`
+	GiftId      string                 `protobuf:"bytes,3,opt,name=gift_id,json=giftId,proto3" json:"gift_id,omitempty"`
+	Quantity    int32                  `protobuf:"varint,4,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	// Optional legacy display price. Pricing is authoritative on the server;
+	// non-zero values that differ from the active gift catalog are rejected.
+	//
+	// Deprecated: Marked as deprecated in bff/web/v1/bff.proto.
+	UnitPriceCents int64  `protobuf:"varint,5,opt,name=unit_price_cents,json=unitPriceCents,proto3" json:"unit_price_cents,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1938,6 +1942,7 @@ func (x *SendGiftRequest) GetQuantity() int32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in bff/web/v1/bff.proto.
 func (x *SendGiftRequest) GetUnitPriceCents() int64 {
 	if x != nil {
 		return x.UnitPriceCents
@@ -2531,13 +2536,13 @@ const file_bff_web_v1_bff_proto_rawDesc = "" +
 	"\tthrottled\x18\x02 \x01(\bR\tthrottled\x12\x1c\n" +
 	"\tmoderated\x18\x03 \x01(\bR\tmoderated\x12\x1d\n" +
 	"\n" +
-	"message_id\x18\x04 \x01(\tR\tmessageId\"\xd5\x01\n" +
+	"message_id\x18\x04 \x01(\tR\tmessageId\"\xd9\x01\n" +
 	"\x0fSendGiftRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
 	"\freceiver_uid\x18\x02 \x01(\tR\vreceiverUid\x12\x17\n" +
 	"\agift_id\x18\x03 \x01(\tR\x06giftId\x12\x1a\n" +
-	"\bquantity\x18\x04 \x01(\x05R\bquantity\x12(\n" +
-	"\x10unit_price_cents\x18\x05 \x01(\x03R\x0eunitPriceCents\x12'\n" +
+	"\bquantity\x18\x04 \x01(\x05R\bquantity\x12,\n" +
+	"\x10unit_price_cents\x18\x05 \x01(\x03B\x02\x18\x01R\x0eunitPriceCents\x12'\n" +
 	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"\x8b\x01\n" +
 	"\x10SendGiftResponse\x12\x1b\n" +
 	"\tledger_id\x18\x01 \x01(\tR\bledgerId\x126\n" +

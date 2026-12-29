@@ -398,14 +398,18 @@ func (x *SendLikeResponse) GetAggregatedWindowCount() int64 {
 }
 
 type SendGiftRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	RoomId         string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
-	SenderUid      string                 `protobuf:"bytes,2,opt,name=sender_uid,json=senderUid,proto3" json:"sender_uid,omitempty"`
-	ReceiverUid    string                 `protobuf:"bytes,3,opt,name=receiver_uid,json=receiverUid,proto3" json:"receiver_uid,omitempty"`
-	GiftId         string                 `protobuf:"bytes,4,opt,name=gift_id,json=giftId,proto3" json:"gift_id,omitempty"`
-	Quantity       int32                  `protobuf:"varint,5,opt,name=quantity,proto3" json:"quantity,omitempty"`
-	UnitPriceCents int64                  `protobuf:"varint,6,opt,name=unit_price_cents,json=unitPriceCents,proto3" json:"unit_price_cents,omitempty"`
-	IdempotencyKey string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	RoomId      string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	SenderUid   string                 `protobuf:"bytes,2,opt,name=sender_uid,json=senderUid,proto3" json:"sender_uid,omitempty"`
+	ReceiverUid string                 `protobuf:"bytes,3,opt,name=receiver_uid,json=receiverUid,proto3" json:"receiver_uid,omitempty"`
+	GiftId      string                 `protobuf:"bytes,4,opt,name=gift_id,json=giftId,proto3" json:"gift_id,omitempty"`
+	Quantity    int32                  `protobuf:"varint,5,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	// Optional legacy display price. Pricing is authoritative on the server;
+	// non-zero values that differ from the active gift catalog are rejected.
+	//
+	// Deprecated: Marked as deprecated in interact/v1/interact.proto.
+	UnitPriceCents int64  `protobuf:"varint,6,opt,name=unit_price_cents,json=unitPriceCents,proto3" json:"unit_price_cents,omitempty"`
+	IdempotencyKey string `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -475,6 +479,7 @@ func (x *SendGiftRequest) GetQuantity() int32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in interact/v1/interact.proto.
 func (x *SendGiftRequest) GetUnitPriceCents() int64 {
 	if x != nil {
 		return x.UnitPriceCents
@@ -1032,15 +1037,15 @@ const file_interact_v1_interact_proto_rawDesc = "" +
 	"\buser_uid\x18\x02 \x01(\tR\auserUid\x12\x14\n" +
 	"\x05count\x18\x03 \x01(\x05R\x05count\"J\n" +
 	"\x10SendLikeResponse\x126\n" +
-	"\x17aggregated_window_count\x18\x01 \x01(\x03R\x15aggregatedWindowCount\"\xf4\x01\n" +
+	"\x17aggregated_window_count\x18\x01 \x01(\x03R\x15aggregatedWindowCount\"\xf8\x01\n" +
 	"\x0fSendGiftRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1d\n" +
 	"\n" +
 	"sender_uid\x18\x02 \x01(\tR\tsenderUid\x12!\n" +
 	"\freceiver_uid\x18\x03 \x01(\tR\vreceiverUid\x12\x17\n" +
 	"\agift_id\x18\x04 \x01(\tR\x06giftId\x12\x1a\n" +
-	"\bquantity\x18\x05 \x01(\x05R\bquantity\x12(\n" +
-	"\x10unit_price_cents\x18\x06 \x01(\x03R\x0eunitPriceCents\x12'\n" +
+	"\bquantity\x18\x05 \x01(\x05R\bquantity\x12,\n" +
+	"\x10unit_price_cents\x18\x06 \x01(\x03B\x02\x18\x01R\x0eunitPriceCents\x12'\n" +
 	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"\x8b\x01\n" +
 	"\x10SendGiftResponse\x12\x1b\n" +
 	"\tledger_id\x18\x01 \x01(\tR\bledgerId\x126\n" +

@@ -129,27 +129,26 @@ func TestRoomContributionsAggregateSortAndFilter(t *testing.T) {
 	env.wallet.SetBalance("u-b", 10000)
 	env.wallet.SetBalance("u-c", 10000)
 
-	send := func(uid string, price int64, key string) {
+	send := func(uid string, qty int32, key string) {
 		t.Helper()
 		if _, err := env.uc.SendGift(ctx, &interactv1.SendGiftRequest{
 			RoomId:         roomID,
 			SenderUid:      uid,
 			ReceiverUid:    "anchor-rank",
 			GiftId:         "heart",
-			Quantity:       1,
-			UnitPriceCents: price,
+			Quantity:       qty,
 			IdempotencyKey: key,
 		}); err != nil {
 			t.Fatalf("SendGift %s failed: %v", key, err)
 		}
 	}
-	send("u-a", 100, "k-a-1")
-	send("u-a", 100, "k-a-2")
-	send("u-b", 300, "k-b-1")
-	send("u-c", 150, "k-c-1")
-	send("u-c", 150, "k-c-2")
+	send("u-a", 1, "k-a-1")
+	send("u-a", 1, "k-a-2")
+	send("u-b", 3, "k-b-1")
+	send("u-c", 2, "k-c-1")
+	send("u-c", 1, "k-c-2")
 	// Duplicate idempotency key must not double-count the contribution.
-	send("u-b", 300, "k-b-1")
+	send("u-b", 3, "k-b-1")
 
 	resp, err := env.uc.GetRoomContributions(ctx, &interactv1.GetRoomContributionsRequest{
 		RoomId: roomID,

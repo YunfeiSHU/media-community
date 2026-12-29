@@ -99,8 +99,8 @@ func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.G
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO billing.gift_ledgers (
 			ledger_id, idempotency_key, room_id, sender_uid, receiver_uid,
-			gift_id, quantity, total_cents
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			gift_id, quantity, total_cents, unit_price_cents, catalog_version
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		ON CONFLICT (idempotency_key) DO NOTHING`,
 		event.LedgerID,
 		event.IdempotencyKey,
@@ -110,6 +110,8 @@ func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.G
 		event.GiftID,
 		event.Quantity,
 		event.TotalCents,
+		event.UnitPriceCents,
+		event.CatalogVersion,
 	)
 	if err != nil {
 		return fmt.Errorf("interact: insert gift ledger: %w", err)
