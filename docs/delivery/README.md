@@ -116,7 +116,7 @@
 | **阶段 10** | **REQ-10.4** | 礼物账务 Redis Outbox 补偿与双钱包对账（DT-013/014） | ✅ 已验收 | [REQ-10.4](phase-10/REQ-10.4-gift-outbox-reconcile.md) | Lua 原子 `XADD` Outbox、PG 死信隔离与钱包对账器 |
 | **阶段 11** | **REQ-11.1** | 连麦审批流、PK 状态机与 `StartLinkMic` 控制面闭环 | ✅ 已验收 | [REQ-11.1](phase-11/REQ-11.1-linkmic-approval-and-pk-ctrl.md) | `000014` 迁移、审批前置、BFF 暴露 `StartLinkMic`/PK 契约 |
 | **阶段 11** | **REQ-11.2** | LiveKit Egress 无冲突混流旁路、本地编排与公网入口 | ✅ 已验收 | [REQ-11.2](phase-11/REQ-11.2-livekit-egress-mix-pipeline.md) | `<roomId>_mix` 独立流、补 `livekit-egress` 容器与 APISIX WSS 7880 |
-| **阶段 11** | **REQ-11.3** | Web 端音视频连麦、PK 对战视图与 CDN ↔ RTC `< 1s` 切麦 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-113web-端音视频连麦pk-对战视图与-cdn--rtc--1s-平滑切麦) | 摄像头视频轨、直播间无感切麦与实时 PK 能量条 |
+| **阶段 11** | **REQ-11.3** | Web 端音视频连麦、PK 对战视图与 CDN ↔ RTC `< 1s` 切麦 | ✅ 已验收 | [REQ-11.3](phase-11/REQ-11.3-web-av-linkmic-pk-switch.md) | 摄像头视频轨、直播间无感切麦与实时 PK 能量条 |
 | **阶段 12** | **REQ-12.1** | CI 门禁升级与 Proto ↔ TS 契约一致性校验（DT-001） | ✅ 已验收 | [REQ-12.1](phase-12/REQ-12.1-ci-hardening-and-contract-check.md) | CI 升 Go 1.26、去 `\|\| true`、纳管 Portal/`vod-edge` 与契约脚本 |
 | **阶段 12** | **REQ-12.2** | BFF 契约真源收口、Wire 统一与选型文档纠偏（DT-002/007） | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-122bff-契约真源收口wire-统一与选型文档纠偏闭环-dt-002--dt-007) | 手写路由入 `bff.proto`、`bff-web` 补 `wire`、对齐 `docs/02` |
 | **阶段 12** | **REQ-12.3** | 前端 `@media/player-sdk` 与 Portal 双轨收敛及重构 | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-123前端-mediaplayer-sdk-与-portal-双轨收敛及巨型文件重构) | 统一播放器/RTC/QoE 内核、拆分 2000+ 行巨型组件 |

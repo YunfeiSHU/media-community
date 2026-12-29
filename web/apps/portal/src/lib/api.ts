@@ -6,27 +6,37 @@
 import type {
   ApiErrorBody,
   RawAbortVodUploadResponse,
+  RawAcceptPkBattleResponse,
+  RawApplyLinkMicResponse,
+  RawApproveLinkMicResponse,
   RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
   RawCreateLiveRoomResponse,
   RawCreateVodUploadResponse,
   RawDeleteVodWatchHistoryResponse,
+  RawEndPkBattleResponse,
   RawEnterLiveRoomResponse,
   RawEnsureLiveAbrResponse,
+  RawGetActivePkSessionResponse,
   RawGetRoomContributionsResponse,
   RawGetVodPlaybackResponse,
   RawGetWalletBalanceResponse,
   RawJoinLinkMicResponse,
+  RawListLinkMicApplicationsResponse,
   RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawQoeReportResponse,
   RawRecordVodWatchHistoryResponse,
   RawRechargeWalletResponse,
+  RawRejectLinkMicResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
   RawSendLikeResponse,
   RawSignVodUploadPartsResponse,
+  RawStartLinkMicResponse,
+  RawStartPkBattleResponse,
+  RawStopLinkMicResponse,
   UploadedPart,
 } from './types.ts';
 
@@ -173,6 +183,16 @@ export interface QoeReportEvent {
   error_code: number;
   switched_cdn: boolean;
   timestamp_ms: number;
+}
+
+export interface StartLinkMicBody {
+  guestUids?: string[];
+  layout?: 'grid' | 'speaker' | 'pk-split' | string;
+}
+
+export interface StartPkBattleBody {
+  awayRoomId: string;
+  durationSec?: number;
 }
 
 export interface LeaveLinkMicBody {
@@ -452,6 +472,123 @@ export class PortalApiClient {
         method: 'POST',
         body: JSON.stringify(payload),
       },
+    );
+  }
+
+  async startLinkMic(
+    roomId: string,
+    body: StartLinkMicBody = {},
+  ): Promise<RawStartLinkMicResponse> {
+    return this.request<RawStartLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          guestUids: Array.isArray(body.guestUids) ? body.guestUids : [],
+          layout: body.layout ?? 'grid',
+        }),
+      },
+    );
+  }
+
+  async stopLinkMic(roomId: string): Promise<RawStopLinkMicResponse> {
+    return this.request<RawStopLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/stop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
+  async applyLinkMic(
+    roomId: string,
+    options: { guestId?: string } = {},
+  ): Promise<RawApplyLinkMicResponse> {
+    const headers = linkMicGuestHeaders(options?.guestId);
+    return this.request<RawApplyLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+        ...(headers ? { headers } : {}),
+      },
+    );
+  }
+
+  async listLinkMicApplications(
+    roomId: string,
+  ): Promise<RawListLinkMicApplicationsResponse> {
+    return this.request<RawListLinkMicApplicationsResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/applications`,
+    );
+  }
+
+  async approveLinkMic(
+    roomId: string,
+    applicantUid: string,
+  ): Promise<RawApproveLinkMicResponse> {
+    return this.request<RawApproveLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ applicantUid }),
+      },
+    );
+  }
+
+  async rejectLinkMic(
+    roomId: string,
+    applicantUid: string,
+  ): Promise<RawRejectLinkMicResponse> {
+    return this.request<RawRejectLinkMicResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ applicantUid }),
+      },
+    );
+  }
+
+  async startPkBattle(
+    roomId: string,
+    body: StartPkBattleBody,
+  ): Promise<RawStartPkBattleResponse> {
+    return this.request<RawStartPkBattleResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/pk/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          awayRoomId: body.awayRoomId,
+          durationSec: body.durationSec ?? 300,
+        }),
+      },
+    );
+  }
+
+  async acceptPkBattle(pkId: string): Promise<RawAcceptPkBattleResponse> {
+    return this.request<RawAcceptPkBattleResponse>(
+      `/api/v1/live/pk/${encodeURIComponent(pkId)}/accept`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
+  async endPkBattle(pkId: string): Promise<RawEndPkBattleResponse> {
+    return this.request<RawEndPkBattleResponse>(
+      `/api/v1/live/pk/${encodeURIComponent(pkId)}/end`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
+  async getActivePkSession(roomId: string): Promise<RawGetActivePkSessionResponse> {
+    return this.request<RawGetActivePkSessionResponse>(
+      `/api/v1/live/rooms/${encodeURIComponent(roomId)}/pk`,
     );
   }
 

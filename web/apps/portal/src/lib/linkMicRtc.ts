@@ -19,10 +19,13 @@
 import {
   ConnectionState,
   LocalAudioTrack,
+  LocalVideoTrack,
   Room,
   RoomEvent,
   Track,
+  VideoPresets,
   createLocalAudioTrack,
+  createLocalVideoTrack,
 } from 'livekit-client';
 import type {
   AudioCaptureOptions,
@@ -32,7 +35,10 @@ import type {
   RemoteParticipant,
   RemoteTrack,
   RemoteTrackPublication,
+  RemoteVideoTrack,
+  VideoCaptureOptions,
 } from 'livekit-client';
+import type { LiveKitDriver } from '../../../../packages/player-sdk/src/rtc-switcher.ts';
 
 export type LinkMicRtcStatus =
   | 'idle'
@@ -85,6 +91,9 @@ export interface LinkMicRtcSnapshot {
   selectedDeviceId: string;
   audioProcessing: LinkMicAudioProcessingOptions;
   remoteMembers: LinkMicRemoteMember[];
+  cameraEnabled: boolean;
+  subscribedVideoTracks: number;
+  remoteVideoIdentities: string[];
   error: string;
 }
 
@@ -398,6 +407,9 @@ export function createIdleLinkMicSnapshot(
       autoGainControl: true,
     },
     remoteMembers: [],
+    cameraEnabled: false,
+    subscribedVideoTracks: 0,
+    remoteVideoIdentities: [],
     error: '',
   };
 }
@@ -433,12 +445,18 @@ export class LinkMicRtcController {
   private deviceChangeListener: (() => void) | null = null;
   private microphoneTrackFactory: MicrophoneTrackFactory = (options) =>
     createLocalAudioTrack(options);
+  private cameraTrackFactory: (options?: VideoCaptureOptions) => Promise<LocalVideoTrack> = (options) =>
+    createLocalVideoTrack(options);
   private audioContext: AudioContext | null = null;
   private fileState: PublishedFileState | null = null;
   private micState: PublishedMicrophoneState | null = null;
   private micPublication: LocalTrackPublication | null = null;
+  private cameraEnabled = false;
+  private localVideoTrack: LocalVideoTrack | null = null;
+  private localVideoPublication: LocalTrackPublication | null = null;
   private remoteAudioElements = new Map<string, HTMLAudioElement>();
   private remoteAudioTracks = new Map<string, RemoteAudioTrack>();
+  private remoteVideoTracks = new Map<string, { identity: string; track: RemoteVideoTrack }>();
   private remoteAnalysers = new Map<string, RemoteAnalyserEntry>();
   private levelTimer: number | null = null;
   private statsTimer: number | null = null;
@@ -531,6 +549,11 @@ export class LinkMicRtcController {
       selectedDeviceId: this.selectedDeviceId,
       audioProcessing: { ...this.audioProcessing },
       remoteMembers,
+      cameraEnabled: this.cameraEnabled,
+      subscribedVideoTracks: this.remoteVideoTracks.size,
+      remoteVideoIdentities: Array.from(
+        new Set(Array.from(this.remoteVideoTracks.values(), (entry) => entry.identity)),
+      ),
       error: this.error,
     };
   }
@@ -773,6 +796,7 @@ export class LinkMicRtcController {
       this.stopLevelPolling();
       this.stopStatsPolling();
       this.clearRemoteAudio();
+      this.clearRemoteVideo();
       this.resetRtcStats();
       this.emit();
     });
@@ -793,6 +817,16 @@ export class LinkMicRtcController {
           this.removeRemoteEntry(key);
         }
       }
+      for (const [key, entry] of Array.from(this.remoteVideoTracks.entries())) {
+        if (entry.identity === participant.identity) {
+          try {
+            entry.track.detach();
+          } catch {
+            // Ignore detach errors on teardown.
+          }
+          this.remoteVideoTracks.delete(key);
+        }
+      }
       this.emit();
     });
     room.on(
@@ -802,19 +836,43 @@ export class LinkMicRtcController {
         publication: RemoteTrackPublication,
         participant: RemoteParticipant,
       ) => {
-        if (track.kind !== Track.Kind.Audio) {
+        if (track.kind === Track.Kind.Audio) {
+          this.attachRemoteAudio(track as RemoteAudioTrack, publication, participant);
           return;
         }
-        this.attachRemoteAudio(track as RemoteAudioTrack, publication, participant);
+        if (track.kind === Track.Kind.Video) {
+          const key =
+            publication.trackSid ||
+            track.sid ||
+            `${participant.identity}:${String(publication.source ?? 'video')}`;
+          this.remoteVideoTracks.set(key, {
+            identity: participant.identity,
+            track: track as RemoteVideoTrack,
+          });
+          this.emit();
+        }
       },
     );
     room.on(
       RoomEvent.TrackUnsubscribed,
       (track: RemoteTrack, publication: RemoteTrackPublication) => {
-        if (track.kind !== Track.Kind.Audio) {
+        if (track.kind === Track.Kind.Audio) {
+          this.detachRemoteAudio(publication.trackSid);
           return;
         }
-        this.detachRemoteAudio(publication.trackSid);
+        if (track.kind === Track.Kind.Video) {
+          const key = publication.trackSid || track.sid || '';
+          const entry = this.remoteVideoTracks.get(key);
+          if (entry) {
+            try {
+              entry.track.detach();
+            } catch {
+              // Ignore detach errors.
+            }
+            this.remoteVideoTracks.delete(key);
+            this.emit();
+          }
+        }
       },
     );
     room.on(RoomEvent.TrackMuted, () => {
@@ -2024,16 +2082,192 @@ export class LinkMicRtcController {
     this.emit();
   }
 
+  private clearRemoteVideo(): void {
+    for (const entry of this.remoteVideoTracks.values()) {
+      try {
+        entry.track.detach();
+      } catch {
+        // Ignore detach errors on teardown.
+      }
+    }
+    this.remoteVideoTracks.clear();
+  }
+
+  /** Overrides camera track creation (used by unit tests without camera hardware). */
+  setCameraTrackFactory(
+    factory: (options?: VideoCaptureOptions) => Promise<LocalVideoTrack>,
+  ): void {
+    this.cameraTrackFactory = factory;
+  }
+
+  getLocalVideoTrack(): LocalVideoTrack | null {
+    return this.localVideoTrack;
+  }
+
+  /** Attaches (or detaches when element is null) the local camera preview track. */
+  attachLocalVideo(element: HTMLVideoElement | null): void {
+    const track = this.localVideoTrack;
+    if (!track) {
+      return;
+    }
+    if (!element) {
+      try {
+        track.detach();
+      } catch {
+        // Ignore detach errors.
+      }
+      return;
+    }
+    try {
+      track.attach(element);
+    } catch {
+      // Ignore attach errors in non-DOM test environments.
+    }
+  }
+
+  /** Attaches a subscribed remote participant's video track to a `<video>` element. */
+  attachRemoteVideo(identity: string, element: HTMLVideoElement | null): void {
+    for (const entry of this.remoteVideoTracks.values()) {
+      if (entry.identity !== identity) {
+        continue;
+      }
+      try {
+        if (element) {
+          entry.track.attach(element);
+        } else {
+          entry.track.detach();
+        }
+      } catch {
+        // Ignore attach/detach errors.
+      }
+      return;
+    }
+  }
+
+  /** Enables or disables the local camera track with full hardware release on disable. */
+  async setCameraEnabled(enabled: boolean): Promise<void> {
+    if (!enabled) {
+      await this.stopCamera();
+      return;
+    }
+    await this.ensureConnected();
+    const room = this.room;
+    if (!room || room.state !== ConnectionState.Connected) {
+      throw new Error('LiveKit 房间尚未连接');
+    }
+    if (this.localVideoTrack && this.cameraEnabled) {
+      this.emit();
+      return;
+    }
+    const track = await this.cameraTrackFactory({
+      resolution: VideoPresets.h540.resolution,
+    });
+    try {
+      const publication = await room.localParticipant.publishTrack(track, {
+        name: 'camera',
+        source: Track.Source.Camera,
+      });
+      this.localVideoTrack = track;
+      this.localVideoPublication = publication;
+      this.cameraEnabled = true;
+      this.emit();
+    } catch (error) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore stop errors.
+      }
+      try {
+        track.mediaStreamTrack?.stop?.();
+      } catch {
+        // Ignore hardware release errors.
+      }
+      throw error;
+    }
+  }
+
+  /** Unpublishes and stops the local camera track so the camera LED turns off. */
+  async stopCamera(): Promise<void> {
+    const track = this.localVideoTrack;
+    const room = this.room;
+    this.localVideoTrack = null;
+    this.localVideoPublication = null;
+    this.cameraEnabled = false;
+    if (track) {
+      if (room && room.state === ConnectionState.Connected) {
+        try {
+          await room.localParticipant.unpublishTrack(track, true);
+        } catch {
+          // Ignore unpublish errors during teardown.
+        }
+      }
+      try {
+        track.detach();
+      } catch {
+        // Ignore detach errors.
+      }
+      try {
+        track.stop();
+      } catch {
+        // Ignore stop errors.
+      }
+      try {
+        track.mediaStreamTrack?.stop?.();
+      } catch {
+        // Ignore underlying track stop errors.
+      }
+    }
+    this.emit();
+  }
+
+  /** Adapts this controller to `@media/player-sdk`'s `LiveKitDriver` contract. */
+  asLiveKitDriver(): LiveKitDriver {
+    const self = this;
+    return {
+      get isConnected(): boolean {
+        return self.status === 'connected';
+      },
+      get microphoneEnabled(): boolean {
+        return self.publishingSource === 'microphone' && !self.localMuted;
+      },
+      get cameraEnabled(): boolean {
+        return self.cameraEnabled;
+      },
+      get roomName(): string | null {
+        return self.roomName || null;
+      },
+      connect: async (_wsUrl: string, _token: string) => {
+        await self.connect();
+      },
+      disconnect: async () => {
+        await self.disconnect();
+      },
+      setMicrophoneEnabled: async (enabled: boolean) => {
+        await self.setMicrophoneEnabled(enabled);
+      },
+      setCameraEnabled: async (enabled: boolean) => {
+        await self.setCameraEnabled(enabled);
+      },
+      releaseLocalTracks: async () => {
+        await self.stopCamera();
+        await self.stopMicrophone();
+        await self.stopFileSource();
+      },
+    };
+  }
+
   async disconnect(): Promise<void> {
     this.stopLevelPolling();
     this.stopStatsPolling();
     this.detachMediaDevicesListener();
+    await this.stopCamera();
     await this.stopFileSource();
     await this.stopMicrophone();
     const room = this.room;
     this.room = null;
     this.connectPromise = null;
     this.clearRemoteAudio();
+    this.clearRemoteVideo();
     if (this.audioContext) {
       try {
         await this.audioContext.close();

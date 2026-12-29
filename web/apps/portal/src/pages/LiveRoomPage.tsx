@@ -6,17 +6,22 @@ import {
   Heart,
   Info,
   MessageSquare,
+  Mic,
+  MicOff,
+  PhoneOff,
   Plus,
   Send,
   Share2,
   Smile,
   Users,
+  Video,
+  VideoOff,
   X,
 } from 'lucide-react';
 import mpegts from 'mpegts.js';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildLinkMicPath } from '../lib/routes.ts';
-import type { LiveRoomSession } from '../lib/types.ts';
+import type { LiveRoomSession, PkSession } from '../lib/types.ts';
 import type { RawGetRoomContributionsResponse } from '../lib/types.ts';
 import {
   GIFT_CATALOG,
@@ -65,13 +70,28 @@ import {
   shouldRenewLiveAbr,
 } from '../lib/liveAbrStrategy.ts';
 import {
+  LinkMicRtcController,
+  createIdleLinkMicSnapshot,
   resolveLinkMicDisplayName,
   resolveLinkMicGuestId,
+  resolveLinkMicWsUrl,
 } from '../lib/linkMicRtc.ts';
+import type { LinkMicRtcSnapshot } from '../lib/linkMicRtc.ts';
+import {
+  applyPkSystemEvent,
+  applyStreamRouteToSession,
+  createLiveRoomRtcBridge,
+  toLivePkOverlay,
+} from '../lib/liveRtcBridge.ts';
+import type { LiveRtcBridge } from '../lib/liveRtcBridge.ts';
+import type { RtcSessionMode } from '@media/player-sdk';
 import {
   DedupTracker,
   connectRoomCentrifugo,
   parseCentrifugoPublication,
+  parseLinkMicSystemEvent,
+  parsePkSystemEvent,
+  parseStreamRouteChangedEvent,
 } from '../lib/centrifugoClient.ts';
 import type { CentrifugoConnectionStatus } from '../lib/centrifugoClient.ts';
 import { formatCount, formatCurrency, formatGiftPrice, formatTimestamp, maskUidLabel, parseInt64 } from '../lib/format.ts';
@@ -228,6 +248,19 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   const [contributions, setContributions] = useState<ContributionEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [colorIndex, setColorIndex] = useState(0);
+
+  // REQ-11.3: Real PK overlay state + in-room CDN <-> RTC (< 1s) AV link-mic state.
+  const [activePk, setActivePk] = useState<PkSession | null>(null);
+  const [pkClockSec, setPkClockSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [linkMicApplyState, setLinkMicApplyState] = useState<'idle' | 'pending' | 'approved' | 'rejected'>('idle');
+  const [linkMicBusy, setLinkMicBusy] = useState(false);
+  const [rtcMode, setRtcMode] = useState<RtcSessionMode>('cdn');
+  const [rtcSnapshot, setRtcSnapshot] = useState<LinkMicRtcSnapshot>(() => createIdleLinkMicSnapshot(''));
+  const rtcControllerRef = useRef<LinkMicRtcController | null>(null);
+  const rtcBridgeRef = useRef<LiveRtcBridge | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRefs = useRef<Map<string, HTMLVideoElement | null>>(new Map());
+  const inRoomRtcActive = rtcMode === 'switching-to-rtc' || rtcMode === 'rtc';
   const [sendingDanmaku, setSendingDanmaku] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'rank'>('chat');
   const [followed, setFollowed] = useState(false);
@@ -371,7 +404,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
   const streamApp = matchedSrsStream?.app || session?.room.srsApp || 'live';
   const streamName =
-    matchedSrsStream?.name || session?.room.srsStream || session?.room.roomId || '';
+    (session?.room.status === 'linkMic' && session?.room.mixSrsStream?.trim()) ||
+    matchedSrsStream?.name ||
+    session?.room.srsStream ||
+    session?.room.roomId ||
+    '';
   const abrMasterHlsUrl = useMemo(
     () => normalizeLiveMasterHlsUrl(session?.abrMasterHlsUrl, effectiveRoomId),
     [session?.abrMasterHlsUrl, effectiveRoomId],
@@ -561,11 +598,11 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     ],
   );
   const liveVideoSrc = useMemo(() => {
-    if (!session || !isRoomLive) {
+    if (!session || !isRoomLive || inRoomRtcActive) {
       return '';
     }
     return livePlaybackTarget.url;
-  }, [session, isRoomLive, livePlaybackTarget.url]);
+  }, [session, isRoomLive, inRoomRtcActive, livePlaybackTarget.url]);
   const liveStreamType: 'flv' | 'hls' | 'mp4' | undefined =
     liveVideoSrc === ''
       ? undefined
@@ -1046,6 +1083,182 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
     setDanmakuItems((prev) => [...prev, item]);
   }, []);
 
+  useEffect(() => {
+    setActivePk(session?.activePk ?? null);
+  }, [session?.activePk, effectiveRoomId]);
+
+  useEffect(() => {
+    if (!activePk || activePk.status !== 'active') {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      setPkClockSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activePk]);
+
+  const livePkOverlay = useMemo(
+    () => toLivePkOverlay(activePk, pkClockSec),
+    [activePk, pkClockSec],
+  );
+
+  // Attach/detach local and remote video tracks whenever camera/remote video changes.
+  useEffect(() => {
+    const controller = rtcControllerRef.current;
+    if (!controller) {
+      return;
+    }
+    if (rtcSnapshot.cameraEnabled && localVideoRef.current) {
+      controller.attachLocalVideo(localVideoRef.current);
+    }
+    for (const identity of rtcSnapshot.remoteVideoIdentities) {
+      const el = remoteVideoRefs.current.get(identity) ?? null;
+      if (el) {
+        controller.attachRemoteVideo(identity, el);
+      }
+    }
+  }, [rtcSnapshot.cameraEnabled, rtcSnapshot.remoteVideoIdentities]);
+
+  const enterInRoomLinkMic = useCallback(
+    async (withCamera = false): Promise<void> => {
+      if (!effectiveRoomId || linkMicBusy || inRoomRtcActive) {
+        return;
+      }
+      setLinkMicBusy(true);
+      let rollbackNotified = false;
+      try {
+        const joined = await api.joinLinkMic(effectiveRoomId, { guestId: selfMicUid });
+        const lkRoom = (joined.livekitRoomName ?? '').trim();
+        const lkToken = (joined.rtcToken ?? '').trim();
+        if (lkRoom === '' || lkToken === '') {
+          throw new Error('后端未返回有效的 LiveKit 连麦凭据');
+        }
+        const controller = new LinkMicRtcController({
+          roomName: lkRoom,
+          token: lkToken,
+          onStateChange: (snap) => setRtcSnapshot(snap),
+        });
+        rtcControllerRef.current = controller;
+        const currentCdnUrl = livePlaybackTarget.url;
+        const bridge = createLiveRoomRtcBridge({
+          cdnAdapter: {
+            currentSource: currentCdnUrl
+              ? {
+                  url: currentCdnUrl,
+                  format: liveProtocol === 'hls' ? 'hls' : 'flv',
+                  mode: 'live',
+                }
+              : null,
+            pause: () => {
+              setPlaying(false);
+            },
+            load: () => {
+              setPlaying(true);
+            },
+            play: () => {
+              setPlaying(true);
+            },
+          },
+          rtcDriver: controller.asLiveKitDriver(),
+          onModeChange: (mode) => setRtcMode(mode),
+          onRollback: (rollbackErr) => {
+            rollbackNotified = true;
+            setRtcMode('cdn');
+            setPlaying(true);
+            push({
+              tone: 'warning',
+              title: '连麦切换超时，已自动回滚至 CDN 播放',
+              message: rollbackErr.message,
+            });
+          },
+        });
+        rtcBridgeRef.current = bridge;
+        await bridge.switchToLinkMic({
+          wsUrl: resolveLinkMicWsUrl(),
+          token: lkToken,
+          roomName: lkRoom,
+          withCamera,
+        });
+        push({
+          tone: 'success',
+          title: '已切换至超低延迟连麦模式',
+          message: 'CDN 播放已静默释放（防回声），可随时切换麦克风与摄像头',
+        });
+      } catch (error) {
+        await rtcControllerRef.current?.disconnect().catch(() => undefined);
+        rtcControllerRef.current = null;
+        rtcBridgeRef.current = null;
+        setRtcMode('cdn');
+        setPlaying(true);
+        if (!rollbackNotified) {
+          push({
+            tone: 'warning',
+            title: '连麦接入未完成，已保持 CDN 观看',
+            message: errorText(error, '请等待主播开启并批准连麦申请'),
+          });
+        }
+      } finally {
+        setLinkMicBusy(false);
+      }
+    },
+    [effectiveRoomId, inRoomRtcActive, linkMicBusy, livePlaybackTarget.url, liveProtocol, push, selfMicUid],
+  );
+
+  const leaveInRoomLinkMic = useCallback(async (): Promise<void> => {
+    setLinkMicBusy(true);
+    try {
+      if (effectiveRoomId) {
+        await api.leaveLinkMic(effectiveRoomId, { guestId: selfMicUid }).catch(() => undefined);
+      }
+      if (rtcBridgeRef.current) {
+        await rtcBridgeRef.current.switchBackToCdn().catch(() => undefined);
+        await rtcBridgeRef.current.destroy().catch(() => undefined);
+        rtcBridgeRef.current = null;
+      }
+      if (rtcControllerRef.current) {
+        await rtcControllerRef.current.disconnect().catch(() => undefined);
+        rtcControllerRef.current = null;
+      }
+      setRtcSnapshot(createIdleLinkMicSnapshot(''));
+      setRtcMode('cdn');
+      setLinkMicApplyState('idle');
+      setPlaying(true);
+      push({ tone: 'info', title: '已下麦并恢复 CDN 直播观看' });
+    } finally {
+      setLinkMicBusy(false);
+    }
+  }, [effectiveRoomId, push, selfMicUid]);
+
+  useEffect(() => {
+    return () => {
+      void rtcBridgeRef.current?.destroy().catch(() => undefined);
+      void rtcControllerRef.current?.disconnect().catch(() => undefined);
+    };
+  }, []);
+
+  const handleApplyLinkMic = useCallback(async (): Promise<void> => {
+    if (!effectiveRoomId || linkMicBusy) {
+      return;
+    }
+    setLinkMicBusy(true);
+    try {
+      const raw = await api.applyLinkMic(effectiveRoomId, { guestId: selfMicUid });
+      const status = String(raw.application?.status ?? '').toUpperCase();
+      if (status.includes('APPROVED')) {
+        setLinkMicApplyState('approved');
+        setLinkMicBusy(false);
+        await enterInRoomLinkMic(false);
+        return;
+      }
+      setLinkMicApplyState('pending');
+      push({ tone: 'info', title: '连麦申请已提交', message: '等待主播审批，通过后将自动切入低延迟连麦' });
+    } catch (error) {
+      push({ tone: 'error', title: '申请连麦失败', message: errorText(error, '主播尚未开启连麦') });
+    } finally {
+      setLinkMicBusy(false);
+    }
+  }, [effectiveRoomId, enterInRoomLinkMic, linkMicBusy, push, selfMicUid]);
+
   // Real Centrifugo v5 WebSocket subscription lifecycle for room_chat /
   // room_gift / room_sys.
   useEffect(() => {
@@ -1140,17 +1353,75 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
           setLikes((prev) => prev + parsed.count);
           return;
         }
-        if (parsed.kind === 'system' && parsed.text.trim() !== '') {
-          const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
-          const systemMessage: ChatMessage = {
-            id: `ws-sys-${now}-${parsed.eventType || 'notice'}-${parsed.text.slice(0, 12)}`,
-            user: '系统',
-            level: 1,
-            text: parsed.text,
-            kind: 'system',
-            timestamp: now,
-          };
-          setMessages((prev) => appendChatMessage(prev, systemMessage));
+        if (parsed.kind === 'system') {
+          const routeEvent = parseStreamRouteChangedEvent(parsed);
+          if (routeEvent) {
+            setSession((prev) => (prev ? applyStreamRouteToSession(prev, routeEvent) : prev));
+          }
+          const pkEvent = parsePkSystemEvent(parsed);
+          if (pkEvent) {
+            setActivePk((prev) => applyPkSystemEvent(prev, pkEvent));
+          }
+          const linkMicEvent = parseLinkMicSystemEvent(parsed);
+          if (linkMicEvent) {
+            if (linkMicEvent.action === 'started') {
+              setSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      room: {
+                        ...prev.room,
+                        status: 'linkMic',
+                        linkmicEnabled: true,
+                        linkmicLayout: linkMicEvent.layout || prev.room.linkmicLayout,
+                        mixSrsStream: linkMicEvent.mixSrsStream || prev.room.mixSrsStream,
+                      },
+                    }
+                  : prev,
+              );
+            } else if (linkMicEvent.action === 'stopped') {
+              setLinkMicApplyState('idle');
+              setSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      room: {
+                        ...prev.room,
+                        status: prev.room.status === 'linkMic' ? 'live' : prev.room.status,
+                        linkmicEnabled: false,
+                        mixSrsStream: '',
+                      },
+                    }
+                  : prev,
+              );
+              if (rtcBridgeRef.current?.mode === 'rtc') {
+                void leaveInRoomLinkMic();
+              }
+            } else if (
+              linkMicEvent.action === 'application_decided' &&
+              linkMicEvent.applicantUid === selfMicUid
+            ) {
+              if (linkMicEvent.approved) {
+                setLinkMicApplyState('approved');
+                void enterInRoomLinkMic(false);
+              } else {
+                setLinkMicApplyState('rejected');
+                push({ tone: 'warning', title: '主播拒绝了你的连麦申请' });
+              }
+            }
+          }
+          if (parsed.text.trim() !== '') {
+            const now = parsed.timestampMs > 0 ? parsed.timestampMs : Date.now();
+            const systemMessage: ChatMessage = {
+              id: `ws-sys-${now}-${parsed.eventType || 'notice'}-${parsed.text.slice(0, 12)}`,
+              user: '系统',
+              level: 1,
+              text: parsed.text,
+              kind: 'system',
+              timestamp: now,
+            };
+            setMessages((prev) => appendChatMessage(prev, systemMessage));
+          }
         }
       },
     });
@@ -1164,6 +1435,9 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
   }, [
     appendDanmaku,
     effectiveRoomId,
+    enterInRoomLinkMic,
+    leaveInRoomLinkMic,
+    push,
     selfDisplayName,
     selfMicUid,
     wsChannels,
@@ -1906,6 +2180,37 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                 <Share2 size={15} aria-hidden="true" />
                 <span>分享</span>
               </button>
+              {inRoomRtcActive ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={linkMicBusy}
+                  onClick={() => void leaveInRoomLinkMic()}
+                >
+                  <PhoneOff size={14} aria-hidden="true" />
+                  <span>下麦</span>
+                </button>
+              ) : session?.room.linkmicEnabled || session?.room.status === 'linkMic' ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={linkMicBusy || linkMicApplyState === 'pending'}
+                  onClick={() =>
+                    linkMicApplyState === 'approved'
+                      ? void enterInRoomLinkMic(false)
+                      : void handleApplyLinkMic()
+                  }
+                >
+                  <Mic size={14} aria-hidden="true" />
+                  <span>
+                    {linkMicApplyState === 'pending'
+                      ? '待主播审批…'
+                      : linkMicApplyState === 'approved'
+                        ? '立即上麦'
+                        : '申请连麦'}
+                  </span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-sm btn-cyan-outline live-linkmic-entry"
@@ -1938,7 +2243,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
               duration={14400}
               onSeek={handleSeek}
               volume={volume}
-              muted={muted}
+              muted={muted || inRoomRtcActive}
               onToggleMute={() => setMuted((prev) => !prev)}
               onVolumeChange={(value) => {
                 setVolume(value);
@@ -1967,7 +2272,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                   message: `原因：${reason}，播放已自动暂停并锁定`,
                 });
               }}
-              pk={undefined}
+              pk={livePkOverlay}
               giftBanners={giftBanners}
               giftFullscreen={giftFullscreen}
               effectsEnabled={effectsEnabled}
@@ -1989,6 +2294,80 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
                 }
               }}
             />
+
+            {inRoomRtcActive ? (
+              <div className="live-rtc-overlay" role="region" aria-label="直播间实时音视频连麦">
+                <div className="live-rtc-stage-grid">
+                  <div className="live-rtc-tile is-local">
+                    {rtcSnapshot.cameraEnabled ? (
+                      <video
+                        ref={localVideoRef}
+                        autoPlay
+                        muted
+                        playsInline
+                        className="live-rtc-video"
+                      />
+                    ) : (
+                      <div className="live-rtc-audio-placeholder">
+                        <Avatar name={selfDisplayName} hue={uidHue(selfMicUid)} size={54} online />
+                        <span>{selfDisplayName}（语音连麦中）</span>
+                      </div>
+                    )}
+                  </div>
+                  {rtcSnapshot.remoteVideoIdentities.map((identity) => (
+                    <div key={identity} className="live-rtc-tile">
+                      <video
+                        ref={(el) => {
+                          remoteVideoRefs.current.set(identity, el);
+                        }}
+                        autoPlay
+                        playsInline
+                        className="live-rtc-video"
+                      />
+                      <span className="live-rtc-tile-label">{identity}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="live-rtc-bar">
+                  <span className="live-rtc-badge">
+                    {rtcMode === 'switching-to-rtc' ? '正在 <1s 切入 RTC…' : 'RTC 连麦互通中 · CDN 已静默暂停'}
+                  </span>
+                  <div className="live-rtc-controls">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void rtcControllerRef.current?.toggleMute()}
+                    >
+                      {rtcSnapshot.localMuted ? <MicOff size={14} /> : <Mic size={14} />}
+                      <span>{rtcSnapshot.localMuted ? '取消静音' : '静音'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        void rtcControllerRef.current
+                          ?.setCameraEnabled(!rtcSnapshot.cameraEnabled)
+                          .catch((err) =>
+                            push({ tone: 'warning', title: '摄像头切换失败', message: errorText(err, '请检查摄像头权限') }),
+                          )
+                      }
+                    >
+                      {rtcSnapshot.cameraEnabled ? <VideoOff size={14} /> : <Video size={14} />}
+                      <span>{rtcSnapshot.cameraEnabled ? '关闭摄像头' : '开启摄像头'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={linkMicBusy}
+                      onClick={() => void leaveInRoomLinkMic()}
+                    >
+                      <PhoneOff size={14} />
+                      <span>下麦恢复 CDN</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             <div className="mobile-live-actions" aria-label="移动端快捷互动">
               <button type="button" className="mobile-fab" aria-label="点赞" onClick={() => void handleLike()}>

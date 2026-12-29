@@ -361,7 +361,7 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 		}
 		found := false
 		for _, track := range p.Tracks {
-			if track.SID == "" || track.Source != "MICROPHONE" {
+			if track.SID == "" || !strings.EqualFold(track.Source, "MICROPHONE") {
 				continue
 			}
 			found = true

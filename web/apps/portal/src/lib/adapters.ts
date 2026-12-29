@@ -14,11 +14,15 @@ import type {
   DeleteWatchHistoryResult,
   GiftResult,
   JoinLinkMicResult,
+  LinkMicApplication,
+  LinkMicApplicationStatus,
   ListWatchHistoryResponse,
   LiveRoom,
   LiveRoomSession,
   LiveRoomStatus,
   MediaProfile,
+  PkSession,
+  PkSessionStatus,
   RawAbortVodUploadResponse,
   RawClearVodWatchHistoryResponse,
   RawCompleteVodUploadResponse,
@@ -29,23 +33,29 @@ import type {
   RawEnterLiveRoomResponse,
   RawGetVodPlaybackResponse,
   RawJoinLinkMicResponse,
+  RawLinkMicApplication,
   RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
   RawListVodVideosResponse,
   RawLiveRoom,
   RawMediaProfile,
+  RawPkSession,
   RawRecordVodWatchHistoryResponse,
   RawSendDanmakuResponse,
   RawSendGiftResponse,
   RawSignVodUploadPartsResponse,
   RawSignedStreamLine,
   RawSignedUploadPart,
+  RawStartLinkMicResponse,
+  RawStopLinkMicResponse,
   RawUploadedPart,
   RawVideoAsset,
   RawWatchHistoryItem,
   RecordWatchHistoryResult,
   SignedUploadPart,
   SignedStreamLine,
+  StartLinkMicResult,
+  StopLinkMicResult,
   UploadedPart,
   UploadSession,
   VideoAsset,
@@ -223,6 +233,138 @@ export function normalizeLiveRoom(raw: RawLiveRoom | undefined): LiveRoom {
       ? raw.activeMicUids.filter((item): item is string => typeof item === 'string')
       : [],
     startedAtUnix: parseInt64(raw?.startedAtUnix, 0),
+    linkmicEnabled: raw?.linkmicEnabled === true,
+    mixSrsStream: typeof raw?.mixSrsStream === 'string' ? raw.mixSrsStream : '',
+    linkmicLayout:
+      typeof raw?.linkmicLayout === 'string' && raw.linkmicLayout !== ''
+        ? raw.linkmicLayout
+        : 'grid',
+  };
+}
+
+export function mapLinkMicApplicationStatus(
+  raw: string | number | undefined,
+): LinkMicApplicationStatus {
+  if (typeof raw === 'number') {
+    switch (raw) {
+      case 1:
+        return 'pending';
+      case 2:
+        return 'approved';
+      case 3:
+        return 'rejected';
+      case 4:
+        return 'cancelled';
+      case 5:
+        return 'expired';
+      default:
+        return 'unknown';
+    }
+  }
+  const value = (raw ?? '').toUpperCase().replace(/^LINK_MIC_APPLICATION_STATUS_/, '');
+  switch (value) {
+    case 'PENDING':
+      return 'pending';
+    case 'APPROVED':
+      return 'approved';
+    case 'REJECTED':
+      return 'rejected';
+    case 'CANCELLED':
+      return 'cancelled';
+    case 'EXPIRED':
+      return 'expired';
+    default:
+      return 'unknown';
+  }
+}
+
+export function normalizeLinkMicApplication(
+  raw: RawLinkMicApplication | null | undefined,
+): LinkMicApplication | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const applicationId = typeof raw.applicationId === 'string' ? raw.applicationId.trim() : '';
+  const applicantUid = typeof raw.applicantUid === 'string' ? raw.applicantUid.trim() : '';
+  if (applicationId === '' && applicantUid === '') {
+    return null;
+  }
+  return {
+    applicationId,
+    roomId: typeof raw.roomId === 'string' ? raw.roomId.trim() : '',
+    applicantUid,
+    status: mapLinkMicApplicationStatus(raw.status),
+    createdAtUnix: parseInt64(raw.createdAtUnix, 0),
+    decidedAtUnix: parseInt64(raw.decidedAtUnix, 0),
+  };
+}
+
+export function mapPkSessionStatus(raw: string | number | undefined): PkSessionStatus {
+  if (typeof raw === 'number') {
+    switch (raw) {
+      case 1:
+        return 'invited';
+      case 2:
+        return 'active';
+      case 3:
+        return 'settled';
+      case 4:
+        return 'cancelled';
+      default:
+        return 'unknown';
+    }
+  }
+  const value = (raw ?? '').toUpperCase().replace(/^PK_SESSION_STATUS_/, '');
+  switch (value) {
+    case 'INVITED':
+      return 'invited';
+    case 'ACTIVE':
+      return 'active';
+    case 'SETTLED':
+      return 'settled';
+    case 'CANCELLED':
+      return 'cancelled';
+    default:
+      return 'unknown';
+  }
+}
+
+export function normalizePkSession(raw: RawPkSession | null | undefined): PkSession | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const pkId = typeof raw.pkId === 'string' ? raw.pkId.trim() : '';
+  if (pkId === '') {
+    return null;
+  }
+  return {
+    pkId,
+    homeRoomId: typeof raw.homeRoomId === 'string' ? raw.homeRoomId.trim() : '',
+    awayRoomId: typeof raw.awayRoomId === 'string' ? raw.awayRoomId.trim() : '',
+    homeAnchorUid: typeof raw.homeAnchorUid === 'string' ? raw.homeAnchorUid.trim() : '',
+    awayAnchorUid: typeof raw.awayAnchorUid === 'string' ? raw.awayAnchorUid.trim() : '',
+    status: mapPkSessionStatus(raw.status),
+    durationSec: parseInt64(raw.durationSec, 300),
+    startedAtUnix: parseInt64(raw.startedAtUnix, 0),
+    endsAtUnix: parseInt64(raw.endsAtUnix, 0),
+    homeScoreCents: Math.max(0, parseInt64(raw.homeScoreCents, 0)),
+    awayScoreCents: Math.max(0, parseInt64(raw.awayScoreCents, 0)),
+  };
+}
+
+export function normalizeStartLinkMic(raw: RawStartLinkMicResponse): StartLinkMicResult {
+  return {
+    livekitRoomName: typeof raw.livekitRoomName === 'string' ? raw.livekitRoomName : '',
+    egressId: typeof raw.egressId === 'string' ? raw.egressId : '',
+    anchorRtcToken: typeof raw.anchorRtcToken === 'string' ? raw.anchorRtcToken : '',
+    mixSrsStream: typeof raw.mixSrsStream === 'string' ? raw.mixSrsStream : '',
+  };
+}
+
+export function normalizeStopLinkMic(raw: RawStopLinkMicResponse): StopLinkMicResult {
+  return {
+    status: mapLiveRoomStatus(raw.status),
+    stoppedEgressId: typeof raw.stoppedEgressId === 'string' ? raw.stoppedEgressId : '',
   };
 }
 
@@ -275,6 +417,7 @@ export function normalizeEnterLiveRoomResponse(
     abrMasterHlsUrl,
     abrProfiles: normalizeMediaProfiles(rawAbrProfiles),
     abrMode: pickRawText(raw.abrMode, raw.abr_mode).trim(),
+    activePk: normalizePkSession(raw.activePk),
     source: 'backend',
     requestedRoomId: requestedRoomId || room.roomId,
   };
@@ -587,11 +730,15 @@ export function normalizeDanmakuResult(raw: RawSendDanmakuResponse): DanmakuResu
 }
 
 export function normalizeGiftResult(raw: RawSendGiftResponse): GiftResult {
-  return {
+  const result: GiftResult = {
     ledgerId: typeof raw.ledgerId === 'string' ? raw.ledgerId : '',
     remainingBalanceCents: parseInt64(raw.remainingBalanceCents, 0),
     deduplicated: raw.deduplicated === true,
   };
+  if (raw.totalCents !== undefined) {
+    result.totalCents = parseInt64(raw.totalCents, 0);
+  }
+  return result;
 }
 
 /** Fallback live session used when the local backend is unavailable. */

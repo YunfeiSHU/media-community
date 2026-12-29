@@ -34,7 +34,10 @@ const cachedChromium = resolveCachedChromium();
 
 export default defineConfig({
   testDir: './e2e',
-  testIgnore: 'studio-quality.spec.ts',
+  testIgnore:
+    process.env.PLAYWRIGHT_INCLUDE_PHASE11 === '1'
+      ? ['studio-quality.spec.ts']
+      : ['studio-quality.spec.ts', 'linkmic-pk-ui.spec.ts'],
   workers: 1,
   fullyParallel: false,
   retries: 0,

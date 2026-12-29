@@ -395,6 +395,54 @@ export interface LiveRoom {
   maxMicSlots: number;
   activeMicUids: string[];
   startedAtUnix: number;
+  linkmicEnabled?: boolean;
+  mixSrsStream?: string;
+  linkmicLayout?: string;
+}
+
+export type LinkMicApplicationStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'expired'
+  | 'unknown';
+
+export interface LinkMicApplication {
+  applicationId: string;
+  roomId: string;
+  applicantUid: string;
+  status: LinkMicApplicationStatus;
+  createdAtUnix: number;
+  decidedAtUnix: number;
+}
+
+export type PkSessionStatus = 'invited' | 'active' | 'settled' | 'cancelled' | 'unknown';
+
+export interface PkSession {
+  pkId: string;
+  homeRoomId: string;
+  awayRoomId: string;
+  homeAnchorUid: string;
+  awayAnchorUid: string;
+  status: PkSessionStatus;
+  durationSec: number;
+  startedAtUnix: number;
+  endsAtUnix: number;
+  homeScoreCents: number;
+  awayScoreCents: number;
+}
+
+export interface StartLinkMicResult {
+  livekitRoomName: string;
+  egressId: string;
+  anchorRtcToken: string;
+  mixSrsStream: string;
+}
+
+export interface StopLinkMicResult {
+  status: LiveRoomStatus;
+  stoppedEgressId: string;
 }
 
 export interface WsTokenInfo {
@@ -416,6 +464,8 @@ export interface LiveRoomSession {
   abrProfiles?: MediaProfile[];
   /** Live ABR trigger mode (`pull_on_demand` | `push_eager` | `off`). */
   abrMode?: string;
+  /** Active or invited PK session hydrated by BFF EnterLiveRoom. */
+  activePk?: PkSession | null;
   /** Where the session data originated. */
   source: 'backend' | 'created' | 'demo';
   requestedRoomId: string;
@@ -563,4 +613,5 @@ export interface GiftResult {
   ledgerId: string;
   remainingBalanceCents: number;
   deduplicated: boolean;
+  totalCents?: number;
 }

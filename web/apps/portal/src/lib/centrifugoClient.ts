@@ -54,7 +54,43 @@ export interface ParsedSystemPublication {
   roomId: string;
   eventType: string;
   text: string;
+  payload?: Record<string, unknown> | null;
   timestampMs: number;
+}
+
+export interface StreamRouteChangedEvent {
+  roomId: string;
+  mode: 'mix' | 'origin';
+  srsApp: string;
+  srsStream: string;
+  flvPath: string;
+  hlsPath: string;
+}
+
+export interface PkSystemEvent {
+  action: 'invited' | 'started' | 'score_update' | 'settled' | 'cancelled';
+  pkId: string;
+  homeRoomId: string;
+  awayRoomId: string;
+  homeAnchorUid: string;
+  awayAnchorUid: string;
+  status: string;
+  durationSec: number;
+  startedAtUnix: number;
+  endsAtUnix: number;
+  homeScoreCents: number;
+  awayScoreCents: number;
+}
+
+export interface LinkMicSystemEvent {
+  action: 'started' | 'stopped' | 'application_created' | 'application_decided';
+  roomId: string;
+  applicationId?: string;
+  applicantUid?: string;
+  status?: string;
+  approved?: boolean;
+  layout?: string;
+  mixSrsStream?: string;
 }
 
 export type ParsedCentrifugoPublication =
@@ -259,7 +295,7 @@ function parseSystemPublication(
     }
   }
 
-  return {
+  const pub: ParsedSystemPublication = {
     kind: 'system',
     roomId: readString(record, ROOM_ID_KEYS) || fallbackRoomId,
     eventType,
@@ -267,6 +303,116 @@ function parseSystemPublication(
     timestampMs:
       readInt(inner, TIMESTAMP_KEYS, 0) || readInt(record, TIMESTAMP_KEYS, 0),
   };
+  if (
+    inner &&
+    (typeLower === 'stream_route_changed' ||
+      typeLower.startsWith('pk_') ||
+      typeLower.startsWith('linkmic_'))
+  ) {
+    pub.payload = inner;
+  }
+  return pub;
+}
+
+/** Extracts a `stream_route_changed` event from a parsed room_sys publication. */
+export function parseStreamRouteChangedEvent(
+  pub: ParsedSystemPublication,
+): StreamRouteChangedEvent | null {
+  if (pub.eventType.toLowerCase() !== 'stream_route_changed') {
+    return null;
+  }
+  const payload = pub.payload ?? null;
+  const srsStream = readString(payload, ['srs_stream', 'srsStream']);
+  if (srsStream === '') {
+    return null;
+  }
+  const modeRaw = readString(payload, ['mode']).toLowerCase();
+  const mode: 'mix' | 'origin' = modeRaw === 'mix' ? 'mix' : 'origin';
+  const srsApp = readString(payload, ['srs_app', 'srsApp']) || 'live';
+  return {
+    roomId: readString(payload, ROOM_ID_KEYS) || pub.roomId,
+    mode,
+    srsApp,
+    srsStream,
+    flvPath: readString(payload, ['flv_path', 'flvPath']) || `/${srsApp}/${srsStream}.flv`,
+    hlsPath: readString(payload, ['hls_path', 'hlsPath']) || `/${srsApp}/${srsStream}.m3u8`,
+  };
+}
+
+/** Extracts a PK lifecycle / score update event from a parsed room_sys publication. */
+export function parsePkSystemEvent(pub: ParsedSystemPublication): PkSystemEvent | null {
+  const type = pub.eventType.toLowerCase();
+  let action: PkSystemEvent['action'] | null = null;
+  if (type === 'pk_invited') action = 'invited';
+  else if (type === 'pk_started') action = 'started';
+  else if (type === 'pk_score_update' || type === 'pk_score_updated') action = 'score_update';
+  else if (type === 'pk_settled') action = 'settled';
+  else if (type === 'pk_cancelled') action = 'cancelled';
+  if (!action) {
+    return null;
+  }
+  const payload = pub.payload ?? null;
+  const pkId = readString(payload, ['pk_id', 'pkId']);
+  if (pkId === '') {
+    return null;
+  }
+  return {
+    action,
+    pkId,
+    homeRoomId: readString(payload, ['home_room_id', 'homeRoomId']),
+    awayRoomId: readString(payload, ['away_room_id', 'awayRoomId']),
+    homeAnchorUid: readString(payload, ['home_anchor_uid', 'homeAnchorUid']),
+    awayAnchorUid: readString(payload, ['away_anchor_uid', 'awayAnchorUid']),
+    status: readString(payload, ['status']),
+    durationSec: readInt(payload, ['duration_sec', 'durationSec'], 300),
+    startedAtUnix: readInt(payload, ['started_at_unix', 'startedAtUnix'], 0),
+    endsAtUnix: readInt(payload, ['ends_at_unix', 'endsAtUnix'], 0),
+    homeScoreCents: Math.max(0, readInt(payload, ['home_score_cents', 'homeScoreCents'], 0)),
+    awayScoreCents: Math.max(0, readInt(payload, ['away_score_cents', 'awayScoreCents'], 0)),
+  };
+}
+
+/** Extracts a link-mic lifecycle or approval event from a parsed room_sys publication. */
+export function parseLinkMicSystemEvent(pub: ParsedSystemPublication): LinkMicSystemEvent | null {
+  const type = pub.eventType.toLowerCase();
+  const payload = pub.payload ?? null;
+  const roomId = readString(payload, ROOM_ID_KEYS) || pub.roomId;
+  if (type === 'linkmic_started') {
+    return {
+      action: 'started',
+      roomId,
+      layout: readString(payload, ['layout']) || 'grid',
+      mixSrsStream: readString(payload, ['mix_srs_stream', 'mixSrsStream']),
+    };
+  }
+  if (type === 'linkmic_stopped') {
+    return { action: 'stopped', roomId };
+  }
+  if (type === 'linkmic_application_created') {
+    return {
+      action: 'application_created',
+      roomId,
+      applicationId: readString(payload, ['application_id', 'applicationId']),
+      applicantUid: readString(payload, ['applicant_uid', 'applicantUid']),
+      status: readString(payload, ['status']),
+    };
+  }
+  if (type === 'linkmic_application_decided') {
+    const approvedRaw = payload?.approved;
+    const status = readString(payload, ['status']);
+    return {
+      action: 'application_decided',
+      roomId,
+      applicationId: readString(payload, ['application_id', 'applicationId']),
+      applicantUid: readString(payload, ['applicant_uid', 'applicantUid']),
+      status,
+      approved:
+        typeof approvedRaw === 'boolean'
+          ? approvedRaw
+          : status.toUpperCase().includes('APPROVED'),
+    };
+  }
+  return null;
 }
 
 /**

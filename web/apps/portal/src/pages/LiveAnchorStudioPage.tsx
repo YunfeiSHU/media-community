@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Copy, Eye, EyeOff, Plus, Radio, RefreshCw } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
-import type { LiveRoom } from '../lib/types.ts';
+import type { LinkMicApplication, LiveRoom, PkSession } from '../lib/types.ts';
 import { api, ApiError } from '../lib/api.ts';
-import { normalizeCreateLiveRoomResponse } from '../lib/adapters.ts';
+import {
+  normalizeCreateLiveRoomResponse,
+  normalizeLinkMicApplication,
+  normalizePkSession,
+  normalizeStartLinkMic,
+  normalizeStopLinkMic,
+} from '../lib/adapters.ts';
 import { getSafeStorage, readRememberedRooms, rememberCreatedRoom } from '../lib/sessions.ts';
 import { formatSrsStreamMeta, srsViewerCount } from '../lib/srsStreams.ts';
 import type { SrsActiveStream } from '../lib/srsStreams.ts';
@@ -50,6 +56,15 @@ export function LiveAnchorStudioPage({ navigate }: LiveAnchorStudioPageProps) {
   const [busy, setBusy] = useState(false);
   const [publication, setPublication] = useState('');
   const [stopping, setStopping] = useState(false);
+  const [linkMicEnabled, setLinkMicEnabled] = useState(Boolean(initialRoom?.linkmicEnabled));
+  const [linkMicLayout, setLinkMicLayout] = useState<'grid' | 'speaker' | 'pk-split'>(
+    (initialRoom?.linkmicLayout as 'grid' | 'speaker' | 'pk-split') || 'grid',
+  );
+  const [mixSrsStream, setMixSrsStream] = useState(initialRoom?.mixSrsStream ?? '');
+  const [applications, setApplications] = useState<LinkMicApplication[]>([]);
+  const [pkSession, setPkSession] = useState<PkSession | null>(null);
+  const [pkAwayRoomId, setPkAwayRoomId] = useState('');
+  const [pkDurationSec, setPkDurationSec] = useState(300);
 
 
   useEffect(() => {
@@ -64,6 +79,7 @@ export function LiveAnchorStudioPage({ navigate }: LiveAnchorStudioPageProps) {
         const banned = data.status === 'ROOM_STATUS_BANNED';
         setStream(!banned && data.stream ? { ...data.stream, roomId: room.roomId, url: '' } : null);
         setMembers(banned ? [] : data.activeMicUids);
+        setLinkMicEnabled(data.status === 'ROOM_STATUS_LINK_MIC');
         setPublication(data.publishId ?? '');
         setStopping(Boolean(data.stopping));
         setCheckedAt(new Date(data.observedAt).toLocaleTimeString());
@@ -115,6 +131,130 @@ export function LiveAnchorStudioPage({ navigate }: LiveAnchorStudioPageProps) {
     } finally {
       setBusy(false);
       setRefresh(n => n + 1);
+    }
+  };
+
+  const refreshLinkMicAndPk = async (roomId: string) => {
+    try {
+      const [appsRaw, pkRaw] = await Promise.allSettled([
+        api.listLinkMicApplications(roomId),
+        api.getActivePkSession(roomId),
+      ]);
+      if (appsRaw.status === 'fulfilled') {
+        const list = (appsRaw.value.applications ?? [])
+          .map((item) => normalizeLinkMicApplication(item))
+          .filter((item): item is LinkMicApplication => item !== null && item.status === 'pending');
+        setApplications(list);
+      }
+      if (pkRaw.status === 'fulfilled') {
+        setPkSession(normalizePkSession(pkRaw.value.session));
+      }
+    } catch {
+      // Non-fatal background refresh.
+    }
+  };
+
+  const handleToggleLinkMic = async () => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      if (linkMicEnabled) {
+        const res = normalizeStopLinkMic(await api.stopLinkMic(room.roomId));
+        setLinkMicEnabled(false);
+        setMixSrsStream('');
+        setApplications([]);
+        push({
+          tone: 'success',
+          title: '连麦已关闭',
+          message: res.stoppedEgressId ? `已停止混流任务 ${res.stoppedEgressId}` : '已恢复原流观看',
+        });
+      } else {
+        const res = normalizeStartLinkMic(
+          await api.startLinkMic(room.roomId, { layout: linkMicLayout }),
+        );
+        setLinkMicEnabled(true);
+        setMixSrsStream(res.mixSrsStream);
+        push({
+          tone: 'success',
+          title: '连麦已开启',
+          message: res.mixSrsStream
+            ? `混流旁路 ${res.mixSrsStream} 已就绪（布局：${linkMicLayout}）`
+            : `布局：${linkMicLayout}`,
+        });
+        await refreshLinkMicAndPk(room.roomId);
+      }
+    } catch (error) {
+      push({ tone: 'error', title: linkMicEnabled ? '关闭连麦失败' : '开启连麦失败', message: errorText(error, '请先确认直播已推流') });
+    } finally {
+      setBusy(false);
+      setRefresh(n => n + 1);
+    }
+  };
+
+  const handleDecideApplication = async (applicantUid: string, approve: boolean) => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      if (approve) {
+        await api.approveLinkMic(room.roomId, applicantUid);
+        push({ tone: 'success', title: `已批准 ${applicantUid} 上麦` });
+      } else {
+        await api.rejectLinkMic(room.roomId, applicantUid);
+        push({ tone: 'info', title: `已拒绝 ${applicantUid} 连麦申请` });
+      }
+      setApplications((prev) => prev.filter((item) => item.applicantUid !== applicantUid));
+    } catch (error) {
+      push({ tone: 'error', title: '审批操作失败', message: errorText(error, '请稍后重试') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartPk = async () => {
+    if (!room || busy) return;
+    const away = pkAwayRoomId.trim();
+    if (away === '') {
+      push({ tone: 'warning', title: '请输入对手房间号' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const raw = await api.startPkBattle(room.roomId, { awayRoomId: away, durationSec: pkDurationSec });
+      const next = normalizePkSession(raw.session);
+      setPkSession(next);
+      push({ tone: 'success', title: 'PK 邀请已发出', message: `对手房间 ${away} · 时长 ${pkDurationSec}s` });
+    } catch (error) {
+      push({ tone: 'error', title: '发起 PK 失败', message: errorText(error, '请确认双方房间均在直播中') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptPk = async () => {
+    if (!pkSession || busy) return;
+    setBusy(true);
+    try {
+      const raw = await api.acceptPkBattle(pkSession.pkId);
+      setPkSession(normalizePkSession(raw.session));
+      push({ tone: 'success', title: '已接受 PK，对战开始！' });
+    } catch (error) {
+      push({ tone: 'error', title: '接受 PK 失败', message: errorText(error, '请稍后重试') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEndPk = async () => {
+    if (!pkSession || busy) return;
+    setBusy(true);
+    try {
+      await api.endPkBattle(pkSession.pkId);
+      setPkSession(null);
+      push({ tone: 'success', title: 'PK 对战已结束' });
+    } catch (error) {
+      push({ tone: 'error', title: '结束 PK 失败', message: errorText(error, '请稍后重试') });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -329,6 +469,117 @@ export function LiveAnchorStudioPage({ navigate }: LiveAnchorStudioPageProps) {
               onClick={() => void stopPublish()}>{stopping ? '等待断流确认' : '结束当前推流'}</button>}
           </section>
           {room && <RoomQualityPanel key={room.roomId} id={room.roomId} />}
+          <section className="panel-card ops-card" aria-label="连麦与 PK 控制">
+            <div className="ops-head">
+              <h2 className="panel-title">连麦与 PK 控制</h2>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!room || busy}
+                onClick={() => room && void refreshLinkMicAndPk(room.roomId)}
+              >
+                <RefreshCw size={13} /> 刷新队列
+              </button>
+            </div>
+            <div className="slot-options" role="group" aria-label="混流布局">
+              {(['grid', 'speaker', 'pk-split'] as const).map((layout) => (
+                <button
+                  key={layout}
+                  type="button"
+                  className={`slot-option ${linkMicLayout === layout ? 'is-active' : ''}`.trim()}
+                  aria-pressed={linkMicLayout === layout}
+                  onClick={() => setLinkMicLayout(layout)}
+                >
+                  {layout === 'grid' ? '宫格' : layout === 'speaker' ? '主讲' : 'PK 分屏'}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`btn ${linkMicEnabled ? 'btn-secondary' : 'btn-primary'}`}
+              disabled={!room || busy}
+              onClick={() => void handleToggleLinkMic()}
+            >
+              {linkMicEnabled ? '关闭连麦' : '开启连麦'}
+            </button>
+            {mixSrsStream ? <p className="tabular-nums">混流旁路：{mixSrsStream}</p> : null}
+
+            <div className="ops-subblock">
+              <strong>待审批连麦申请（{applications.length}）</strong>
+              {applications.length === 0 ? (
+                <p>暂无待审批申请</p>
+              ) : (
+                applications.map((app) => (
+                  <div className="ops-member" key={app.applicationId || app.applicantUid}>
+                    <span>{app.applicantUid}</span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                      onClick={() => void handleDecideApplication(app.applicantUid, true)}
+                    >
+                      同意
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => void handleDecideApplication(app.applicantUid, false)}
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="ops-subblock">
+              <strong>PK 对战</strong>
+              {pkSession ? (
+                <div className="ops-pk-active">
+                  <p className="tabular-nums">
+                    状态：{pkSession.status === 'active' ? '进行中' : '等待接受'} · 主方 {Math.round(pkSession.homeScoreCents / 100)} : 客方 {Math.round(pkSession.awayScoreCents / 100)}
+                  </p>
+                  <div className="ops-member">
+                    {pkSession.status === 'invited' && room && pkSession.awayRoomId === room.roomId ? (
+                      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void handleAcceptPk()}>
+                        接受 PK
+                      </button>
+                    ) : null}
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void handleEndPk()}>
+                      {pkSession.status === 'invited' ? '取消邀请' : '结束 PK'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="ops-pk-form">
+                  <input
+                    type="text"
+                    className="text-input"
+                    value={pkAwayRoomId}
+                    onChange={(event) => setPkAwayRoomId(event.target.value)}
+                    placeholder="对手房间号（如 room_xxx）"
+                    aria-label="对手房间号"
+                  />
+                  <div className="ops-member">
+                    <select
+                      className="text-input"
+                      aria-label="PK 时长"
+                      value={pkDurationSec}
+                      onChange={(event) => setPkDurationSec(Number(event.target.value) || 300)}
+                    >
+                      <option value={60}>1 分钟</option>
+                      <option value={180}>3 分钟</option>
+                      <option value={300}>5 分钟</option>
+                    </select>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={!room || busy} onClick={() => void handleStartPk()}>
+                      发起 PK
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
           <section className="panel-card ops-card">
             <h2 className="panel-title">连麦成员</h2>
             {!room ? '等待创建房间' : !members ? '暂未获取到成员信息' : !members.length ? '暂无连麦成员' :
