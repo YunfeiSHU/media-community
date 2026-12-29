@@ -150,4 +150,6 @@ flowchart TB
 
 1. **服务端 QoS**：SRS、LiveKit、Centrifugo、APISIX 与所有 Kratos 服务统一暴露 Prometheus 指标，核心盯防指标包括：推流帧率抖动、回源成功率、GPU 转码排队时长、Centrifugo 连接数与消息延迟、Kratos 接口 P99 与 BBR 拒绝率。
 2. **播放端 QoE**：Web 播放器 SDK 每 10 秒及异常瞬间上报心跳至 `qoe-ingest` → Kafka → ClickHouse，计算分地域、分运营商、分 CDN 厂商的 **首帧耗时（TTFF）、卡顿率、播放失败率**。
-3. **自动切流闭环**：当 ClickHouse 聚合检测到某家 CDN 在特定大区连续 3 分钟卡顿率 `> 5%` 或报错率 `> 2%` 时，告警触发自动下调 Nacos 中该 CDN 权重，`gslb-cdn` 通过 `config.Watch` 毫秒级热生效，将新流量与重连流量自动切至健康 CDN。
+3. **双轨闭环分工（可观测告警 vs 自动切流）**：
+   - **Prometheus + Alertmanager（SLO 告警与合规审计）**：所有 Go Kratos 服务（`bff-web`、`media-vod`、`live-ctrl`、`interact`、`drm-license`、`gslb-cdn`、`qoe-ingest`、`transcode-worker`）及 `vod-edge` 统一通过 OpenTelemetry 注入 TraceContext，并在运维端口（生产 `:9090`，本地分端口避免冲突）暴露 `/metrics`、`/healthz`、`/livez`，覆盖 RED 指标、Kratos BBR 拒绝率、Kafka 投递失败、GPU/Egress 队列深度与 QoE 卡顿/报错计数，直接承接 `deploy/monitoring/alerts.yaml` 的 5 条告警规则。
+   - **ClickHouse + GSLB 滞回状态机（实时自动切流）**：`qoe-ingest` 经 Redis 分布式租约选主周期查询 ClickHouse `v_qoe_shadow_3m` 3 分钟滑动视图；当某 CDN 在指定大区连续 `M=3` 个采样周期触发卡顿率 `> 5%` 或报错率 `> 2%` 时，携带内部鉴权令牌调用 `gslb-cdn` 降权（保留最后一条健康兜底线路防全摘除），状态经 Redis Hash + Pub/Sub 实时广播全副本，连续 `K=3` 个健康周期或 `5 分钟`冷却期后自动恢复。

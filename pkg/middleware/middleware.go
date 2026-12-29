@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
 	kratosmiddleware "github.com/go-kratos/kratos/v2/middleware"
 	"github.com/go-kratos/kratos/v2/middleware/ratelimit"
 	"github.com/go-kratos/kratos/v2/transport"
@@ -241,9 +242,28 @@ func ReplayGuard(store NonceStore, window time.Duration, nowFn func() time.Time)
 	}
 }
 
-// BBRRateLimit returns Kratos' adaptive BBR overload protection middleware.
+// BBRRateLimit returns Kratos' adaptive BBR overload protection middleware
+// wrapped with unified Prometheus RED + BBR counters and OpenTelemetry tracing
+// spans (REQ-13.2 / DT-006).
 func BBRRateLimit() kratosmiddleware.Middleware {
-	return ratelimit.Server()
+	inner := ratelimit.Server()
+	return func(handler kratosmiddleware.Handler) kratosmiddleware.Handler {
+		limited := inner(handler)
+		return func(ctx context.Context, req any) (any, error) {
+			start := time.Now()
+			spanCtx, span := startRequestSpan(ctx)
+			resp, err := limited(spanCtx, req)
+			bbrRejected := false
+			if err != nil {
+				if se := kratoserrors.FromError(err); se != nil && se.Code == 429 {
+					bbrRejected = true
+				}
+			}
+			recordRequestObservability(spanCtx, start, err, bbrRejected)
+			finishRequestSpan(span, err)
+			return resp, err
+		}
+	}
 }
 
 var sensitiveFieldNames = map[string]struct{}{

@@ -112,8 +112,9 @@ func NewHTTPServer(addr, jwtSecret string, optionalAuth bool, svc *service.BffSe
 	)
 	bffwebv1.RegisterBffWebServiceHTTPServer(srv, svc)
 
-	// Allowlisted non-JSON/infra route 1: plain-text health probe.
+	// Allowlisted non-JSON/infra routes: plain-text readiness/liveness probes.
 	srv.Route("/").GET("/healthz", func(ctx http.Context) error { return ctx.String(200, "ok") })
+	srv.Route("/").GET("/livez", func(ctx http.Context) error { return ctx.String(200, "ok") })
 
 	// Allowlisted non-JSON/infra route 2: raw RFC-8216 live master playlist.
 	srv.Route("/").GET("/api/v1/live/rooms/{room_id}/master.m3u8", func(ctx http.Context) error {

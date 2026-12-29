@@ -9,6 +9,7 @@ import (
 
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 	"github.com/media-project/media-project/pkg/media/temporalcfg"
+	"github.com/media-project/media-project/pkg/middleware"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -56,9 +57,9 @@ func NewTemporalWorkerServer(addr, taskQueue string) (*TemporalWorkerServer, err
 		w.RegisterWorkflowWithOptions(biz.VodDistributedTranscodeWorkflow, workflow.RegisterOptions{
 			Name: biz.VodDistributedTranscodeWorkflowName,
 		})
-		registerHeartbeatActivity(w, act, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
-		registerHeartbeatActivity(w, act, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
-		registerHeartbeatActivity(w, act, biz.VodModerationActivityName, "vod-moderation", act.Moderate)
+		registerHeartbeatActivity(w, act, q, biz.VodTranscodeActivityName, "vod-transcode", act.Execute)
+		registerHeartbeatActivity(w, act, q, biz.VodHeatUpgradeActivityName, "vod-heat-upgrade", act.ExecuteHeatUpgrade)
+		registerHeartbeatActivity(w, act, q, biz.VodModerationActivityName, "vod-moderation", act.Moderate)
 		registerThumbnailActivity(w, act)
 		registerReportActivities(w, act)
 		registerDistributedActivities(w, distAct)
@@ -126,10 +127,12 @@ func registerReportActivities(w worker.Worker, act *VodTranscodeActivity) {
 func registerHeartbeatActivity(
 	w worker.Worker,
 	act *VodTranscodeActivity,
-	activityName, heartbeatLabel string,
+	taskQueue, activityName, heartbeatLabel string,
 	run func(ctx context.Context, input biz.VodTranscodeInput) error,
 ) {
 	w.RegisterActivityWithOptions(func(ctx context.Context, input biz.VodTranscodeInput) error {
+		middleware.AddTranscodeGPUQueueBacklog(taskQueue, 1)
+		defer middleware.AddTranscodeGPUQueueBacklog(taskQueue, -1)
 		done := make(chan struct{})
 		defer close(done)
 		go func() {

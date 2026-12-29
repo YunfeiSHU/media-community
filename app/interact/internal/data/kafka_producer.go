@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/media-project/media-project/app/interact/internal/biz"
+	"github.com/media-project/media-project/pkg/middleware"
 	"github.com/segmentio/kafka-go"
 )
 
@@ -111,6 +112,7 @@ func (p *RealKafkaProducer) ProduceGiftLedger(ctx context.Context, event biz.Gif
 		Time:  time.Now(),
 	}
 	if err := w.WriteMessages(ctx, msg); err != nil {
+		middleware.RecordKafkaPublishError(GiftLedgerTopic)
 		return fmt.Errorf("interact: kafka produce %s: %w", GiftLedgerTopic, err)
 	}
 	return nil

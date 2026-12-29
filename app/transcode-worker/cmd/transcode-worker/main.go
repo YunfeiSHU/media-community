@@ -12,6 +12,7 @@ import (
 	"github.com/go-kratos/kratos/v2/transport"
 	"github.com/media-project/media-project/app/transcode-worker/internal/biz"
 	"github.com/media-project/media-project/app/transcode-worker/internal/data"
+	"github.com/media-project/media-project/pkg/middleware"
 )
 
 var newTemporalWorkerServer = data.NewTemporalWorkerServer
@@ -68,6 +69,16 @@ func buildWorkerServers(cfg data.VODPipelineConfig, temporalAddr, taskQueue stri
 }
 
 func main() {
+	shutdownObs, obsErr := middleware.InitObservability("transcode-worker")
+	if obsErr != nil {
+		log.Printf("transcode-worker observability init warning: %v", obsErr)
+	} else {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = shutdownObs(ctx)
+		}()
+	}
 	temporalAddr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR"))
 	if err := validateTranscodeWorkerConfig(temporalAddr); err != nil {
 		log.Fatalf("transcode-worker config invalid: %v", err)
@@ -103,9 +114,18 @@ func main() {
 		tmpCancel()
 	}
 
-	servers, err := buildWorkerServers(cfg, temporalAddr, os.Getenv("TEMPORAL_TASK_QUEUE"))
+	taskQueue := strings.TrimSpace(os.Getenv("TEMPORAL_TASK_QUEUE"))
+	if taskQueue == "" {
+		taskQueue = biz.VodTranscodeTaskQueue
+	}
+	middleware.SetTranscodeGPUQueueBacklog(taskQueue, 0)
+
+	servers, err := buildWorkerServers(cfg, temporalAddr, taskQueue)
 	if err != nil {
 		log.Fatalf("transcode-worker server init failed: %v", err)
+	}
+	if opsSrv := middleware.NewOpsServer("transcode-worker", middleware.ResolveOpsAddrFromEnv(":19097")); opsSrv != nil {
+		servers = append(servers, opsSrv)
 	}
 
 	app := kratos.New(

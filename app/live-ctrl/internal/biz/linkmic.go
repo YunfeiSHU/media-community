@@ -11,6 +11,7 @@ import (
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
 	"github.com/media-project/media-project/pkg/media/livekit"
+	"github.com/media-project/media-project/pkg/middleware"
 )
 
 const (
@@ -111,6 +112,7 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 			_ = uc.repo.CancelLinkMicReservation(context.WithoutCancel(ctx), room.GetRoomId(), pendingID)
 			return nil, err
 		}
+		middleware.AddLiveKitEgressQueueBacklog("livekit-egress", 1)
 		committedRoom, committed, finErr := uc.repo.FinalizeLinkMicEgress(ctx, room.GetRoomId(), pendingID, egressID)
 		if finErr != nil || !committed {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -118,6 +120,7 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 			if stopErr := uc.rtc.StopEgress(cleanup, egressID); stopErr != nil {
 				log.Printf("live egress compensation failed room=%s err=%v", room.RoomId, stopErr)
 			}
+			middleware.AddLiveKitEgressQueueBacklog("livekit-egress", -1)
 			if finErr != nil {
 				return nil, finErr
 			}
@@ -200,6 +203,7 @@ func (uc *LiveUsecase) StopLinkMic(ctx context.Context, req *livev1.StopLinkMicR
 			if err := uc.rtc.StopEgress(ctx, egressID); err != nil {
 				return nil, err
 			}
+			middleware.AddLiveKitEgressQueueBacklog("livekit-egress", -1)
 		}
 		for _, uid := range room.GetActiveMicUids() {
 			if strings.TrimSpace(uid) == "" {

@@ -11,6 +11,7 @@ import (
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	gslbv1 "github.com/media-project/media-project/api/gslb/v1"
 	qoev1 "github.com/media-project/media-project/api/qoe/v1"
+	"github.com/media-project/media-project/pkg/middleware"
 )
 
 const (
@@ -392,7 +393,22 @@ func (uc *QoeUsecase) ReportQoeBatch(
 		return nil, commonv1.ErrorErrorReasonUnspecified("qoe kafka batch producer is not configured")
 	}
 	if err := uc.producer.ProduceQoeBatch(ctx, QoeMetricsTopic, cleaned); err != nil {
+		middleware.RecordKafkaPublishError(QoeMetricsTopic)
 		return nil, commonv1.ErrorErrorReasonOverloaded("qoe kafka batch publish failed: %v", err)
+	}
+	for _, ev := range cleaned {
+		playSec := float64(ev.GetPlayMs()) / 1000.0
+		if playSec <= 0 {
+			playSec = 10.0 // Default 10s heartbeat window when play_ms is omitted.
+		}
+		stallSec := float64(ev.GetStallDurationMs()) / 1000.0
+		middleware.RecordQoeEvent(
+			ev.GetCdnProvider(),
+			ev.GetRegion(),
+			playSec,
+			stallSec,
+			ev.GetErrorCode() != 0,
+		)
 	}
 	if uc.evaluator != nil {
 		if err := uc.evaluator.RecordBatch(ctx, cleaned); err != nil {

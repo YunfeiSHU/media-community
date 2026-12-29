@@ -122,6 +122,6 @@
 | **阶段 12** | **REQ-12.3** | 前端 `@media/player-sdk` 与 Portal 双轨收敛及重构 | ✅ 已验收 | [REQ-12.3](phase-12/REQ-12.3-web-sdk-consolidation.md) | 统一播放器/RTC/QoE 内核、拆分 2000+ 行巨型组件至全量 `<= 800` 行 |
 | **阶段 12** | **REQ-12.4** | 直播 DVR 真文件归档、定时抽帧审核与 BUG-001 结案 | ✅ 已验收 | [REQ-12.4](phase-12/REQ-12.4-dvr-moderation-and-bug001.md) | DVR 搬运 MinIO 转点播、直播 3s 抽审掐流、`BUG-001` 实机结案 |
 | **阶段 13** | **REQ-13.1** | 多副本状态外置 Redis、GSLB 滞回与可信地域注入（DT-003/015/017） | ✅ 已验收 | [REQ-13.1](phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) | 4 处状态外置、GSLB 滞回、网关 Geo 头与安全重启切流闭环 |
-| **阶段 13** | **REQ-13.2** | 全服务 Prometheus + OpenTelemetry 可观测性落地（DT-006） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-132全服务-prometheus--opentelemetry-可观测性落地闭环-dt-006) | 全服务 `:9090/metrics`、`alerts.yaml` 5 条规则 `promtool` 实测触发 |
+| **阶段 13** | **REQ-13.2** | 全服务 Prometheus + OpenTelemetry 可观测性落地（DT-006） | ✅ 已验收 | [REQ-13.2](phase-13/REQ-13.2-prometheus-otel-observability.md) | 全服务 `:9090/metrics` + `/healthz` + `/livez`、OTel TraceContext 与 5 条告警规则闭环 |
 | **阶段 13** | **REQ-13.3** | K8s Helm 清单与 Go 服务契约全量对齐与防漂移校验 | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-133k8s-helm-清单与-go-服务契约全量对齐与防漂移校验) | 修复 `bff-web`/`transcode-worker`/`srs-origin` 探针端口 Env 并加固单测 |
 | **阶段 13** | **REQ-13.4** | 商用 DRM KMS 适配与真实多节点压测 / 混沌终验（DT-016） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-134商用-drm-kms-适配与真实多节点压测--混沌终验) | 商用 Widevine/FairPlay 真机验收与真实多节点集群压测/混沌终验 |

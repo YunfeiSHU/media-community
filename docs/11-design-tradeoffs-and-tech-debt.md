@@ -23,7 +23,7 @@
 | **DT-003** | `region` / `isp` / `hevc_supported` 由客户端声明，服务端未二次校验 | 信任边界划分辨证 | CDN 调度准确性 / QoE / 成本 | Accept（HEVC）+ Plan（region/isp） | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) |
 | **DT-004** | multipart 归属检查 `ownerUID != "" &&` 为 fail-open | 校验语义瑕疵（当前不可利用） | 上传会话归属校验 | Fix（改为 fail-closed） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) |
 | **DT-005** | 秒传命中跨 owner 复用，不区分归属 | 去重收益 vs 归属/隐私 | 存储成本 / 未来私密内容 | Accept + 记录触发条件 | 待评审 |
-| **DT-006** | 服务端 Prometheus / OTel 实现缺失，部署侧抓取与告警悬空 | 实现缺口（部署配置先行） | 生产 SLO 告警 / 容灾闭环可观测性 | Plan | 待评审 → [17](17-stage-8-qoe-review.md) |
+| **DT-006** | 服务端 Prometheus / OTel 实现缺失，部署侧抓取与告警悬空 | 实现缺口（部署配置先行） | 生产 SLO 告警 / 容灾闭环可观测性 | Plan | 已关闭(Closed) · [REQ-13.2](delivery/phase-13/REQ-13.2-prometheus-otel-observability.md) → [17](17-stage-8-qoe-review.md) |
 | **DT-007** | sqlc 生成物存在但零服务引用，与 `02` 选型声明不符 | 文档与实现偏差 | 数据访问层规范 | Accept（修正文档）或 Plan | 已关闭(Closed) · [REQ-12.2](delivery/phase-12/REQ-12.2-bff-proto-wire-and-doc-sync.md) |
 | **DT-008** | 转码失败上报与 Temporal 重试语义冲突（FAILED 抖动、回调丢失无补偿） | 状态机 / 重试语义 | 媒资状态准确性 / 算力浪费 | Plan | 已关闭(Closed) · [REQ-8.2](delivery/phase-8/REQ-8.2-vod-moderation-retry-hq-reconcile.md) (`0b23425`) → [13](13-stage-4-vod-pipeline-review.md) |
 | **DT-009** | 转码编排三套实现并存，遗留 `WorkerServer` 仍默认启动 | 历史实现累积 | 维护成本 / 行为漂移 | Plan（收敛为单一实现） | 已关闭(Closed) · [REQ-8.3](delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) (`6b804a4`) → [13](13-stage-4-vod-pipeline-review.md) |

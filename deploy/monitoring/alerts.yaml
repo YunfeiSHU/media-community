@@ -75,6 +75,8 @@ spec:
         - alert: LiveKitEgressQueueBacklogHigh
           expr: |
             max(
+              livekit_egress_queue_backlog
+              or
               keda_scaler_metrics_value{scaledobject_name="livekit-egress-scaledobject"}
             ) > 20
           for: 5m

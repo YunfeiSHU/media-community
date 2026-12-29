@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	_ "embed"
 	"errors"
@@ -13,11 +14,13 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/media-project/media-project/pkg/middleware"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -32,9 +35,33 @@ func main() {
 	h3 := flag.Bool("http3", true, "enable QUIC and advertise HTTP/3")
 	publicPort := flag.Int("public-port", 0, "external UDP port if different from the listener")
 	fallback := flag.Int("fallback-port", 0, "optional HTTPS TCP-only media port (same internal and external port)")
+	metricsAddr := flag.String("metrics-addr", os.Getenv("METRICS_ADDR"), "optional HTTP address exposing /metrics, /healthz, and /livez")
 	flag.Parse()
 	if *publicPort < 0 || *publicPort > 65535 {
 		log.Fatal("invalid -public-port")
+	}
+
+	shutdownObs, obsErr := middleware.InitObservability("vod-edge")
+	if obsErr != nil {
+		log.Printf("vod-edge observability init warning: %v", obsErr)
+	} else {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = shutdownObs(ctx)
+		}()
+	}
+	if opsSrv := middleware.NewOpsServer("vod-edge", strings.TrimSpace(*metricsAddr)); opsSrv != nil {
+		go func() {
+			if err := opsSrv.Start(context.Background()); err != nil {
+				log.Printf("vod-edge ops server stopped: %v", err)
+			}
+		}()
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = opsSrv.Stop(ctx)
+		}()
 	}
 
 	target, err := url.Parse(*origin)
@@ -91,7 +118,7 @@ func serve(tcp net.Listener, target *url.URL, cert tls.Certificate, enableH3 boo
 		}
 		defer backup.Close()
 		server := &http.Server{TLSConfig: config.Clone(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
-			Handler: mediaOnly(target, publicPort)}
+			Handler: instrumentEdgeHandler(mediaOnly(target, publicPort))}
 		defer server.Close()
 		go func() {
 			if err := server.ServeTLS(backup, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -110,6 +137,7 @@ func serve(tcp net.Listener, target *url.URL, cert tls.Certificate, enableH3 boo
 			proxy.ServeHTTP(w, r)
 		})
 	}
+	handler = instrumentEdgeHandler(handler)
 	if enableH3 {
 		udp, err := net.ListenPacket("udp", addr.String())
 		if err != nil {
@@ -169,5 +197,35 @@ func mediaOnly(target *url.URL, mainPort int) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
+	})
+}
+
+type edgeStatusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *edgeStatusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *edgeStatusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func instrumentEdgeHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &edgeStatusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		route := "proxy"
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/minio-vod/"):
+			route = "/minio-vod/*"
+		case r.URL.Path == "/vod-fallback.js":
+			route = "/vod-fallback.js"
+		}
+		middleware.RecordHTTPRequest("vod-edge", route, rec.status, time.Since(start))
 	})
 }
