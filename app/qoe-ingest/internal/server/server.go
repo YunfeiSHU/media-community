@@ -47,6 +47,7 @@ func NewServers(cfg ServerConfig, svc *service.QoeService) *Servers {
 	)
 	qoev1.RegisterQoeServiceHTTPServer(hsrv, svc)
 	hsrv.Route("/").GET("/healthz", func(ctx http.Context) error { return ctx.String(200, "ok") })
+	hsrv.Route("/").GET("/livez", func(ctx http.Context) error { return ctx.String(200, "ok") })
 
 	return &Servers{GRPC: gsrv, HTTP: hsrv}
 }

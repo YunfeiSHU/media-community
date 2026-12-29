@@ -53,6 +53,8 @@ func NewServers(cfg ServerConfig, svc *service.DrmService) *Servers {
 		),
 	)
 	drmv1.RegisterDrmServiceHTTPServer(hsrv, svc)
+	hsrv.Route("/").GET("/healthz", func(ctx http.Context) error { return ctx.String(stdhttp.StatusOK, "ok") })
+	hsrv.Route("/").GET("/livez", func(ctx http.Context) error { return ctx.String(stdhttp.StatusOK, "ok") })
 	registerClearKeyRoute(hsrv, svc)
 
 	return &Servers{GRPC: gsrv, HTTP: hsrv}

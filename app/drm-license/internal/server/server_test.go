@@ -212,3 +212,18 @@ func TestDrmServers_ClearKeyEndpointHTTPFlow(t *testing.T) {
 		t.Fatalf("expected 403 when ClearKey disabled, got %d body=%s", disabledRec.Code, disabledRec.Body.String())
 	}
 }
+
+func TestDrmServers_HealthAndLivenessProbes(t *testing.T) {
+	store := data.NewMemoryPlayTokenStore()
+	kms := data.NewLocalKMSClientWithProxy("", nil)
+	svc := service.NewDrmService(biz.NewDrmUsecase(store, kms))
+	srvs := server.NewServers(server.ServerConfig{GRPCAddr: ":0", HTTPAddr: ":0"}, svc)
+	for _, path := range []string{"/healthz", "/livez"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srvs.HTTP.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "ok" {
+			t.Fatalf("GET %s = %d %q, want 200 ok", path, rec.Code, rec.Body.String())
+		}
+	}
+}

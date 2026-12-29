@@ -224,3 +224,16 @@ func TestQoeServers_HealthDegradeAndRecoverClosedLoop(t *testing.T) {
 		t.Fatalf("kafka events = %d, want 40", producer.Count())
 	}
 }
+
+func TestQoeServers_HealthAndLivenessProbes(t *testing.T) {
+	clock := &testClock{now: time.UnixMilli(1_700_000_000_000)}
+	srvs, _, _ := newTestServers(t, data.NewGslbHealthUpdater(), clock)
+	for _, path := range []string{"/healthz", "/livez"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srvs.HTTP.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "ok" {
+			t.Fatalf("GET %s = %d %q, want 200 ok", path, rec.Code, rec.Body.String())
+		}
+	}
+}

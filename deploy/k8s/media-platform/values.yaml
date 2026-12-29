@@ -21,6 +21,7 @@ nodePools:
     taintEffect: NoSchedule
     exposedPorts:
       - "1935/tcp"
+      - "8080/tcp"
       - "10080/udp"
       - "7881/tcp"
       - "50000-60000/udp"
@@ -46,7 +47,11 @@ secrets:
   appSecretName: media-platform-secrets
   referenceMode: secretKeyRef
   keys:
+    vodDatabaseUrl: vod-database-url
     liveDatabaseUrl: live-database-url
+    interactDatabaseUrl: interact-database-url
+    gslbInternalAuthToken: gslb-internal-auth-token
+    centrifugoTokenHmacSecret: centrifugo-token-hmac-secret
     srsRtmpUrl: srs-rtmp-url
     kafkaBrokers: kafka-brokers
     clickhouseHttpUrl: clickhouse-http-url

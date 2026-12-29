@@ -66,34 +66,34 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: USE_NVENC
+            - name: APP_ENV
+              value: "production"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: VOD_USE_NVENC
               value: "true"
-            - name: TEMPORAL_ADDRESS
+            - name: TEMPORAL_ADDR
               value: temporal-frontend.media-platform.svc.cluster.local:7233
             - name: TEMPORAL_NAMESPACE
               value: vod-pipeline
             - name: TEMPORAL_TASK_QUEUE
               value: vod-transcode-gpu
-            - name: OSS_ACCESS_KEY_ID
+            - name: VOD_WORK_DIR
+              value: /tmp/transcode
+            - name: MINIO_ENDPOINT
+              value: http://minio.media-platform.svc.cluster.local:9000
+            - name: VOD_GRPC_ADDR
+              value: media-vod.media-platform.svc.cluster.local:9000
+            - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: oss-access-key-id
-            - name: OSS_SECRET_ACCESS_KEY
+            - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: oss-secret-access-key
-            - name: DRM_KMS_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: drm-kms-api-key
-            - name: MODERATION_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: moderation-api-key
           resources:
             requests:
               cpu: "2"
@@ -104,12 +104,14 @@ spec:
               memory: 8Gi
               nvidia.com/gpu: 1
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 15
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /livez
               port: metrics
             initialDelaySeconds: 30
             periodSeconds: 30
@@ -391,13 +393,15 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
+            - name: APP_ENV
+              value: "production"
+            - name: METRICS_ADDR
+              value: ":9090"
             - name: VOD_USE_NVENC
               value: "false"
             - name: USE_NVENC
               value: "false"
             - name: TEMPORAL_ADDR
-              value: temporal-frontend.media-platform.svc.cluster.local:7233
-            - name: TEMPORAL_ADDRESS
               value: temporal-frontend.media-platform.svc.cluster.local:7233
             - name: TEMPORAL_NAMESPACE
               value: vod-pipeline
@@ -414,7 +418,7 @@ spec:
             - name: MINIO_ENDPOINT
               value: http://minio.media-platform.svc.cluster.local:9000
             - name: VOD_GRPC_ADDR
-              value: media-vod.media-platform.svc.cluster.local:9001
+              value: media-vod.media-platform.svc.cluster.local:9000
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -453,12 +457,14 @@ spec:
               cpu: "4"
               memory: 8Gi
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 15
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /livez
               port: metrics
             initialDelaySeconds: 30
             periodSeconds: 30
@@ -603,13 +609,15 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
+            - name: APP_ENV
+              value: "production"
+            - name: METRICS_ADDR
+              value: ":9090"
             - name: VOD_USE_NVENC
               value: "true"
             - name: USE_NVENC
               value: "true"
             - name: TEMPORAL_ADDR
-              value: temporal-frontend.media-platform.svc.cluster.local:7233
-            - name: TEMPORAL_ADDRESS
               value: temporal-frontend.media-platform.svc.cluster.local:7233
             - name: TEMPORAL_NAMESPACE
               value: vod-pipeline
@@ -626,7 +634,7 @@ spec:
             - name: MINIO_ENDPOINT
               value: http://minio.media-platform.svc.cluster.local:9000
             - name: VOD_GRPC_ADDR
-              value: media-vod.media-platform.svc.cluster.local:9001
+              value: media-vod.media-platform.svc.cluster.local:9000
             - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -667,12 +675,14 @@ spec:
               memory: 8Gi
               nvidia.com/gpu: 1
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: metrics
             initialDelaySeconds: 10
             periodSeconds: 15
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /livez
               port: metrics
             initialDelaySeconds: 30
             periodSeconds: 30

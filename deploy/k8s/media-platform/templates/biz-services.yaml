@@ -72,10 +72,22 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
+            - name: APP_ENV
+              value: "production"
             - name: BFF_HTTP_ADDR
               value: ":8080"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: VOD_GRPC_ADDR
+              value: "media-vod:9000"
             - name: LIVE_GRPC_ADDR
               value: "live-ctrl:9001"
+            - name: GSLB_GRPC_ADDR
+              value: "gslb-cdn:9002"
+            - name: DRM_GRPC_ADDR
+              value: "drm-license:9003"
+            - name: INTERACT_GRPC_ADDR
+              value: "interact:9004"
             - name: QOE_GRPC_ADDR
               value: "qoe-ingest:9006"
             - name: SRS_API_URL
@@ -243,26 +255,48 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: DB_PASSWORD
+            - name: APP_ENV
+              value: "production"
+            - name: VOD_GRPC_ADDR
+              value: ":9000"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: TEMPORAL_ADDR
+              value: "temporal-frontend.media-platform.svc.cluster.local:7233"
+            - name: TEMPORAL_NAMESPACE
+              value: "vod-pipeline"
+            - name: MINIO_ENDPOINT
+              value: "http://minio.media-platform.svc.cluster.local:9000"
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
-                  key: db-password
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-cache-password
-            - name: OSS_ACCESS_KEY_ID
+                  key: vod-database-url
+            - name: MINIO_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: oss-access-key-id
-            - name: OSS_SECRET_ACCESS_KEY
+            - name: MINIO_SECRET_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: oss-secret-access-key
+            - name: CLICKHOUSE_HTTP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-http-url
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-user
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-password
           resources:
             requests:
               cpu: 250m
@@ -271,13 +305,15 @@ spec:
               cpu: "1"
               memory: 1Gi
           readinessProbe:
-            grpc:
-              port: 9000
+            httpGet:
+              path: /healthz
+              port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: metrics
             initialDelaySeconds: 15
             periodSeconds: 20
           securityContext:
@@ -428,10 +464,20 @@ spec:
               value: ":9001"
             - name: LIVE_WEBHOOK_ADDR
               value: ":8090"
+            - name: METRICS_ADDR
+              value: ":9090"
             - name: LIVEKIT_URL
               value: "http://livekit-sfu:7880"
             - name: SRS_API_URL
               value: "http://srs-origin:1985"
+            - name: SRS_HTTP_URL
+              value: "http://srs-origin:8080"
+            - name: VOD_GRPC_ADDR
+              value: "media-vod:9000"
+            - name: REDIS_ADDR
+              value: "redis-state.media-platform.svc.cluster.local:6379"
+            - name: CENTRIFUGO_API_URL
+              value: "http://centrifugo.media-platform.svc.cluster.local:8000/api"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -442,16 +488,6 @@ spec:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: srs-rtmp-url
-            - name: DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: db-password
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-state-password
             - name: SRS_HOOK_SECRET
               valueFrom:
                 secretKeyRef:
@@ -467,6 +503,11 @@ spec:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: livekit-api-secret
+            - name: CENTRIFUGO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: centrifugo-grpc-api-key
           resources:
             requests:
               cpu: 250m
@@ -475,13 +516,15 @@ spec:
               cpu: "1"
               memory: 1Gi
           readinessProbe:
-            grpc:
-              port: 9001
+            httpGet:
+              path: /healthz
+              port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: metrics
             initialDelaySeconds: 15
             periodSeconds: 20
           securityContext:
@@ -661,21 +704,19 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: REDIS_PASSWORD
+            - name: APP_ENV
+              value: "production"
+            - name: GSLB_GRPC_ADDR
+              value: ":9002"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: REDIS_ADDR
+              value: "redis-state.media-platform.svc.cluster.local:6379"
+            - name: GSLB_INTERNAL_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-state-password
-            - name: CDN_PROVIDER_ONE_SIGN_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: cdn-provider-1-sign-key
-            - name: CDN_PROVIDER_TWO_SIGN_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: cdn-provider-2-sign-key
+                  key: gslb-internal-auth-token
           resources:
             requests:
               cpu: 200m
@@ -684,13 +725,15 @@ spec:
               cpu: "1"
               memory: 1Gi
           readinessProbe:
-            grpc:
-              port: 9002
+            httpGet:
+              path: /healthz
+              port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: metrics
             initialDelaySeconds: 15
             periodSeconds: 20
           securityContext:
@@ -829,21 +872,25 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-cache-password
+            - name: APP_ENV
+              value: "production"
+            - name: DRM_HTTP_ADDR
+              value: ":8081"
+            - name: DRM_GRPC_ADDR
+              value: ":9003"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: REDIS_ADDR
+              value: "redis-cache.media-platform.svc.cluster.local:6379"
+            - name: DRM_KMS_MODE
+              value: "real"
+            - name: DRM_KMS_PROXY_URL
+              value: "https://kms-proxy.media-platform.svc.cluster.local:8443"
             - name: DRM_KMS_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: drm-kms-api-key
-            - name: DRM_FAIRPLAY_CERTIFICATE
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: drm-fairplay-certificate
           resources:
             requests:
               cpu: 250m
@@ -858,8 +905,9 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: http
             initialDelaySeconds: 15
             periodSeconds: 20
           securityContext:
@@ -999,26 +1047,38 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: DB_PASSWORD
+            - name: APP_ENV
+              value: "production"
+            - name: INTERACT_GRPC_ADDR
+              value: ":9004"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: REDIS_ADDR
+              value: "redis-state.media-platform.svc.cluster.local:6379"
+            - name: CENTRIFUGO_API_URL
+              value: "http://centrifugo.media-platform.svc.cluster.local:8000/api"
+            - name: CENTRIFUGO_WS_URL
+              value: "wss://ws.example.com/connection/websocket"
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
-                  key: db-password
-            - name: REDIS_ACCOUNT_PASSWORD
+                  key: interact-database-url
+            - name: KAFKA_BROKERS
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-state-password
-            - name: REDIS_CACHE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: redis-cache-password
-            - name: CENTRIFUGO_GRPC_API_KEY
+                  key: kafka-brokers
+            - name: CENTRIFUGO_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: centrifugo-grpc-api-key
+            - name: CENTRIFUGO_TOKEN_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: centrifugo-token-hmac-secret
           resources:
             requests:
               cpu: 500m
@@ -1027,13 +1087,15 @@ spec:
               cpu: "2"
               memory: 2Gi
           readinessProbe:
-            grpc:
-              port: 9004
+            httpGet:
+              path: /healthz
+              port: metrics
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
-              port: grpc
+            httpGet:
+              path: /livez
+              port: metrics
             initialDelaySeconds: 15
             periodSeconds: 20
           securityContext:
@@ -1184,6 +1246,19 @@ spec:
               value: ":8082"
             - name: QOE_GRPC_ADDR
               value: ":9006"
+            - name: METRICS_ADDR
+              value: ":9090"
+            - name: REDIS_ADDR
+              value: "redis-state.media-platform.svc.cluster.local:6379"
+            - name: GSLB_GRPC_ADDR
+              value: "gslb-cdn:9002"
+            - name: QOE_AUTO_DEGRADE_ENABLED
+              value: "true"
+            - name: GSLB_INTERNAL_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: gslb-internal-auth-token
             - name: KAFKA_BROKERS
               valueFrom:
                 secretKeyRef:
@@ -1204,11 +1279,6 @@ spec:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
                   key: clickhouse-password
-            - name: KAFKA_SASL_CREDENTIAL
-              valueFrom:
-                secretKeyRef:
-                  name: "{{ .Values.secrets.appSecretName }}"
-                  key: kafka-sasl-credential
           resources:
             requests:
               cpu: 500m
@@ -1223,7 +1293,8 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              path: /livez
               port: http
             initialDelaySeconds: 15
             periodSeconds: 20
