@@ -8,3 +8,5 @@ export * from './watermark.ts';
 export * from './cdn-failover.ts';
 export * from './qoe-reporter.ts';
 export * from './hevc-probe.ts';
+export * from './hls-quality.ts';
+export * from './live-edge.ts';

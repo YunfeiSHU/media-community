@@ -1,14 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import {
-  Film,
-  Flag,
-  Lock,
-  Play,
-  Share2,
-  Star,
-  ThumbsUp,
-} from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { buildVodPath } from '../lib/routes.ts';
 import type { VodPlaybackSession, WatchHistoryItem } from '../lib/types.ts';
@@ -24,15 +15,9 @@ import type { VodCardModel } from '../lib/catalog.ts';
 import { api } from '../lib/api.ts';
 import {
   normalizeListVodVideos,
-  normalizeListWatchHistoryResponse,
   normalizeVodPlayback,
 } from '../lib/adapters.ts';
-import {
-  formatCount,
-  formatDuration,
-  formatViews,
-  maskUidLabel,
-} from '../lib/format.ts';
+import { formatDuration, maskUidLabel } from '../lib/format.ts';
 import {
   resolveMinioAssetUrl,
   resolveVodDashUrl,
@@ -52,12 +37,23 @@ import { probeHevcHardwareSupport } from '@media/player-sdk';
 import type { HevcProbeResult } from '@media/player-sdk';
 import Hls from 'hls.js';
 import { PlayerStage } from '../components/PlayerStage.tsx';
-import type { LineOption, QualityOption } from '../components/PlayerStage.tsx';
-import { MediaCover } from '../components/MediaCover.tsx';
+import type { QualityOption } from '../components/PlayerStage.tsx';
 import { ToastViewport, useToast } from '../components/Toast.tsx';
-import { Spinner } from '../components/ui.tsx';
+import {
+  VodEmptyState,
+  VodInfoSection,
+  VodLoadingState,
+  VodSidePanel,
+  detectPlaybackCapabilities,
+  loadBackendWatchHistoryItem,
+} from '../components/vod/VodPlayerPanels.tsx';
+import {
+  VOD_SUBTITLES,
+  buildVodLineOptions,
+  useVodWatchHistoryReporter,
+} from '../components/vod/vodPlayerHelpers.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
-import { errorText, providerLabel, sleep } from '../utils/misc.ts';
+import { errorText, sleep } from '../utils/misc.ts';
 import type { HlsClearKeyDrmConfig } from '../utils/hlsQualitySwitch.ts';
 import { selectVodPlaybackSource } from '../utils/vodPlaybackProtocol.ts';
 import { resolveResumePosition } from '../lib/watchHistory.ts';
@@ -66,63 +62,6 @@ export interface VodPlayerPageProps {
   route: RouteMatch;
   navigate: (to: string, options?: { replace?: boolean }) => void;
   reducedMotion: boolean;
-}
-
-const SUBTITLES = ['中/英', '中', '英', '关闭'] as const;
-
-function detectPlaybackCapabilities(): {
-  shakaSupported: boolean;
-  preferNativeHls: boolean;
-} {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return { shakaSupported: false, preferNativeHls: false };
-  }
-  const win = window as unknown as {
-    MediaSource?: unknown;
-    WebKitMediaSource?: unknown;
-  };
-  const hasMse =
-    typeof win.MediaSource !== 'undefined' ||
-    typeof win.WebKitMediaSource !== 'undefined';
-  const ua =
-    typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
-      ? navigator.userAgent
-      : '';
-  const isIos = /iPad|iPhone|iPod/i.test(ua);
-  const isSafari =
-    isIos || (/Safari\//i.test(ua) && !/Chrome|Chromium|CriOS|Edg|Android/i.test(ua));
-  let hasNativeHls = false;
-  try {
-    const video = document.createElement('video');
-    hasNativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
-  } catch {
-    hasNativeHls = false;
-  }
-  const preferNativeHls = isSafari && hasNativeHls;
-  return {
-    shakaSupported: !preferNativeHls && hasMse,
-    preferNativeHls,
-  };
-}
-
-interface PlaybackSnapshot {
-  videoId: string;
-  episode: number;
-  currentTime: number;
-  duration: number;
-  title: string;
-  coverPath: string;
-  ready: boolean;
-}
-
-async function loadBackendWatchHistoryItem(videoId: string): Promise<WatchHistoryItem | null> {
-  try {
-    const raw = await api.listVodWatchHistory({ page: 1, pageSize: 100 });
-    const remote = normalizeListWatchHistoryResponse(raw).items;
-    return remote.find((item) => item.videoId === videoId) ?? null;
-  } catch {
-    return null;
-  }
 }
 
 export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageProps) {
@@ -160,16 +99,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const mountedRef = useRef(true);
   const qualityManuallySelectedRef = useRef(false);
   const resumeToastKeyRef = useRef('');
-  const previousPlayingRef = useRef(true);
-  const playbackRef = useRef<PlaybackSnapshot>({
-    videoId: '',
-    episode: 1,
-    currentTime: 0,
-    duration: 0,
-    title: '',
-    coverPath: '',
-    ready: false,
-  });
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -177,45 +106,53 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     };
   }, []);
 
-  const reportWatchProgress = useCallback(
-    (override?: { positionSec?: number; durationSec?: number }) => {
-      const snapshot = playbackRef.current;
-      if (!snapshot.ready || snapshot.videoId === '') {
-        return;
-      }
-      const positionRaw = override?.positionSec ?? snapshot.currentTime;
-      const durationRaw = override?.durationSec ?? snapshot.duration;
-      const positionSec = Math.max(
-        0,
-        Math.floor(Number.isFinite(positionRaw) ? positionRaw : 0),
-      );
-      const durationSec = Math.max(
-        0,
-        Math.floor(Number.isFinite(durationRaw) ? durationRaw : 0),
-      );
-      if (positionSec <= 0) {
-        return;
-      }
-      void api
-        .recordVodWatchHistory(snapshot.videoId, {
-          episode: snapshot.episode,
-          positionSec,
-          durationSec,
-          title: snapshot.title,
-          coverPath: snapshot.coverPath,
-        })
-        .catch(() => undefined);
-    },
-    [],
+  const fallbackDuration = useMemo(() => {
+    if (!display) return 0;
+    return episodeDurationFor(display, episode);
+  }, [display, episode]);
+
+  const minioHlsUrl = useMemo(
+    () => (session ? resolveVodHlsUrl(session.video, session.hlsLines) : ''),
+    [session],
   );
-  const reportWatchProgressRef = useRef(reportWatchProgress);
-  reportWatchProgressRef.current = reportWatchProgress;
+  const minioDashUrl = useMemo(
+    () => (session ? resolveVodDashUrl(session.video, session.dashLines) : ''),
+    [session],
+  );
+  const playbackCapabilities = useMemo(() => detectPlaybackCapabilities(), []);
+  const playbackSource = useMemo(
+    () =>
+      selectVodPlaybackSource({
+        dashUrl: minioDashUrl,
+        hlsUrl: minioHlsUrl,
+        shakaSupported: playbackCapabilities.shakaSupported,
+        preferNativeHls: playbackCapabilities.preferNativeHls,
+      }),
+    [minioDashUrl, minioHlsUrl, playbackCapabilities],
+  );
+  const videoSrc = playbackSource.url;
+  const spriteUrl = useMemo(
+    () => resolveMinioAssetUrl(session?.video?.spriteUrl ?? ''),
+    [session?.video?.spriteUrl],
+  );
+  const duration = videoSrc && mediaDuration !== null ? mediaDuration : fallbackDuration;
+
+  const { reportWatchProgress, reportWatchProgressRef } = useVodWatchHistoryReporter({
+    snapshot: {
+      videoId,
+      episode,
+      currentTime,
+      duration,
+      title: display?.title ?? '',
+      coverPath: display?.backendVideo?.coverUrl ?? session?.video?.coverUrl ?? '',
+      ready: Boolean(videoId && display && session),
+    },
+    playing,
+  });
 
   const announceResume = useCallback(
     (seconds: number, key: string) => {
-      if (!(seconds > 0) || resumeToastKeyRef.current === key) {
-        return;
-      }
+      if (!(seconds > 0) || resumeToastKeyRef.current === key) return;
       resumeToastKeyRef.current = key;
       push({
         tone: 'info',
@@ -225,8 +162,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     [push],
   );
 
-  // Load VOD playback session. `/vod` without an id picks the first real
-  // MinIO READY asset from GET /api/v1/vod/videos?onlyReady=true.
+  // Load VOD playback session. `/vod` without an id picks the first READY asset.
   useEffect(() => {
     let cancelled = false;
     reportWatchProgressRef.current();
@@ -256,27 +192,18 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       let targetVideoId = routeVideoId;
       let readyCatalog: VodCardModel[] = [];
       try {
-        const rawList = await api.listVodVideos({
-          page: 1,
-          pageSize: 100,
-          onlyReady: true,
-        });
-        if (cancelled) {
-          return;
-        }
+        const rawList = await api.listVodVideos({ page: 1, pageSize: 100, onlyReady: true });
+        if (cancelled) return;
         const videos = normalizeListVodVideos(rawList).videos;
         readyCatalog = mergeVodCards(
           videos.filter((video) => video.status === 'ready'),
           [],
         );
         if (targetVideoId === '') {
-          const selected = selectFirstReadyVodVideo(videos);
-          targetVideoId = selected?.videoId.trim() ?? '';
+          targetVideoId = selectFirstReadyVodVideo(videos)?.videoId.trim() ?? '';
         }
       } catch (error) {
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
         if (targetVideoId === '') {
           setNoVodData(true);
           setLoadError(errorText(error, 'BFF 点播媒资接口不可用'));
@@ -291,18 +218,14 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         }
         return;
       }
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
       setVideoId(targetVideoId);
       setRelatedVideos(readyCatalog.filter((item) => item.id !== targetVideoId).slice(0, 4));
 
       let hevcSupported = false;
       try {
         const probe = await probeHevcHardwareSupport();
-        if (!cancelled) {
-          setHevcProbe(probe);
-        }
+        if (!cancelled) setHevcProbe(probe);
         hevcSupported = probe.hevcSupported;
       } catch {
         // Silently fall back to H.264 when MediaCapabilities probing is unavailable.
@@ -327,9 +250,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         }
         return;
       }
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
       const nextDisplay = resolveVodDisplay(targetVideoId, nextSession);
       const queryEp = Number.parseInt(route.query.ep ?? '', 10);
       const initialEp =
@@ -354,54 +275,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     return () => {
       cancelled = true;
     };
-  }, [routeVideoId, announceResume]);
-
-  const fallbackDuration = useMemo(() => {
-    if (!display) {
-      return 0;
-    }
-    return episodeDurationFor(display, episode);
-  }, [display, episode]);
-
-  const minioHlsUrl = useMemo(() => {
-    if (!session) {
-      return '';
-    }
-    return resolveVodHlsUrl(session.video, session.hlsLines);
-  }, [session]);
-  const minioDashUrl = useMemo(() => {
-    if (!session) {
-      return '';
-    }
-    return resolveVodDashUrl(session.video, session.dashLines);
-  }, [session]);
-  const playbackCapabilities = useMemo(() => detectPlaybackCapabilities(), []);
-  const playbackSource = useMemo(
-    () =>
-      selectVodPlaybackSource({
-        dashUrl: minioDashUrl,
-        hlsUrl: minioHlsUrl,
-        shakaSupported: playbackCapabilities.shakaSupported,
-        preferNativeHls: playbackCapabilities.preferNativeHls,
-      }),
-    [minioDashUrl, minioHlsUrl, playbackCapabilities],
-  );
-  const videoSrc = playbackSource.url;
-  const spriteUrl = useMemo(
-    () => resolveMinioAssetUrl(session?.video?.spriteUrl ?? ''),
-    [session?.video?.spriteUrl],
-  );
-  const duration = videoSrc && mediaDuration !== null ? mediaDuration : fallbackDuration;
-
-  playbackRef.current = {
-    videoId,
-    episode,
-    currentTime,
-    duration,
-    title: display?.title ?? '',
-    coverPath: display?.backendVideo?.coverUrl ?? session?.video?.coverUrl ?? '',
-    ready: Boolean(videoId && display && session),
-  };
+  }, [routeVideoId, announceResume, reportWatchProgressRef]);
 
   useEffect(() => {
     setMediaDuration(null);
@@ -409,20 +283,13 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   }, [videoId, episode, resumePositionSec]);
 
   const episodeTitle = useMemo(() => {
-    if (!display) {
-      return '加载中…';
-    }
-    if (display.demoAsset) {
-      return getEpisodeTitle(display.demoAsset, episode);
-    }
+    if (!display) return '加载中…';
+    if (display.demoAsset) return getEpisodeTitle(display.demoAsset, episode);
     return episodeTitleFor(display, episode);
   }, [display, episode]);
 
-  // Playback clock simulation.
   useEffect(() => {
-    if (videoSrc || !playing || duration <= 0) {
-      return undefined;
-    }
+    if (videoSrc || !playing || duration <= 0) return undefined;
     let last = performance.now();
     const timer = window.setInterval(() => {
       const now = performance.now();
@@ -439,79 +306,12 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       setPlaying(false);
       setCurrentTime(duration);
     }
-  }, [currentTime, duration, playing, videoSrc]);
+  }, [currentTime, duration, playing, reportWatchProgressRef, videoSrc]);
 
-  useEffect(() => {
-    if (previousPlayingRef.current && !playing) {
-      reportWatchProgressRef.current();
-    }
-    previousPlayingRef.current = playing;
-  }, [playing]);
-
-  useEffect(() => {
-    if (!playing || !display || !session || videoId === '') {
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      reportWatchProgressRef.current();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [playing, display, session, videoId]);
-
-  useEffect(() => {
-    return () => {
-      reportWatchProgressRef.current();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return undefined;
-    }
-    const handlePageHide = (): void => {
-      reportWatchProgressRef.current();
-    };
-    window.addEventListener('pagehide', handlePageHide);
-    return () => window.removeEventListener('pagehide', handlePageHide);
-  }, []);
-
-  const lines: LineOption[] = useMemo(() => {
-    if (!session) {
-      return [];
-    }
-    const source = session.hlsLines.length > 0 ? session.hlsLines : session.dashLines;
-    const usingDashLines = session.hlsLines.length === 0 && session.dashLines.length > 0;
-    const mappedLines = source
-      .slice()
-      .sort((left, right) => left.priority - right.priority)
-      .map((line, index) => {
-        const mappedUrl = usingDashLines
-          ? resolveVodDashUrl(null, [line]) || line.url
-          : resolveVodHlsUrl(null, [line]) || line.url;
-        return {
-          id: `vod-${index}-${line.provider}`,
-          provider: line.provider,
-          label: `线路${index + 1} · ${providerLabel(line.provider)}`,
-          url: mappedUrl,
-          priority: line.priority,
-        };
-      })
-      .filter((line) => line.url !== '');
-    const defaultLineUrl = minioHlsUrl || minioDashUrl;
-    if (mappedLines.length === 0 && defaultLineUrl !== '') {
-      return [
-        {
-          id: 'vod-minio-cmaf',
-          provider: 'minio',
-          label: '线路1 · 默认线路',
-          url: defaultLineUrl,
-          priority: 1,
-        },
-      ];
-    }
-    return mappedLines;
-  }, [session, minioHlsUrl, minioDashUrl]);
-
+  const lines = useMemo(
+    () => buildVodLineOptions(session, minioHlsUrl, minioDashUrl),
+    [session, minioHlsUrl, minioDashUrl],
+  );
   const lineSignature = lines.map((line) => line.id).join(',');
   useEffect(() => {
     if (lines.length === 0) {
@@ -529,21 +329,17 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   );
 
   const qualityOptions = useMemo<readonly QualityOption[]>(() => {
-    if (!session) {
-      return [];
-    }
+    if (!session) return [];
     return buildVodQualityOptions({
       hlsLevels,
       profiles: session.video?.profiles ?? [],
       offlineDemo: false,
       offlineFallback: [],
     });
-  }, [session, hlsLevels, videoSrc]);
+  }, [session, hlsLevels]);
 
   useEffect(() => {
-    if (qualityOptions.length === 0) {
-      return;
-    }
+    if (qualityOptions.length === 0) return;
     setQualityId((prev) => {
       const hasAuto = qualityOptions.some((item) => item.id === 'auto');
       const hasPrev = qualityOptions.some((item) => item.id === prev);
@@ -566,7 +362,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     () => resolveProfileForQuality(session?.video?.profiles ?? [], qualityId),
     [session?.video?.profiles, qualityId],
   );
-
   const nativeHlsFallbackSrc = useMemo(() => {
     if (
       playbackSource.streamType !== 'hls' ||
@@ -603,9 +398,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   const playbackStatusLabel = [protocolLabel, activeQualityStatus]
     .filter((part) => part !== '')
     .join(' · ');
-  const drmLabel = display?.drm
-    ? `DRM · ${playbackStatusLabel}`
-    : undefined;
+  const drmLabel = display?.drm ? `DRM · ${playbackStatusLabel}` : undefined;
   const qualityStatusLabel = display && !display.drm ? playbackStatusLabel : undefined;
 
   const drmConfig = useMemo<HlsClearKeyDrmConfig>(
@@ -617,8 +410,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     [display?.drm, display?.videoId, session?.drmPlayToken, videoId],
   );
 
-  const related = relatedVideos;
-
   const handleTogglePlay = (): void => {
     if (!playing && currentTime >= duration - 0.5) {
       setCurrentTime(0);
@@ -629,9 +420,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   };
 
   const handleSeek = (seconds: number): void => {
-    if (!Number.isFinite(seconds)) {
-      return;
-    }
+    if (!Number.isFinite(seconds)) return;
     setCurrentTime(Math.max(0, Math.min(duration, seconds)));
   };
 
@@ -641,15 +430,13 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   };
 
   const handleCycleSubtitle = (): void => {
-    const nextIndex = (subtitleIndex + 1) % SUBTITLES.length;
+    const nextIndex = (subtitleIndex + 1) % VOD_SUBTITLES.length;
     setSubtitleIndex(nextIndex);
-    push({ tone: 'info', title: `字幕已切换：${SUBTITLES[nextIndex] ?? '关闭'}` });
+    push({ tone: 'info', title: `字幕已切换：${VOD_SUBTITLES[nextIndex] ?? '关闭'}` });
   };
 
   const handleSelectQuality = (id: string): void => {
-    if (id === qualityId) {
-      return;
-    }
+    if (id === qualityId) return;
     const option = qualityOptions.find((item) => item.id === id);
     if (!option) {
       push({
@@ -669,16 +456,12 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   };
 
   const handleSelectLine = async (id: string): Promise<void> => {
-    if (lineLoading || id === activeLineId) {
-      return;
-    }
+    if (lineLoading || id === activeLineId) return;
     const target = lines.find((line) => line.id === id);
     setLineLoading(true);
     try {
       await sleep(420);
-      if (!target || !target.url) {
-        throw new Error('目标线路不可用');
-      }
+      if (!target || !target.url) throw new Error('目标线路不可用');
       if (session?.source === 'backend') {
         const raw = await api.getVodPlayback(videoId, {
           region: target.provider,
@@ -705,13 +488,9 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
   };
 
   const selectEpisode = (next: number, announce = true): void => {
-    if (!display) {
-      return;
-    }
+    if (!display) return;
     const bounded = Math.max(1, Math.min(Math.max(1, display.episodes), next));
-    if (bounded === episode) {
-      return;
-    }
+    if (bounded === episode) return;
     reportWatchProgressRef.current();
     setEpisode(bounded);
     setResumePositionSec(0);
@@ -723,15 +502,15 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
       push({
         tone: 'info',
         title: `已切换至第 ${String(bounded).padStart(2, '0')} 集`,
-        message: display.demoAsset ? getEpisodeTitle(display.demoAsset, bounded) : episodeTitleFor(display, bounded),
+        message: display.demoAsset
+          ? getEpisodeTitle(display.demoAsset, bounded)
+          : episodeTitleFor(display, bounded),
       });
     }
   };
 
   const handleVideoEnded = (): void => {
-    if (!display) {
-      return;
-    }
+    if (!display) return;
     reportWatchProgressRef.current({ positionSec: duration, durationSec: duration });
     const maxEpisodes = Math.max(1, Math.min(24, display.episodes));
     if (episode < maxEpisodes) {
@@ -782,10 +561,6 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     });
   };
 
-  const handleReport = (): void => {
-    push({ tone: 'info', title: '举报已提交', message: '我们将在 24 小时内核查该片源内容' });
-  };
-
   const goRelated = (id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
       return;
@@ -794,57 +569,18 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
     navigate(buildVodPath(id));
   };
 
-  if (loading && (!display || !session)) {
-    return (
-      <div className="page vod-page">
-        <div className="vod-loading-card" role="status">
-          <Spinner size={26} />
-          <div>
-            <h1>正在加载影片</h1>
-            <p>正在获取播放地址与画质信息…</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+  if (loading && (!display || !session)) return <VodLoadingState />;
   if (noVodData && !display) {
     return (
-      <div className="page vod-page">
-        <div className="empty-state vod-empty-state">
-          <Film size={40} aria-hidden="true" />
-          <h1>{routeVideoId ? '无法加载该点播媒资' : '暂无 MinIO 点播媒资'}</h1>
-          <p>
-            {loadError
-              ? `后端接口返回错误：${loadError}`
-              : '后端 GET /api/v1/vod/videos?onlyReady=true 暂未返回 READY 视频，请先在上传工作台直传视频并等待 FFmpeg 打包完成。'}
-          </p>
-          <div className="not-found-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => navigate('/studio/upload')}
-            >
-              前往上传工作台
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => navigate('/')}
-            >
-              返回首页
-            </button>
-          </div>
-        </div>
-      </div>
+      <VodEmptyState routeVideoId={routeVideoId} loadError={loadError} navigate={navigate} />
     );
   }
+  if (!display || !session) return null;
 
-  if (!display || !session) {
-    return null;
-  }
-
-  const episodeList = Array.from({ length: Math.max(1, Math.min(24, display.episodes)) }, (_, index) => index + 1);
+  const episodeList = Array.from(
+    { length: Math.max(1, Math.min(24, display.episodes)) },
+    (_, index) => index + 1,
+  );
 
   return (
     <div className="page vod-page">
@@ -852,7 +588,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         <div className="vod-main">
           <div className="vod-player-shell">
             <PlayerStage
-              resourceId={session?.source === 'backend' ? 'vod:' + display.videoId : undefined}
+              resourceId={session?.source === 'backend' ? `vod:${display.videoId}` : undefined}
               mode="vod"
               title={episodeTitle}
               cover={display.cover}
@@ -899,7 +635,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
               reducedMotion={reducedMotion}
               showSpritePreview
               spriteUrl={spriteUrl}
-              subtitleLabel={SUBTITLES[subtitleIndex]}
+              subtitleLabel={VOD_SUBTITLES[subtitleIndex]}
               onCycleSubtitle={handleCycleSubtitle}
               onBack={() => navigate('/vod')}
               resumeKey={`${videoId}:${episode}`}
@@ -908,160 +644,46 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
                 setCurrentTime(seconds);
                 announceResume(seconds, `${videoId}:${episode}`);
               }}
-              onSeekEnd={(seconds) => {
-                reportWatchProgress({ positionSec: seconds });
-              }}
+              onSeekEnd={(seconds) => reportWatchProgress({ positionSec: seconds })}
               videoSrc={effectiveVideoSrc}
               streamType={effectiveVideoSrc ? playbackSource.streamType : undefined}
               onHlsLevelsChange={(levels) => setHlsLevels(levels)}
               onActiveLevelChange={(level) => setActiveHlsLevel(level)}
               onVideoDuration={(seconds) => {
-                if (Number.isFinite(seconds) && seconds > 0) {
-                  setMediaDuration(seconds);
-                }
+                if (Number.isFinite(seconds) && seconds > 0) setMediaDuration(seconds);
               }}
               onVideoTimeUpdate={(seconds) => {
-                if (Number.isFinite(seconds)) {
-                  setCurrentTime(seconds);
-                }
+                if (Number.isFinite(seconds)) setCurrentTime(seconds);
               }}
               onVideoEnded={handleVideoEnded}
             />
           </div>
 
-          <section className="vod-info" aria-label="影片信息">
-            <div className="vod-title-row">
-              <div className="vod-title-block">
-                <h1 className="vod-title">{episodeTitle}</h1>
-                <div className="vod-meta-line">
-                  <span className="tabular-nums">{display.rating.toFixed(1)} 分</span>
-                  <span>{formatViews(display.views)}</span>
-                  <span className="tabular-nums">{display.year}</span>
-                  {display.drm ? (
-                    <span className="vod-protected-note">
-                      <Lock size={12} aria-hidden="true" />
-                      版权保护
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="vod-action-row">
-                <button
-                  type="button"
-                  className={`vod-action-btn ${liked ? 'is-active' : ''}`.trim()}
-                  aria-pressed={liked}
-                  onClick={handleLike}
-                >
-                  <ThumbsUp size={17} aria-hidden="true" />
-                  <span>点赞</span>
-                  <span className="tabular-nums">{formatCount(likes)}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`vod-action-btn ${favorited ? 'is-active' : ''}`.trim()}
-                  aria-pressed={favorited}
-                  onClick={handleFavorite}
-                >
-                  <Star size={17} aria-hidden="true" />
-                  <span>{favorited ? '已收藏' : '收藏'}</span>
-                </button>
-                <button type="button" className="vod-action-btn" onClick={() => void handleShare()}>
-                  <Share2 size={17} aria-hidden="true" />
-                  <span>分享</span>
-                </button>
-                <button type="button" className="vod-action-btn" onClick={handleReport}>
-                  <Flag size={17} aria-hidden="true" />
-                  <span>举报</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="vod-tags">
-              {display.tags.map((tag) => (
-                <span key={tag} className="vod-tag">
-                  {tag}
-                </span>
-              ))}
-            </div>
-
-            {display.description.trim() !== '' ? (
-              <p className="vod-description">{display.description}</p>
-            ) : null}
-          </section>
+          <VodInfoSection
+            display={display}
+            episodeTitle={episodeTitle}
+            liked={liked}
+            likes={likes}
+            favorited={favorited}
+            onLike={handleLike}
+            onFavorite={handleFavorite}
+            onShare={() => void handleShare()}
+            onReport={() =>
+              push({ tone: 'info', title: '举报已提交', message: '我们将在 24 小时内核查该片源内容' })
+            }
+          />
         </div>
 
-        <aside className="vod-side-panel" aria-label="选集与相关推荐">
-          <section className="vod-episodes" aria-label="选集">
-            <h2 className="side-section-title">
-              选集 (1-{episodeList.length})
-            </h2>
-            <div className="episode-grid" role="group" aria-label="剧集列表">
-              {episodeList.map((ep) => {
-                const active = ep === episode;
-                return (
-                  <button
-                    key={ep}
-                    type="button"
-                    className={`episode-btn ${active ? 'is-active' : ''}`.trim()}
-                    aria-label={`播放第 ${String(ep).padStart(2, '0')} 集`}
-                    aria-current={active ? 'true' : undefined}
-                    onClick={() => selectEpisode(ep)}
-                  >
-                    <span className="episode-number tabular-nums">{String(ep).padStart(2, '0')}</span>
-                    {active ? <span className="episode-playing">播放中</span> : null}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="vod-related" aria-label="相关推荐">
-            <h2 className="side-section-title">片库其他影片</h2>
-            {related.length === 0 ? (
-              <p className="related-empty">暂无其他已上架影片</p>
-            ) : (
-              <ul className="related-list">
-                {related.map((asset) => (
-                  <li key={asset.id}>
-                    <a
-                      href={buildVodPath(asset.id)}
-                      className="related-card"
-                      onClick={goRelated(asset.id)}
-                    >
-                      <div className="related-cover-wrap">
-                        <MediaCover
-                          cover={asset.cover}
-                          className="related-cover"
-                          imageUrl={resolveMinioAssetUrl(asset.coverImageUrl)}
-                          label={asset.title}
-                        />
-                        <span className="related-duration tabular-nums">{formatDuration(asset.durationSec)}</span>
-                      </div>
-                      <div className="related-info">
-                        <span className="related-title">{asset.title}</span>
-                        <span className="related-meta tabular-nums">
-                          {asset.drm ? 'DRM 加密' : asset.resolution || '点播'}
-                        </span>
-                      </div>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <div className="vod-side-cta">
-            <a href={buildVodPath(videoId)} className="btn btn-secondary btn-sm" onClick={(event) => {
-              event.preventDefault();
-              if (!playing) {
-                setPlaying(true);
-              }
-            }}>
-              <Play size={14} aria-hidden="true" />
-              <span>继续播放本集</span>
-            </a>
-          </div>
-        </aside>
+        <VodSidePanel
+          videoId={videoId}
+          episode={episode}
+          episodeList={episodeList}
+          related={relatedVideos}
+          playing={playing}
+          onSelectEpisode={selectEpisode}
+          onGoRelated={goRelated}
+          onResumePlay={() => setPlaying(true)}
+        />
       </div>
 
       <ToastViewport toasts={toasts} onDismiss={dismiss} />

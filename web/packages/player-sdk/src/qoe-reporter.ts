@@ -42,6 +42,9 @@ export interface QoeEvent {
 
 /** Wire representation matching api/qoe/v1/qoe.proto field names. */
 export interface QoeWireEvent {
+  kind?: 'interval';
+  event_id?: string;
+  play_ms?: number;
   session_id: string;
   resource_id: string;
   user_uid: string;
@@ -644,4 +647,177 @@ export class QoeReporter {
       this.heartbeatTimer = NO_TIMER;
     }
   }
+}
+
+/** Structural contract satisfied by browser `HTMLVideoElement` and Node test doubles. */
+export interface PlaybackQoeVideoLike {
+  readonly paused: boolean;
+  readonly seeking: boolean;
+  readonly error?: { readonly code?: number } | null;
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener(type: string, listener: () => void): void;
+}
+
+/**
+ * Unified interval-based playback QoE observer (REQ-12.3 single source of truth).
+ *
+ * Emits 10-second incremental `interval` samples via `onInterval` and a final
+ * summary event via `finish`, accurately excluding startup buffering, user
+ * pauses, and seek transitions from stall duration accounting.
+ */
+export function observePlayback(
+  video: PlaybackQoeVideoLike,
+  resource: string,
+  provider: string,
+  finish: (event: QoeWireEvent) => void,
+  now: () => number = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now(),
+  onInterval?: (event: QoeWireEvent) => void,
+): () => void {
+  const session = generateSessionId();
+  let sequence = 0;
+  let running = false;
+  let cursor = now();
+  let played = 0;
+  let stalled = 0;
+  let intervalCount = 0;
+  let sentFirst = false;
+  let timer: ReturnType<typeof globalThis.setInterval> | undefined;
+
+  let start: number | null = null;
+  let first: number | null = null;
+  let waiting: number | null = null;
+  let stalls = 0;
+  let duration = 0;
+  let done = false;
+  let seeking = false;
+
+  const advance = (): void => {
+    const t = now();
+    const delta = Math.max(0, t - cursor);
+    cursor = t;
+    if (!running || delta > 60_000) return;
+    if (waiting !== null) stalled += delta;
+    else played += delta;
+  };
+
+  const flush = (): void => {
+    if (!onInterval) return;
+    advance();
+    const error = video.error?.code ?? 0;
+    if (!played && !stalled && !error && (first === null || sentFirst)) return;
+    onInterval({
+      kind: 'interval',
+      event_id: `${session}-${++sequence}`,
+      session_id: session,
+      resource_id: resource,
+      cdn_provider: provider,
+      region: '',
+      isp: '',
+      user_uid: '',
+      player_kernel: '',
+      codec: '',
+      switched_cdn: false,
+      ttff_ms:
+        !sentFirst && first !== null && start !== null
+          ? Math.round(first - start)
+          : 0,
+      play_ms: Math.round(played),
+      stall_duration_ms: Math.round(stalled),
+      stall_count: intervalCount,
+      timestamp_ms: Date.now(),
+      error_code: error,
+    });
+    sentFirst ||= first !== null;
+    played = 0;
+    stalled = 0;
+    intervalCount = 0;
+  };
+
+  const play = (): void => {
+    start ??= now();
+  };
+  const closeWait = (): void => {
+    if (waiting === null) return;
+    duration += now() - waiting;
+    waiting = null;
+  };
+  const playing = (): void => {
+    advance();
+    running = true;
+    if (onInterval && !timer && !done) {
+      timer = globalThis.setInterval(flush, QOE_REPORT_INTERVAL_MS);
+    }
+    play();
+    first ??= now();
+    closeWait();
+    seeking = false;
+  };
+  const wait = (): void => {
+    if (first === null || waiting !== null || video.paused || video.seeking || seeking) {
+      return;
+    }
+    advance();
+    intervalCount += 1;
+    waiting = now();
+    stalls += 1;
+  };
+  const pause = (): void => {
+    advance();
+    running = false;
+    closeWait();
+  };
+  const seek = (): void => {
+    pause();
+    seeking = true;
+  };
+  const end = (): void => {
+    if (done) return;
+    done = true;
+    if (timer !== undefined) {
+      globalThis.clearInterval(timer);
+      timer = undefined;
+    }
+    flush();
+    closeWait();
+    const error = video.error?.code ?? 0;
+    if (first === null && !error) return;
+    finish({
+      session_id: session,
+      resource_id: resource,
+      cdn_provider: provider,
+      user_uid: '',
+      region: '',
+      isp: '',
+      player_kernel: '',
+      codec: '',
+      ttff_ms: first === null || start === null ? 0 : Math.round(first - start),
+      stall_count: stalls,
+      stall_duration_ms: Math.round(duration),
+      error_code: error,
+      switched_cdn: false,
+      timestamp_ms: Date.now(),
+    });
+  };
+
+  const handlers: Record<string, () => void> = {
+    play,
+    playing,
+    waiting: wait,
+    pause,
+    seeking: seek,
+    ended: end,
+    error: end,
+  };
+  for (const [name, fn] of Object.entries(handlers)) {
+    video.addEventListener(name, fn);
+  }
+  return () => {
+    for (const [name, fn] of Object.entries(handlers)) {
+      video.removeEventListener(name, fn);
+    }
+    end();
+  };
 }
