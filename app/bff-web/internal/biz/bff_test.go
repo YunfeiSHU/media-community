@@ -484,3 +484,25 @@ func TestBffUsecase_CallerIdentityGuestBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestStudioOwnerAndUnknownProbe(t *testing.T) {
+	room := &livev1.LiveRoom{RoomId: "r", AnchorUid: "owner", StreamKey: "secret", ActiveMicUids: []string{"owner", "guest"}}
+	uc := biz.NewBffUsecase(biz.DownstreamClients{Live: &stubLiveClient{room: room}})
+	for _, uid := range []string{"", "other", "owner"} {
+		ctx := middleware.WithUserClaims(context.Background(), middleware.UserClaims{UserID: uid})
+		v, err := uc.Studio(ctx, "r", false)
+		if uid != "owner" {
+			if err == nil {
+				t.Fatal("viewer read studio")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := v.(map[string]any)
+		if out["media"] != "unknown" || len(out["activeMicUids"].([]string)) != 1 || out["streamKey"] != nil {
+			t.Fatal(out)
+		}
+	}
+}

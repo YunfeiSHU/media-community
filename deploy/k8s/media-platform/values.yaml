@@ -46,6 +46,12 @@ secrets:
   appSecretName: media-platform-secrets
   referenceMode: secretKeyRef
   keys:
+    liveDatabaseUrl: live-database-url
+    srsRtmpUrl: srs-rtmp-url
+    kafkaBrokers: kafka-brokers
+    clickhouseHttpUrl: clickhouse-http-url
+    clickhouseUser: clickhouse-user
+    clickhousePassword: clickhouse-password
     jwtSigningKey: jwt-signing-key
     databasePassword: db-password
     redisStatePassword: redis-state-password

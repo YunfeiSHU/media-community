@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import {
   Clapperboard,
-  Globe,
   Radio,
   Search,
   UploadCloud,
-  UserRound,
+  Activity,
 } from 'lucide-react';
 import type { RouteMatch } from '../lib/routes.ts';
 import { NAV_ITEMS, isNavItemActive } from '../lib/routes.ts';
@@ -33,7 +32,7 @@ function brandFor(route: RouteMatch): { title: string; suffix: string } {
     case 'liveStudio':
       return { title: 'STREAMING', suffix: '开播控台' };
     case 'qoe':
-      return { title: 'STREAMING', suffix: '质量与调度中心' };
+      return { title: 'STREAMING', suffix: '播放质量' };
     default:
       return { title: 'STREAMING', suffix: '' };
   }
@@ -69,6 +68,10 @@ export function TopNav({ route, navigate }: TopNavProps) {
       } else {
         navigate('/studio/upload');
       }
+      return;
+    }
+    if (route.name === 'liveStudio') {
+      document.getElementById('studio-room-title')?.focus();
       return;
     }
     navigate('/studio/live');
@@ -120,33 +123,15 @@ export function TopNav({ route, navigate }: TopNavProps) {
           />
         </form>
 
-        <div className={`nav-actions ${route.name === 'qoe' ? 'nav-actions-compact' : ''}`.trim()}>
-          {route.name === 'qoe' ? (
-            <>
-              <span className="nav-status-chip">
-                <Globe size={14} aria-hidden="true" />
-                <span>华东 · 电信</span>
-              </span>
-              <span className="nav-status-chip nav-status-live">
-                <span className="live-dot" aria-hidden="true" />
-                <span>实时心跳 10s</span>
-              </span>
-            </>
-          ) : null}
-          {route.name === 'liveStudio' ? (
-            <span className="nav-status-chip nav-status-broadcast">
-              <span className="live-dot" aria-hidden="true" />
-              <span className="tabular-nums">直播中 00:42:18</span>
-            </span>
-          ) : null}
+        <div className="nav-actions">
           {route.name === 'live' || route.name === 'liveRoom' ? (
             <button
               type="button"
               className="btn btn-secondary btn-sm nav-action-btn"
               onClick={() => navigate('/monitor/qoe')}
             >
-              <UserRound size={15} aria-hidden="true" />
-              <span>消息</span>
+              <Activity size={15} aria-hidden="true" />
+              <span>播放质量</span>
             </button>
           ) : null}
           <span className="nav-avatar" title="当前用户：夜航星">
@@ -161,7 +146,7 @@ export function TopNav({ route, navigate }: TopNavProps) {
             ) : (
               <>
                 <Radio size={15} aria-hidden="true" />
-                <span>我要开播</span>
+                <span>{route.name === 'liveStudio' ? '设置房间' : '我要开播'}</span>
               </>
             )}
           </button>

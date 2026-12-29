@@ -1,17 +1,32 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Compass, Home } from 'lucide-react';
 import type { RouteMatch } from './lib/routes.ts';
 import { matchRoute } from './lib/routes.ts';
 import { useReducedMotion } from './hooks/useReducedMotion.ts';
 import { TopNav } from './components/TopNav.tsx';
 import { HomeLobbyPage } from './pages/HomeLobbyPage.tsx';
-import { LiveRoomPage } from './pages/LiveRoomPage.tsx';
-import { VodPlayerPage } from './pages/VodPlayerPage.tsx';
-import { VodUploadStudioPage } from './pages/VodUploadStudioPage.tsx';
-import { LiveAnchorStudioPage } from './pages/LiveAnchorStudioPage.tsx';
-import { QoeMonitorPage } from './pages/QoeMonitorPage.tsx';
-import { WatchHistoryPage } from './pages/WatchHistoryPage.tsx';
-import { LinkMicStudioPage } from './pages/LinkMicStudioPage.tsx';
+
+const LiveRoomPage = lazy(() =>
+  import('./pages/LiveRoomPage.tsx').then(module => ({ default: module.LiveRoomPage })),
+);
+const VodPlayerPage = lazy(() =>
+  import('./pages/VodPlayerPage.tsx').then(module => ({ default: module.VodPlayerPage })),
+);
+const VodUploadStudioPage = lazy(() =>
+  import('./pages/VodUploadStudioPage.tsx').then(module => ({ default: module.VodUploadStudioPage })),
+);
+const LiveAnchorStudioPage = lazy(() =>
+  import('./pages/LiveAnchorStudioPage.tsx').then(module => ({ default: module.LiveAnchorStudioPage })),
+);
+const QoeMonitorPage = lazy(() =>
+  import('./pages/QoeMonitorPage.tsx').then(module => ({ default: module.QoeMonitorPage })),
+);
+const WatchHistoryPage = lazy(() =>
+  import('./pages/WatchHistoryPage.tsx').then(module => ({ default: module.WatchHistoryPage })),
+);
+const LinkMicStudioPage = lazy(() =>
+  import('./pages/LinkMicStudioPage.tsx').then(module => ({ default: module.LinkMicStudioPage })),
+);
 
 interface LocationState {
   pathname: string;
@@ -36,7 +51,7 @@ const PAGE_TITLES: Record<string, string> = {
   history: 'CINEVAULT · 观看历史',
   upload: 'STREAMING 创作中心 · 上传工作台',
   liveStudio: 'STREAMING 开播控台',
-  qoe: 'STREAMING 质量与调度中心',
+  qoe: 'STREAMING 播放质量',
   notFound: 'STREAMING · 页面不存在',
 };
 
@@ -110,7 +125,11 @@ export default function App() {
   return (
     <div className="app-shell" data-route={route.name}>
       <TopNav route={route} navigate={navigate} />
-      <main className="app-main">{renderPage()}</main>
+      <main className="app-main">
+        <Suspense fallback={<div className="page" role="status">正在加载页面…</div>}>
+          {renderPage()}
+        </Suspense>
+      </main>
     </div>
   );
 }

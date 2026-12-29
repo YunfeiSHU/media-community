@@ -119,7 +119,7 @@ func TestWebhookAuth_SRS_Returns401AndAcceptsValidSignatures(t *testing.T) {
 		t.Fatalf("signed publish status=%v, want LIVE", stored.GetStatus())
 	}
 
-	unpublishBody := mustProtoJSON(t, &livev1.OnSrsUnpublishRequest{
+	unpublishBody := mustProtoJSON(t, &livev1.OnSrsUnpublishRequest{ClientId: "cid-webhook-1",
 		Action: "on_unpublish",
 		App:    room.GetSrsApp(),
 		Stream: room.GetSrsStream(),

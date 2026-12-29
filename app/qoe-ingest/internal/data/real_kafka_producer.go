@@ -17,6 +17,9 @@ import (
 
 // QoeMetricRow is the ClickHouse JSONEachRow row shape for qoe_player_metrics.
 type QoeMetricRow struct {
+	EventID         string `json:"event_id,omitempty"`
+	PlayMs          int64  `json:"play_ms,omitempty"`
+	Kind            string `json:"kind,omitempty"`
 	EventTime       string `json:"event_time,omitempty"`
 	SessionID       string `json:"session_id"`
 	ResourceID      string `json:"resource_id"`
@@ -68,7 +71,7 @@ func NewQoeMetricRowFromEvent(event *qoev1.QoeEvent) QoeMetricRow {
 	if event.GetSwitchedCdn() {
 		switched = 1
 	}
-	row := QoeMetricRow{
+	row := QoeMetricRow{EventID: event.EventId, PlayMs: event.PlayMs, Kind: event.Kind,
 		EventTime:       time.UnixMilli(timestampMs).UTC().Format("2006-01-02 15:04:05.000"),
 		SessionID:       strings.TrimSpace(event.GetSessionId()),
 		ResourceID:      strings.TrimSpace(event.GetResourceId()),

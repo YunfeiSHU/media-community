@@ -38,6 +38,9 @@ type QoeEvent struct {
 	ErrorCode       int32                  `protobuf:"varint,12,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	SwitchedCdn     bool                   `protobuf:"varint,13,opt,name=switched_cdn,json=switchedCdn,proto3" json:"switched_cdn,omitempty"`
 	TimestampMs     int64                  `protobuf:"varint,14,opt,name=timestamp_ms,json=timestampMs,proto3" json:"timestamp_ms,omitempty"`
+	EventId         string                 `protobuf:"bytes,15,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	PlayMs          int64                  `protobuf:"varint,16,opt,name=play_ms,json=playMs,proto3" json:"play_ms,omitempty"`
+	Kind            string                 `protobuf:"bytes,17,opt,name=kind,proto3" json:"kind,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -170,6 +173,27 @@ func (x *QoeEvent) GetTimestampMs() int64 {
 	return 0
 }
 
+func (x *QoeEvent) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *QoeEvent) GetPlayMs() int64 {
+	if x != nil {
+		return x.PlayMs
+	}
+	return 0
+}
+
+func (x *QoeEvent) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
 type ReportQoeBatchRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Events        []*QoeEvent            `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
@@ -258,11 +282,163 @@ func (x *ReportQoeBatchResponse) GetAccepted() int32 {
 	return 0
 }
 
+type RoomQualityRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	SinceMs       int64                  `protobuf:"varint,2,opt,name=since_ms,json=sinceMs,proto3" json:"since_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoomQualityRequest) Reset() {
+	*x = RoomQualityRequest{}
+	mi := &file_qoe_v1_qoe_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoomQualityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoomQualityRequest) ProtoMessage() {}
+
+func (x *RoomQualityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_qoe_v1_qoe_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoomQualityRequest.ProtoReflect.Descriptor instead.
+func (*RoomQualityRequest) Descriptor() ([]byte, []int) {
+	return file_qoe_v1_qoe_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RoomQualityRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *RoomQualityRequest) GetSinceMs() int64 {
+	if x != nil {
+		return x.SinceMs
+	}
+	return 0
+}
+
+type RoomQualityResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sessions      int32                  `protobuf:"varint,1,opt,name=sessions,proto3" json:"sessions,omitempty"`
+	Errors        int32                  `protobuf:"varint,2,opt,name=errors,proto3" json:"errors,omitempty"`
+	PlayMs        int64                  `protobuf:"varint,3,opt,name=play_ms,json=playMs,proto3" json:"play_ms,omitempty"`
+	StallMs       int64                  `protobuf:"varint,4,opt,name=stall_ms,json=stallMs,proto3" json:"stall_ms,omitempty"`
+	LatestMs      int64                  `protobuf:"varint,5,opt,name=latest_ms,json=latestMs,proto3" json:"latest_ms,omitempty"`
+	Source        string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
+	Starts        int32                  `protobuf:"varint,7,opt,name=starts,proto3" json:"starts,omitempty"`
+	TtffSumMs     int64                  `protobuf:"varint,8,opt,name=ttff_sum_ms,json=ttffSumMs,proto3" json:"ttff_sum_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoomQualityResponse) Reset() {
+	*x = RoomQualityResponse{}
+	mi := &file_qoe_v1_qoe_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoomQualityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoomQualityResponse) ProtoMessage() {}
+
+func (x *RoomQualityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_qoe_v1_qoe_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoomQualityResponse.ProtoReflect.Descriptor instead.
+func (*RoomQualityResponse) Descriptor() ([]byte, []int) {
+	return file_qoe_v1_qoe_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RoomQualityResponse) GetSessions() int32 {
+	if x != nil {
+		return x.Sessions
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetErrors() int32 {
+	if x != nil {
+		return x.Errors
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetPlayMs() int64 {
+	if x != nil {
+		return x.PlayMs
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetStallMs() int64 {
+	if x != nil {
+		return x.StallMs
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetLatestMs() int64 {
+	if x != nil {
+		return x.LatestMs
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *RoomQualityResponse) GetStarts() int32 {
+	if x != nil {
+		return x.Starts
+	}
+	return 0
+}
+
+func (x *RoomQualityResponse) GetTtffSumMs() int64 {
+	if x != nil {
+		return x.TtffSumMs
+	}
+	return 0
+}
+
 var File_qoe_v1_qoe_proto protoreflect.FileDescriptor
 
 const file_qoe_v1_qoe_proto_rawDesc = "" +
 	"\n" +
-	"\x10qoe/v1/qoe.proto\x12\x06qoe.v1\x1a\x1cgoogle/api/annotations.proto\"\xb8\x03\n" +
+	"\x10qoe/v1/qoe.proto\x12\x06qoe.v1\x1a\x1cgoogle/api/annotations.proto\"\x80\x04\n" +
 	"\bQoeEvent\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1f\n" +
@@ -282,13 +458,29 @@ const file_qoe_v1_qoe_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\f \x01(\x05R\terrorCode\x12!\n" +
 	"\fswitched_cdn\x18\r \x01(\bR\vswitchedCdn\x12!\n" +
-	"\ftimestamp_ms\x18\x0e \x01(\x03R\vtimestampMs\"A\n" +
+	"\ftimestamp_ms\x18\x0e \x01(\x03R\vtimestampMs\x12\x19\n" +
+	"\bevent_id\x18\x0f \x01(\tR\aeventId\x12\x17\n" +
+	"\aplay_ms\x18\x10 \x01(\x03R\x06playMs\x12\x12\n" +
+	"\x04kind\x18\x11 \x01(\tR\x04kind\"A\n" +
 	"\x15ReportQoeBatchRequest\x12(\n" +
 	"\x06events\x18\x01 \x03(\v2\x10.qoe.v1.QoeEventR\x06events\"4\n" +
 	"\x16ReportQoeBatchResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\x05R\baccepted2x\n" +
+	"\baccepted\x18\x01 \x01(\x05R\baccepted\"H\n" +
+	"\x12RoomQualityRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
+	"\bsince_ms\x18\x02 \x01(\x03R\asinceMs\"\xea\x01\n" +
+	"\x13RoomQualityResponse\x12\x1a\n" +
+	"\bsessions\x18\x01 \x01(\x05R\bsessions\x12\x16\n" +
+	"\x06errors\x18\x02 \x01(\x05R\x06errors\x12\x17\n" +
+	"\aplay_ms\x18\x03 \x01(\x03R\x06playMs\x12\x19\n" +
+	"\bstall_ms\x18\x04 \x01(\x03R\astallMs\x12\x1b\n" +
+	"\tlatest_ms\x18\x05 \x01(\x03R\blatestMs\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\x12\x16\n" +
+	"\x06starts\x18\a \x01(\x05R\x06starts\x12\x1e\n" +
+	"\vttff_sum_ms\x18\b \x01(\x03R\tttffSumMs2\xc0\x01\n" +
 	"\n" +
-	"QoeService\x12j\n" +
+	"QoeService\x12F\n" +
+	"\vRoomQuality\x12\x1a.qoe.v1.RoomQualityRequest\x1a\x1b.qoe.v1.RoomQualityResponse\x12j\n" +
 	"\x0eReportQoeBatch\x12\x1d.qoe.v1.ReportQoeBatchRequest\x1a\x1e.qoe.v1.ReportQoeBatchResponse\"\x19\x82\xd3\xe4\x93\x02\x13:\x01*\"\x0e/qoe/v1/reportB\x88\x01\n" +
 	"\n" +
 	"com.qoe.v1B\bQoeProtoP\x01Z7github.com/media-project/media-project/api/qoe/v1;qoev1\xa2\x02\x03QXX\xaa\x02\x06Qoe.V1\xca\x02\x06Qoe\\V1\xe2\x02\x12Qoe\\V1\\GPBMetadata\xea\x02\aQoe::V1b\x06proto3"
@@ -305,18 +497,22 @@ func file_qoe_v1_qoe_proto_rawDescGZIP() []byte {
 	return file_qoe_v1_qoe_proto_rawDescData
 }
 
-var file_qoe_v1_qoe_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_qoe_v1_qoe_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_qoe_v1_qoe_proto_goTypes = []any{
 	(*QoeEvent)(nil),               // 0: qoe.v1.QoeEvent
 	(*ReportQoeBatchRequest)(nil),  // 1: qoe.v1.ReportQoeBatchRequest
 	(*ReportQoeBatchResponse)(nil), // 2: qoe.v1.ReportQoeBatchResponse
+	(*RoomQualityRequest)(nil),     // 3: qoe.v1.RoomQualityRequest
+	(*RoomQualityResponse)(nil),    // 4: qoe.v1.RoomQualityResponse
 }
 var file_qoe_v1_qoe_proto_depIdxs = []int32{
 	0, // 0: qoe.v1.ReportQoeBatchRequest.events:type_name -> qoe.v1.QoeEvent
-	1, // 1: qoe.v1.QoeService.ReportQoeBatch:input_type -> qoe.v1.ReportQoeBatchRequest
-	2, // 2: qoe.v1.QoeService.ReportQoeBatch:output_type -> qoe.v1.ReportQoeBatchResponse
-	2, // [2:3] is the sub-list for method output_type
-	1, // [1:2] is the sub-list for method input_type
+	3, // 1: qoe.v1.QoeService.RoomQuality:input_type -> qoe.v1.RoomQualityRequest
+	1, // 2: qoe.v1.QoeService.ReportQoeBatch:input_type -> qoe.v1.ReportQoeBatchRequest
+	4, // 3: qoe.v1.QoeService.RoomQuality:output_type -> qoe.v1.RoomQualityResponse
+	2, // 4: qoe.v1.QoeService.ReportQoeBatch:output_type -> qoe.v1.ReportQoeBatchResponse
+	3, // [3:5] is the sub-list for method output_type
+	1, // [1:3] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
 	1, // [1:1] is the sub-list for extension extendee
 	0, // [0:1] is the sub-list for field type_name
@@ -333,7 +529,7 @@ func file_qoe_v1_qoe_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_qoe_v1_qoe_proto_rawDesc), len(file_qoe_v1_qoe_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

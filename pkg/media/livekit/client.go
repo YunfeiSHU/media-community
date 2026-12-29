@@ -345,7 +345,8 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 		Participants []struct {
 			Identity string `json:"identity"`
 			Tracks   []struct {
-				SID string `json:"sid"`
+				SID    string `json:"sid"`
+				Source string `json:"source"`
 			} `json:"tracks"`
 		} `json:"participants"`
 	}
@@ -358,10 +359,12 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 		if p.Identity != identity {
 			continue
 		}
+		found := false
 		for _, track := range p.Tracks {
-			if track.SID == "" {
+			if track.SID == "" || track.Source != "MICROPHONE" {
 				continue
 			}
+			found = true
 			payload := struct {
 				Room     string `json:"room"`
 				Identity string `json:"identity"`
@@ -377,9 +380,12 @@ func (c *HTTPClient) MuteParticipant(ctx context.Context, roomName, identity str
 				return err
 			}
 		}
-		return nil
+		if found {
+			return nil
+		}
+		break
 	}
-	return nil
+	return errors.New("livekit: participant microphone unavailable")
 }
 
 type twirpStatusError struct {

@@ -24,6 +24,7 @@ const (
 	LiveService_StartLinkMic_FullMethodName     = "/live.v1.LiveService/StartLinkMic"
 	LiveService_JoinLinkMic_FullMethodName      = "/live.v1.LiveService/JoinLinkMic"
 	LiveService_LeaveLinkMic_FullMethodName     = "/live.v1.LiveService/LeaveLinkMic"
+	LiveService_StopPublish_FullMethodName      = "/live.v1.LiveService/StopPublish"
 	LiveService_ForceCutoff_FullMethodName      = "/live.v1.LiveService/ForceCutoff"
 	LiveService_EnsureLiveABR_FullMethodName    = "/live.v1.LiveService/EnsureLiveABR"
 	LiveService_OnSrsPublish_FullMethodName     = "/live.v1.LiveService/OnSrsPublish"
@@ -41,6 +42,7 @@ type LiveServiceClient interface {
 	StartLinkMic(ctx context.Context, in *StartLinkMicRequest, opts ...grpc.CallOption) (*StartLinkMicResponse, error)
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRequest, opts ...grpc.CallOption) (*LeaveLinkMicResponse, error)
+	StopPublish(ctx context.Context, in *StopPublishRequest, opts ...grpc.CallOption) (*StopPublishResponse, error)
 	ForceCutoff(ctx context.Context, in *ForceCutoffRequest, opts ...grpc.CallOption) (*ForceCutoffResponse, error)
 	EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error)
 	OnSrsPublish(ctx context.Context, in *OnSrsPublishRequest, opts ...grpc.CallOption) (*OnSrsPublishResponse, error)
@@ -101,6 +103,16 @@ func (c *liveServiceClient) LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(LeaveLinkMicResponse)
 	err := c.cc.Invoke(ctx, LiveService_LeaveLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) StopPublish(ctx context.Context, in *StopPublishRequest, opts ...grpc.CallOption) (*StopPublishResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopPublishResponse)
+	err := c.cc.Invoke(ctx, LiveService_StopPublish_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +188,7 @@ type LiveServiceServer interface {
 	StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error)
+	StopPublish(context.Context, *StopPublishRequest) (*StopPublishResponse, error)
 	ForceCutoff(context.Context, *ForceCutoffRequest) (*ForceCutoffResponse, error)
 	EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error)
 	OnSrsPublish(context.Context, *OnSrsPublishRequest) (*OnSrsPublishResponse, error)
@@ -206,6 +219,9 @@ func (UnimplementedLiveServiceServer) JoinLinkMic(context.Context, *JoinLinkMicR
 }
 func (UnimplementedLiveServiceServer) LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LeaveLinkMic not implemented")
+}
+func (UnimplementedLiveServiceServer) StopPublish(context.Context, *StopPublishRequest) (*StopPublishResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StopPublish not implemented")
 }
 func (UnimplementedLiveServiceServer) ForceCutoff(context.Context, *ForceCutoffRequest) (*ForceCutoffResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ForceCutoff not implemented")
@@ -332,6 +348,24 @@ func _LiveService_LeaveLinkMic_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(LiveServiceServer).LeaveLinkMic(ctx, req.(*LeaveLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_StopPublish_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopPublishRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).StopPublish(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_StopPublish_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).StopPublish(ctx, req.(*StopPublishRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -470,6 +504,10 @@ var LiveService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "LeaveLinkMic",
 			Handler:    _LiveService_LeaveLinkMic_Handler,
+		},
+		{
+			MethodName: "StopPublish",
+			Handler:    _LiveService_StopPublish_Handler,
 		},
 		{
 			MethodName: "ForceCutoff",

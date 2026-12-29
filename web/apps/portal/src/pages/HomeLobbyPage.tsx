@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import {
   ChevronRight,
-  CircleAlert,
+  Activity,
+  ArrowUpRight,
+  AudioLines,
+  CloudOff,
+  Compass,
+  Film,
+  Mic2,
+  Radio,
+  UploadCloud,
   History,
   Play,
   RefreshCw,
@@ -94,6 +102,13 @@ function mixFeed(lives: readonly LiveCardModel[], vods: readonly VodCardModel[])
   return result;
 }
 
+const channels = [
+  { title: '直播现场', path: '/live', icon: Radio, position: 'left top' },
+  { title: '点播影院', path: '/vod', icon: Film, position: 'right top' },
+  { title: '互动连麦', path: '/link-mic', icon: Mic2, position: 'left bottom' },
+  { title: '质量监控', path: '/monitor/qoe', icon: Activity, position: 'right bottom' },
+];
+
 interface LiveRoomMeta {
   title: string;
   anchorUid: string;
@@ -102,6 +117,7 @@ interface LiveRoomMeta {
 export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
   const searchQuery = (route.query.q ?? '').trim();
   const [category, setCategory] = useState<CategoryId>('all');
+  useEffect(() => setCategory('all'), [searchQuery]);
   const [backendVideos, setBackendVideos] = useState<VideoAsset[]>([]);
   const [historyItems, setHistoryItems] = useState<WatchHistoryItem[]>([]);
   const [srsStreams, setSrsStreams] = useState<SrsActiveStream[]>([]);
@@ -222,7 +238,7 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
       const backendMeta = roomMeta[stream.name];
       return {
         ...card,
-        title: backendMeta?.title || `真实直播间 · ${stream.name.replace(/^room_/, '')}`,
+        title: backendMeta?.title || `直播间 · ${stream.name.replace(/^room_/, '')}`,
         anchor: backendMeta?.anchorUid || stream.name,
         viewers: srsViewerCount(stream),
         tags,
@@ -246,6 +262,13 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
   );
   const feed = useMemo(() => mixFeed(filteredLive, filteredVod), [filteredLive, filteredVod]);
 
+  const unavailable = [loadError && '点播', srsError && '直播'].filter(Boolean).join('和');
+  const filtered = category !== 'all' || Boolean(searchQuery);
+  const resetFilters = () => {
+    setCategory('all');
+    if (searchQuery) navigate('/');
+  };
+
   const focusLive = liveCards[0] ?? null;
   const focusStream = focusLive
     ? srsStreams.find((stream) => stream.name === focusLive.roomId) ?? null
@@ -262,77 +285,58 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
 
   return (
     <div className="page home-page">
-      {focusLive ? (
-        <section className="hero-banner" aria-label="焦点直播">
-          <div className="hero-copy" key={focusLive.roomId}>
-            <div className="hero-badges">
-              <LiveBadge label={`LIVE · ${formatCount(focusLive.viewers)}在线`} />
+      {!searchQuery && (
+        <>
+          <section className="spotlight" aria-label={focusLive ? '焦点直播' : '开播引导'}>
+            <div className="spotlight-copy">
+              {focusLive ? (
+                <LiveBadge label={`LIVE · ${formatCount(focusLive.viewers)} 在线`} />
+              ) : (
+                <span className="spotlight-label"><AudioLines size={22} /> STREAMING LIVE</span>
+              )}
+              <h1>{focusLive?.title ?? '此刻，你是主角'}</h1>
+              <p>{focusLive
+                ? [focusLive.anchor, focusStream && formatSrsStreamMeta(focusStream)].filter(Boolean).join(' · ')
+                : '开启直播，或上传你的作品，与世界分享精彩瞬间。'}</p>
+              <div className="hero-actions">
+                <a href={focusLiveHref} className="btn btn-primary btn-lg" onClick={go(focusLiveHref)}>
+                  {focusLive ? <Play size={18} fill="currentColor" /> : <Radio size={19} />}
+                  {focusLive ? '立即观看' : '立即开播'}
+                </a>
+                <a href="/studio/upload" className="btn btn-secondary btn-lg" onClick={go('/studio/upload')}>
+                  <UploadCloud size={18} /> 上传视频
+                </a>
+              </div>
             </div>
-            <h1 className="hero-title">{focusLive.title}</h1>
-            <p className="hero-subtitle">
-              主播 {focusLive.anchor}
-              {focusStream ? ` · ${formatSrsStreamMeta(focusStream)}` : ''}
-            </p>
-            <p className="hero-desc">{focusLive.tags.join(' · ')}</p>
-            <div className="hero-actions">
-              <a
-                href={focusLiveHref}
-                className="btn btn-primary btn-lg"
-                onClick={go(focusLiveHref)}
-              >
-                <Play size={18} aria-hidden="true" fill="currentColor" />
-                <span>立即观看</span>
-              </a>
-            </div>
-            <div className="hero-tags">
-              {focusLive.tags.map((tag) => (
-                <span key={tag} className="hero-tag">
-                  {tag}
-                </span>
-              ))}
-            </div>
-          </div>
+          </section>
 
-          <div className="hero-media">
-            <MediaCover
-              key={focusLive.roomId}
-              cover={focusLive.cover}
-              className="hero-cover"
-              label={focusLive.title}
-            >
-              <div className="hero-media-grade" aria-hidden="true" />
-            </MediaCover>
-          </div>
-        </section>
-      ) : (
-        <section className="hero-banner hero-guide" aria-label="开播引导">
-          <div className="hero-copy">
-            <h1 className="hero-title">当前暂无正在直播的 SRS 活跃流</h1>
-            <p className="hero-desc">
-              进入开播控台创建真实直播间并推流后，焦点直播横幅与直播卡片会自动展示后端真实房间标题、主播与在线人数。
-            </p>
-            <div className="hero-actions">
-              <a
-                href="/studio/live"
-                className="btn btn-primary btn-lg"
-                onClick={go('/studio/live')}
-              >
-                <Play size={18} aria-hidden="true" fill="currentColor" />
-                <span>前往开播控台</span>
+          <nav className="channel-grid" aria-label="快捷入口">
+            {channels.map(({ title, path, icon: Icon, position }) => (
+              <a href={path} key={path} onClick={go(path)}>
+                <span className="channel-art" style={{ backgroundPosition: position }} />
+                <Icon size={21} />
+                {title}
+                <ArrowUpRight size={18} />
               </a>
-            </div>
-          </div>
-        </section>
+            ))}
+          </nav>
+        </>
       )}
 
+      <div className="discover-heading">
+        <h2><Compass size={23} />{searchQuery ? '搜索结果' : '发现精彩'}</h2>
+        <button type="button" onClick={() => void loadData()} disabled={loading}>
+          {loading ? <Spinner size={15} /> : <RefreshCw size={15} />}
+          {loading ? '加载中' : '刷新'}
+        </button>
+      </div>
       <section className="lobby-toolbar" aria-label="内容筛选">
-        <div className="category-pills" role="tablist" aria-label="内容分类">
+        <div className="category-pills" role="group" aria-label="内容分类">
           {CATEGORIES.map((option) => (
             <button
               key={option.id}
               type="button"
-              role="tab"
-              aria-selected={category === option.id}
+              aria-pressed={category === option.id}
               className={`category-pill ${category === option.id ? 'is-active' : ''}`.trim()}
               onClick={() => setCategory(option.id)}
             >
@@ -347,13 +351,13 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
             </span>
           ) : (
             <span className="lobby-count tabular-nums">
-              {feed.length} 个直播间与片源
+              {filteredLive.length} 场直播 · {filteredVod.length} 部视频
             </span>
           )}
         </div>
       </section>
 
-      {historyItems.length > 0 ? (
+      {!filtered && historyItems.length > 0 ? (
         <section className="continue-watching" aria-label="继续观看">
           <div className="continue-watching-head">
             <h2 className="continue-watching-title">
@@ -416,23 +420,17 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
         </section>
       ) : null}
 
-      {loadError || srsError ? (
-        <div className="inline-alert" role="status">
-          <CircleAlert size={18} aria-hidden="true" />
-          <div className="inline-alert-text">
-            <strong>真实直播 / 点播接口暂不可用</strong>
-            <span>
-              请确认 bff-web、SRS 与 MinIO 已启动
-              {loadError ? `（BFF：${loadError}）` : ''}
-              {srsError ? `（SRS：${srsError}）` : ''}
-            </span>
-          </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadData()}>
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>重试</span>
-          </button>
+      {unavailable && (
+        <div className="availability" role="status">
+          <CloudOff size={19} />
+          <details>
+            <summary>{unavailable}暂时无法加载</summary>
+            {loadError && <p>点播服务 · {loadError}</p>}
+            {srsError && <p>直播服务 · {srsError}</p>}
+          </details>
+          <button type="button" disabled={loading} onClick={() => void loadData()}>重试</button>
         </div>
-      ) : null}
+      )}
 
       {loading && backendVideos.length === 0 && srsStreams.length === 0 ? (
         <div className="media-grid" aria-busy="true" aria-label="正在加载内容">
@@ -445,18 +443,21 @@ export function HomeLobbyPage({ route, navigate }: HomeLobbyPageProps) {
           ))}
         </div>
       ) : feed.length === 0 ? (
-        <div className="empty-state">
-          <SearchX size={34} aria-hidden="true" />
-          <h2>没有找到匹配的内容</h2>
-          <p>
-            {srsStreams.length === 0 && backendVideos.length === 0
-              ? '当前没有 SRS 活跃直播流或 MinIO 已就绪点播媒资，请先在开播控台推流或上传工作台直传视频。'
-              : '试试切换分类或搜索其它关键词。'}
-          </p>
-          <button type="button" className="btn btn-secondary" onClick={() => navigate('/')}>
-            重置筛选
-          </button>
-        </div>
+        filtered ? (
+          <div className="empty-state">
+            <SearchX size={34} aria-hidden="true" />
+            <h2>没有找到匹配的内容</h2>
+            <button type="button" className="btn btn-secondary" onClick={resetFilters}>
+              重置筛选
+            </button>
+          </div>
+        ) : unavailable ? null : (
+          <div className="empty-state">
+            <Film size={30} />
+            <h2>暂时没有可观看的内容</h2>
+            <p>开播或上传视频后，作品会显示在这里。</p>
+          </div>
+        )
       ) : (
         <div className="media-grid">
           {feed.map((item) =>

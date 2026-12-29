@@ -1,0 +1,49 @@
+.quality-page, .ops-card, .ops-empty, .ops-standby {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.quality-page { padding-top: 32px; }
+.quality-page .panel-card, .studio-page .panel-card {
+  background: #111115;
+  border: 1px solid #ffffff18;
+  border-radius: 16px;
+}
+.ops-head, .ops-head h1, .ops-member {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ops-head h1 { font-size: 26px; }
+.ops-head h1 svg, .ops-empty svg, .ops-standby svg { color: #ff345c; }
+.ops-card, .panel-card.ops-head { padding: 22px; }
+.ops-head, .ops-card, .quality-page > p { color: #acacb9; overflow-wrap: anywhere; }
+.ops-head h1, .ops-card strong, .ops-empty h3, .ops-standby strong { color: white; }
+.ops-member span { flex: 1; }
+.ops-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.ops-metrics strong { font-size: clamp(20px, 2vw, 30px); font-variant-numeric: tabular-nums; }
+.ops-table { overflow-x: auto; }
+.ops-table table { width: 100%; text-align: left; border-collapse: collapse; white-space: nowrap; }
+.ops-table th, .ops-table td { padding: 14px 10px; border-bottom: 1px solid #ffffff12; }
+.ops-table td { color: #eee; }
+.ops-ok, .ops-table td.ops-ok { color: #47dfac; }
+.ops-table td.ops-error { color: #ff667e; }
+.ops-empty, .ops-standby { align-items: center; justify-content: center; text-align: center; padding: 36px 12px; }
+.ops-standby { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 100%, #371321, #0c0c11 75%); color: #babac5; overflow-wrap: anywhere; }
+.ops-standby strong { font-size: 22px; }
+.studio-preview-stage video { width: 100%; height: 100%; }
+.preview-card .ops-head { padding: 14px 18px; }
+.studio-page .room-card-actions { flex-wrap: wrap; }
+.studio-page .room-id-chip { overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 800px) {
+  .ops-metrics { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .ops-card, .panel-card.ops-head { padding: 15px; }
+  .ops-standby { font-size: 12px; gap: 8px; padding: 10px; }
+  .ops-standby strong { font-size: 16px; }
+  .studio-page .panel-head-row { flex-wrap: wrap; }
+}
+
+.ops-bars { height: 108px; display: flex; align-items: flex-end; justify-content: space-around; gap: 6px; border-bottom: 1px solid #ffffff26; }
+.ops-bars div { flex: 1; max-width: 48px; min-height: 2px; background: linear-gradient(#ff496b, #a51236); border-radius: 4px 4px 0 0; }

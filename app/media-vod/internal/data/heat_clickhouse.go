@@ -88,7 +88,7 @@ func BuildHeatUpgradeQuery(window time.Duration, minSessions int64) string {
     count() AS sample_count
 FROM qoe_player_metrics
 WHERE event_time >= now() - INTERVAL %d SECOND
-    AND resource_id != ''
+    AND resource_id != '' AND NOT startsWith(resource_id, 'live:')
 GROUP BY resource_id
 HAVING unique_sessions >= %d
 ORDER BY unique_sessions DESC
@@ -157,6 +157,7 @@ func decodeHeatJSONEachRow(body []byte, minSessions int64) ([]biz.VideoHeatSampl
 		if videoID == "" {
 			videoID = strings.TrimSpace(row.ResourceID)
 		}
+		videoID = strings.TrimPrefix(videoID, "vod:")
 		if videoID == "" {
 			continue
 		}

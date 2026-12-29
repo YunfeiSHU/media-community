@@ -14,6 +14,7 @@ import (
 	gslbv1 "github.com/media-project/media-project/api/gslb/v1"
 	interactv1 "github.com/media-project/media-project/api/interact/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
+	qoev1 "github.com/media-project/media-project/api/qoe/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/pkg/middleware"
 	"golang.org/x/sync/errgroup"
@@ -22,6 +23,7 @@ import (
 
 // DownstreamClients bundles gRPC clients used by bff-web without any direct DB access.
 type DownstreamClients struct {
+	Qoe      qoev1.QoeServiceClient
 	Vod      vodv1.VodServiceClient
 	Live     livev1.LiveServiceClient
 	Gslb     gslbv1.GslbServiceClient
@@ -31,6 +33,7 @@ type DownstreamClients struct {
 
 // BffUsecase handles concurrent aggregation and graceful degradation for Web/H5.
 type BffUsecase struct {
+	studio              studioProbe
 	clients             DownstreamClients
 	aggTimeout          time.Duration
 	policy              HEVCPolicy // hot-reloaded via HotConfigStore("bff.hevc.policy")
@@ -469,6 +472,7 @@ func (uc *BffUsecase) CreateLiveRoom(ctx context.Context, req *bffwebv1.CreateLi
 	if err != nil {
 		return nil, err
 	}
+	issueStudioCookie(ctx, resp.GetRoom())
 	return &bffwebv1.CreateLiveRoomResponse{
 		Room:    resp.GetRoom(),
 		PushUrl: resp.GetPushUrl(),
@@ -505,6 +509,8 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 	if !authenticated || uid == "" || uid != room.GetAnchorUid() {
 		sanitized := proto.Clone(room).(*livev1.LiveRoom)
 		sanitized.StreamKey = ""
+		sanitized.PublishId = ""
+		sanitized.StopPendingUntil = 0
 		room = sanitized
 	}
 

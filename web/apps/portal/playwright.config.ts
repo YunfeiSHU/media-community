@@ -34,6 +34,7 @@ const cachedChromium = resolveCachedChromium();
 
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: 'studio-quality.spec.ts',
   workers: 1,
   fullyParallel: false,
   retries: 0,

@@ -3,6 +3,8 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/segmentio/kafka-go"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -289,5 +291,55 @@ func TestQoeKafkaProducerAndClickHouseConsumer_Integration(t *testing.T) {
 			t.Fatalf("timed out waiting for qoe consumer to insert into ClickHouse (err=%v)", err)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+type offsetReader struct {
+	next      int64
+	committed []int64
+	cancel    context.CancelFunc
+}
+
+func (r *offsetReader) FetchMessage(ctx context.Context) (kafka.Message, error) {
+	r.next++
+	data, _ := json.Marshal(QoeMetricRow{ResourceID: fmt.Sprintf("vid%d", r.next), CdnProvider: "test"})
+	return kafka.Message{Offset: r.next, Value: data}, nil
+}
+func (r *offsetReader) CommitMessages(ctx context.Context, msgs ...kafka.Message) error {
+	r.committed = append(r.committed, msgs[0].Offset)
+	if len(r.committed) == 2 {
+		r.cancel()
+	}
+	return nil
+}
+func (r *offsetReader) Close() error { return nil }
+
+func TestRetryBeforeNextOffset(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	r := &offsetReader{cancel: cancel}
+	var mu sync.Mutex
+	var ids []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var row QoeMetricRow
+		if err := json.NewDecoder(req.Body).Decode(&row); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		ids = append(ids, row.ResourceID)
+		if len(ids) == 1 {
+			w.WriteHeader(503)
+		}
+	}))
+	defer srv.Close()
+	c := &ClickHouseQoeConsumer{reader: r, insertURL: srv.URL, client: srv.Client()}
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(ids, ",") != "vid1,vid1,vid2" || fmt.Sprint(r.committed) != "[1 2]" {
+		t.Fatal(ids, r.committed)
 	}
 }

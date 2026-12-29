@@ -93,8 +93,11 @@ type LiveRoom struct {
 	MaxMicSlots     int32                  `protobuf:"varint,11,opt,name=max_mic_slots,json=maxMicSlots,proto3" json:"max_mic_slots,omitempty"`
 	ActiveMicUids   []string               `protobuf:"bytes,12,rep,name=active_mic_uids,json=activeMicUids,proto3" json:"active_mic_uids,omitempty"`
 	StartedAtUnix   int64                  `protobuf:"varint,13,opt,name=started_at_unix,json=startedAtUnix,proto3" json:"started_at_unix,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Opaque publication version. Changes on reconnect, never contains an SRS ID.
+	PublishId        string `protobuf:"bytes,14,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
+	StopPendingUntil int64  `protobuf:"varint,15,opt,name=stop_pending_until,json=stopPendingUntil,proto3" json:"stop_pending_until,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *LiveRoom) Reset() {
@@ -214,6 +217,20 @@ func (x *LiveRoom) GetActiveMicUids() []string {
 func (x *LiveRoom) GetStartedAtUnix() int64 {
 	if x != nil {
 		return x.StartedAtUnix
+	}
+	return 0
+}
+
+func (x *LiveRoom) GetPublishId() string {
+	if x != nil {
+		return x.PublishId
+	}
+	return ""
+}
+
+func (x *LiveRoom) GetStopPendingUntil() int64 {
+	if x != nil {
+		return x.StopPendingUntil
 	}
 	return 0
 }
@@ -770,6 +787,118 @@ func (x *LeaveLinkMicResponse) GetActiveMicUids() []string {
 	return nil
 }
 
+type StopPublishRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	PublishId     string                 `protobuf:"bytes,3,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopPublishRequest) Reset() {
+	*x = StopPublishRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopPublishRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopPublishRequest) ProtoMessage() {}
+
+func (x *StopPublishRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopPublishRequest.ProtoReflect.Descriptor instead.
+func (*StopPublishRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *StopPublishRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *StopPublishRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+func (x *StopPublishRequest) GetPublishId() string {
+	if x != nil {
+		return x.PublishId
+	}
+	return ""
+}
+
+type StopPublishResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Stale         bool                   `protobuf:"varint,1,opt,name=stale,proto3" json:"stale,omitempty"`
+	PendingUntil  int64                  `protobuf:"varint,2,opt,name=pending_until,json=pendingUntil,proto3" json:"pending_until,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopPublishResponse) Reset() {
+	*x = StopPublishResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopPublishResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopPublishResponse) ProtoMessage() {}
+
+func (x *StopPublishResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopPublishResponse.ProtoReflect.Descriptor instead.
+func (*StopPublishResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *StopPublishResponse) GetStale() bool {
+	if x != nil {
+		return x.Stale
+	}
+	return false
+}
+
+func (x *StopPublishResponse) GetPendingUntil() int64 {
+	if x != nil {
+		return x.PendingUntil
+	}
+	return 0
+}
+
 type ForceCutoffRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
@@ -781,7 +910,7 @@ type ForceCutoffRequest struct {
 
 func (x *ForceCutoffRequest) Reset() {
 	*x = ForceCutoffRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[11]
+	mi := &file_live_v1_live_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -793,7 +922,7 @@ func (x *ForceCutoffRequest) String() string {
 func (*ForceCutoffRequest) ProtoMessage() {}
 
 func (x *ForceCutoffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[11]
+	mi := &file_live_v1_live_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -806,7 +935,7 @@ func (x *ForceCutoffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceCutoffRequest.ProtoReflect.Descriptor instead.
 func (*ForceCutoffRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{11}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ForceCutoffRequest) GetRoomId() string {
@@ -840,7 +969,7 @@ type ForceCutoffResponse struct {
 
 func (x *ForceCutoffResponse) Reset() {
 	*x = ForceCutoffResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[12]
+	mi := &file_live_v1_live_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -852,7 +981,7 @@ func (x *ForceCutoffResponse) String() string {
 func (*ForceCutoffResponse) ProtoMessage() {}
 
 func (x *ForceCutoffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[12]
+	mi := &file_live_v1_live_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -865,7 +994,7 @@ func (x *ForceCutoffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceCutoffResponse.ProtoReflect.Descriptor instead.
 func (*ForceCutoffResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{12}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ForceCutoffResponse) GetDisconnected() bool {
@@ -898,7 +1027,7 @@ type OnSrsPublishRequest struct {
 
 func (x *OnSrsPublishRequest) Reset() {
 	*x = OnSrsPublishRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[13]
+	mi := &file_live_v1_live_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -910,7 +1039,7 @@ func (x *OnSrsPublishRequest) String() string {
 func (*OnSrsPublishRequest) ProtoMessage() {}
 
 func (x *OnSrsPublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[13]
+	mi := &file_live_v1_live_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -923,7 +1052,7 @@ func (x *OnSrsPublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsPublishRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsPublishRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{13}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *OnSrsPublishRequest) GetAction() string {
@@ -992,7 +1121,7 @@ type OnSrsPublishResponse struct {
 
 func (x *OnSrsPublishResponse) Reset() {
 	*x = OnSrsPublishResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[14]
+	mi := &file_live_v1_live_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1004,7 +1133,7 @@ func (x *OnSrsPublishResponse) String() string {
 func (*OnSrsPublishResponse) ProtoMessage() {}
 
 func (x *OnSrsPublishResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[14]
+	mi := &file_live_v1_live_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1017,7 +1146,7 @@ func (x *OnSrsPublishResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsPublishResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsPublishResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{14}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *OnSrsPublishResponse) GetCode() int32 {
@@ -1050,7 +1179,7 @@ type OnSrsUnpublishRequest struct {
 
 func (x *OnSrsUnpublishRequest) Reset() {
 	*x = OnSrsUnpublishRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[15]
+	mi := &file_live_v1_live_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1062,7 +1191,7 @@ func (x *OnSrsUnpublishRequest) String() string {
 func (*OnSrsUnpublishRequest) ProtoMessage() {}
 
 func (x *OnSrsUnpublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[15]
+	mi := &file_live_v1_live_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1075,7 +1204,7 @@ func (x *OnSrsUnpublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsUnpublishRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsUnpublishRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{15}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *OnSrsUnpublishRequest) GetAction() string {
@@ -1144,7 +1273,7 @@ type OnSrsUnpublishResponse struct {
 
 func (x *OnSrsUnpublishResponse) Reset() {
 	*x = OnSrsUnpublishResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[16]
+	mi := &file_live_v1_live_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1156,7 +1285,7 @@ func (x *OnSrsUnpublishResponse) String() string {
 func (*OnSrsUnpublishResponse) ProtoMessage() {}
 
 func (x *OnSrsUnpublishResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[16]
+	mi := &file_live_v1_live_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1169,7 +1298,7 @@ func (x *OnSrsUnpublishResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsUnpublishResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsUnpublishResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{16}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *OnSrsUnpublishResponse) GetCode() int32 {
@@ -1202,7 +1331,7 @@ type OnSrsDvrRequest struct {
 
 func (x *OnSrsDvrRequest) Reset() {
 	*x = OnSrsDvrRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[17]
+	mi := &file_live_v1_live_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1214,7 +1343,7 @@ func (x *OnSrsDvrRequest) String() string {
 func (*OnSrsDvrRequest) ProtoMessage() {}
 
 func (x *OnSrsDvrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[17]
+	mi := &file_live_v1_live_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1227,7 +1356,7 @@ func (x *OnSrsDvrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsDvrRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsDvrRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{17}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *OnSrsDvrRequest) GetAction() string {
@@ -1296,7 +1425,7 @@ type OnSrsDvrResponse struct {
 
 func (x *OnSrsDvrResponse) Reset() {
 	*x = OnSrsDvrResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[18]
+	mi := &file_live_v1_live_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1308,7 +1437,7 @@ func (x *OnSrsDvrResponse) String() string {
 func (*OnSrsDvrResponse) ProtoMessage() {}
 
 func (x *OnSrsDvrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[18]
+	mi := &file_live_v1_live_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1321,7 +1450,7 @@ func (x *OnSrsDvrResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsDvrResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsDvrResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{18}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *OnSrsDvrResponse) GetCode() int32 {
@@ -1350,7 +1479,7 @@ type OnLiveKitWebhookRequest struct {
 
 func (x *OnLiveKitWebhookRequest) Reset() {
 	*x = OnLiveKitWebhookRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[19]
+	mi := &file_live_v1_live_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1362,7 +1491,7 @@ func (x *OnLiveKitWebhookRequest) String() string {
 func (*OnLiveKitWebhookRequest) ProtoMessage() {}
 
 func (x *OnLiveKitWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[19]
+	mi := &file_live_v1_live_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1375,7 +1504,7 @@ func (x *OnLiveKitWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnLiveKitWebhookRequest.ProtoReflect.Descriptor instead.
 func (*OnLiveKitWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{19}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *OnLiveKitWebhookRequest) GetEvent() string {
@@ -1415,7 +1544,7 @@ type OnLiveKitWebhookResponse struct {
 
 func (x *OnLiveKitWebhookResponse) Reset() {
 	*x = OnLiveKitWebhookResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[20]
+	mi := &file_live_v1_live_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1427,7 +1556,7 @@ func (x *OnLiveKitWebhookResponse) String() string {
 func (*OnLiveKitWebhookResponse) ProtoMessage() {}
 
 func (x *OnLiveKitWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[20]
+	mi := &file_live_v1_live_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1440,7 +1569,7 @@ func (x *OnLiveKitWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnLiveKitWebhookResponse.ProtoReflect.Descriptor instead.
 func (*OnLiveKitWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{20}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *OnLiveKitWebhookResponse) GetAccepted() bool {
@@ -1460,7 +1589,7 @@ type EnsureLiveABRRequest struct {
 
 func (x *EnsureLiveABRRequest) Reset() {
 	*x = EnsureLiveABRRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[21]
+	mi := &file_live_v1_live_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1472,7 +1601,7 @@ func (x *EnsureLiveABRRequest) String() string {
 func (*EnsureLiveABRRequest) ProtoMessage() {}
 
 func (x *EnsureLiveABRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[21]
+	mi := &file_live_v1_live_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1485,7 +1614,7 @@ func (x *EnsureLiveABRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureLiveABRRequest.ProtoReflect.Descriptor instead.
 func (*EnsureLiveABRRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{21}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *EnsureLiveABRRequest) GetRoomId() string {
@@ -1515,7 +1644,7 @@ type EnsureLiveABRResponse struct {
 
 func (x *EnsureLiveABRResponse) Reset() {
 	*x = EnsureLiveABRResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[22]
+	mi := &file_live_v1_live_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1527,7 +1656,7 @@ func (x *EnsureLiveABRResponse) String() string {
 func (*EnsureLiveABRResponse) ProtoMessage() {}
 
 func (x *EnsureLiveABRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[22]
+	mi := &file_live_v1_live_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1540,7 +1669,7 @@ func (x *EnsureLiveABRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureLiveABRResponse.ProtoReflect.Descriptor instead.
 func (*EnsureLiveABRResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{22}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *EnsureLiveABRResponse) GetMode() string {
@@ -1582,7 +1711,7 @@ var File_live_v1_live_proto protoreflect.FileDescriptor
 
 const file_live_v1_live_proto_rawDesc = "" +
 	"\n" +
-	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x16common/v1/common.proto\"\xbb\x03\n" +
+	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x16common/v1/common.proto\"\x88\x04\n" +
 	"\bLiveRoom\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1d\n" +
 	"\n" +
@@ -1601,7 +1730,10 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"dvrVideoId\x12\"\n" +
 	"\rmax_mic_slots\x18\v \x01(\x05R\vmaxMicSlots\x12&\n" +
 	"\x0factive_mic_uids\x18\f \x03(\tR\ractiveMicUids\x12&\n" +
-	"\x0fstarted_at_unix\x18\r \x01(\x03R\rstartedAtUnix\"l\n" +
+	"\x0fstarted_at_unix\x18\r \x01(\x03R\rstartedAtUnix\x12\x1d\n" +
+	"\n" +
+	"publish_id\x18\x0e \x01(\tR\tpublishId\x12,\n" +
+	"\x12stop_pending_until\x18\x0f \x01(\x03R\x10stopPendingUntil\"l\n" +
 	"\x11CreateRoomRequest\x12\x1d\n" +
 	"\n" +
 	"anchor_uid\x18\x01 \x01(\tR\tanchorUid\x12\x14\n" +
@@ -1638,7 +1770,15 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\tmute_only\x18\x04 \x01(\bR\bmuteOnly\"k\n" +
 	"\x14LeaveLinkMicResponse\x12+\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x13.live.v1.RoomStatusR\x06status\x12&\n" +
-	"\x0factive_mic_uids\x18\x02 \x03(\tR\ractiveMicUids\"h\n" +
+	"\x0factive_mic_uids\x18\x02 \x03(\tR\ractiveMicUids\"o\n" +
+	"\x12StopPublishRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\x12\x1d\n" +
+	"\n" +
+	"publish_id\x18\x03 \x01(\tR\tpublishId\"P\n" +
+	"\x13StopPublishResponse\x12\x14\n" +
+	"\x05stale\x18\x01 \x01(\bR\x05stale\x12#\n" +
+	"\rpending_until\x18\x02 \x01(\x03R\fpendingUntil\"h\n" +
 	"\x12ForceCutoffRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12!\n" +
@@ -1706,7 +1846,7 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\x10ROOM_STATUS_IDLE\x10\x01\x12\x14\n" +
 	"\x10ROOM_STATUS_LIVE\x10\x02\x12\x18\n" +
 	"\x14ROOM_STATUS_LINK_MIC\x10\x03\x12\x16\n" +
-	"\x12ROOM_STATUS_BANNED\x10\x042\xcc\a\n" +
+	"\x12ROOM_STATUS_BANNED\x10\x042\x96\b\n" +
 	"\vLiveService\x12E\n" +
 	"\n" +
 	"CreateRoom\x12\x1a.live.v1.CreateRoomRequest\x1a\x1b.live.v1.CreateRoomResponse\x12<\n" +
@@ -1714,6 +1854,7 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\fStartLinkMic\x12\x1c.live.v1.StartLinkMicRequest\x1a\x1d.live.v1.StartLinkMicResponse\x12H\n" +
 	"\vJoinLinkMic\x12\x1b.live.v1.JoinLinkMicRequest\x1a\x1c.live.v1.JoinLinkMicResponse\x12K\n" +
 	"\fLeaveLinkMic\x12\x1c.live.v1.LeaveLinkMicRequest\x1a\x1d.live.v1.LeaveLinkMicResponse\x12H\n" +
+	"\vStopPublish\x12\x1b.live.v1.StopPublishRequest\x1a\x1c.live.v1.StopPublishResponse\x12H\n" +
 	"\vForceCutoff\x12\x1b.live.v1.ForceCutoffRequest\x1a\x1c.live.v1.ForceCutoffResponse\x12N\n" +
 	"\rEnsureLiveABR\x12\x1d.live.v1.EnsureLiveABRRequest\x1a\x1e.live.v1.EnsureLiveABRResponse\x12m\n" +
 	"\fOnSrsPublish\x12\x1c.live.v1.OnSrsPublishRequest\x1a\x1d.live.v1.OnSrsPublishResponse\" \x82\xd3\xe4\x93\x02\x1a:\x01*\"\x15/v1/hooks/srs/publish\x12u\n" +
@@ -1735,7 +1876,7 @@ func file_live_v1_live_proto_rawDescGZIP() []byte {
 }
 
 var file_live_v1_live_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_live_v1_live_proto_goTypes = []any{
 	(RoomStatus)(0),                  // 0: live.v1.RoomStatus
 	(*LiveRoom)(nil),                 // 1: live.v1.LiveRoom
@@ -1749,50 +1890,54 @@ var file_live_v1_live_proto_goTypes = []any{
 	(*JoinLinkMicResponse)(nil),      // 9: live.v1.JoinLinkMicResponse
 	(*LeaveLinkMicRequest)(nil),      // 10: live.v1.LeaveLinkMicRequest
 	(*LeaveLinkMicResponse)(nil),     // 11: live.v1.LeaveLinkMicResponse
-	(*ForceCutoffRequest)(nil),       // 12: live.v1.ForceCutoffRequest
-	(*ForceCutoffResponse)(nil),      // 13: live.v1.ForceCutoffResponse
-	(*OnSrsPublishRequest)(nil),      // 14: live.v1.OnSrsPublishRequest
-	(*OnSrsPublishResponse)(nil),     // 15: live.v1.OnSrsPublishResponse
-	(*OnSrsUnpublishRequest)(nil),    // 16: live.v1.OnSrsUnpublishRequest
-	(*OnSrsUnpublishResponse)(nil),   // 17: live.v1.OnSrsUnpublishResponse
-	(*OnSrsDvrRequest)(nil),          // 18: live.v1.OnSrsDvrRequest
-	(*OnSrsDvrResponse)(nil),         // 19: live.v1.OnSrsDvrResponse
-	(*OnLiveKitWebhookRequest)(nil),  // 20: live.v1.OnLiveKitWebhookRequest
-	(*OnLiveKitWebhookResponse)(nil), // 21: live.v1.OnLiveKitWebhookResponse
-	(*EnsureLiveABRRequest)(nil),     // 22: live.v1.EnsureLiveABRRequest
-	(*EnsureLiveABRResponse)(nil),    // 23: live.v1.EnsureLiveABRResponse
-	(*v1.MediaProfile)(nil),          // 24: common.v1.MediaProfile
+	(*StopPublishRequest)(nil),       // 12: live.v1.StopPublishRequest
+	(*StopPublishResponse)(nil),      // 13: live.v1.StopPublishResponse
+	(*ForceCutoffRequest)(nil),       // 14: live.v1.ForceCutoffRequest
+	(*ForceCutoffResponse)(nil),      // 15: live.v1.ForceCutoffResponse
+	(*OnSrsPublishRequest)(nil),      // 16: live.v1.OnSrsPublishRequest
+	(*OnSrsPublishResponse)(nil),     // 17: live.v1.OnSrsPublishResponse
+	(*OnSrsUnpublishRequest)(nil),    // 18: live.v1.OnSrsUnpublishRequest
+	(*OnSrsUnpublishResponse)(nil),   // 19: live.v1.OnSrsUnpublishResponse
+	(*OnSrsDvrRequest)(nil),          // 20: live.v1.OnSrsDvrRequest
+	(*OnSrsDvrResponse)(nil),         // 21: live.v1.OnSrsDvrResponse
+	(*OnLiveKitWebhookRequest)(nil),  // 22: live.v1.OnLiveKitWebhookRequest
+	(*OnLiveKitWebhookResponse)(nil), // 23: live.v1.OnLiveKitWebhookResponse
+	(*EnsureLiveABRRequest)(nil),     // 24: live.v1.EnsureLiveABRRequest
+	(*EnsureLiveABRResponse)(nil),    // 25: live.v1.EnsureLiveABRResponse
+	(*v1.MediaProfile)(nil),          // 26: common.v1.MediaProfile
 }
 var file_live_v1_live_proto_depIdxs = []int32{
 	0,  // 0: live.v1.LiveRoom.status:type_name -> live.v1.RoomStatus
 	1,  // 1: live.v1.CreateRoomResponse.room:type_name -> live.v1.LiveRoom
 	1,  // 2: live.v1.GetRoomResponse.room:type_name -> live.v1.LiveRoom
 	0,  // 3: live.v1.LeaveLinkMicResponse.status:type_name -> live.v1.RoomStatus
-	24, // 4: live.v1.EnsureLiveABRResponse.profiles:type_name -> common.v1.MediaProfile
+	26, // 4: live.v1.EnsureLiveABRResponse.profiles:type_name -> common.v1.MediaProfile
 	2,  // 5: live.v1.LiveService.CreateRoom:input_type -> live.v1.CreateRoomRequest
 	4,  // 6: live.v1.LiveService.GetRoom:input_type -> live.v1.GetRoomRequest
 	6,  // 7: live.v1.LiveService.StartLinkMic:input_type -> live.v1.StartLinkMicRequest
 	8,  // 8: live.v1.LiveService.JoinLinkMic:input_type -> live.v1.JoinLinkMicRequest
 	10, // 9: live.v1.LiveService.LeaveLinkMic:input_type -> live.v1.LeaveLinkMicRequest
-	12, // 10: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
-	22, // 11: live.v1.LiveService.EnsureLiveABR:input_type -> live.v1.EnsureLiveABRRequest
-	14, // 12: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
-	16, // 13: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
-	18, // 14: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
-	20, // 15: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
-	3,  // 16: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
-	5,  // 17: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
-	7,  // 18: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
-	9,  // 19: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
-	11, // 20: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
-	13, // 21: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
-	23, // 22: live.v1.LiveService.EnsureLiveABR:output_type -> live.v1.EnsureLiveABRResponse
-	15, // 23: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
-	17, // 24: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
-	19, // 25: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
-	21, // 26: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
-	16, // [16:27] is the sub-list for method output_type
-	5,  // [5:16] is the sub-list for method input_type
+	12, // 10: live.v1.LiveService.StopPublish:input_type -> live.v1.StopPublishRequest
+	14, // 11: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
+	24, // 12: live.v1.LiveService.EnsureLiveABR:input_type -> live.v1.EnsureLiveABRRequest
+	16, // 13: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
+	18, // 14: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
+	20, // 15: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
+	22, // 16: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
+	3,  // 17: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
+	5,  // 18: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
+	7,  // 19: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
+	9,  // 20: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
+	11, // 21: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
+	13, // 22: live.v1.LiveService.StopPublish:output_type -> live.v1.StopPublishResponse
+	15, // 23: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
+	25, // 24: live.v1.LiveService.EnsureLiveABR:output_type -> live.v1.EnsureLiveABRResponse
+	17, // 25: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
+	19, // 26: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
+	21, // 27: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
+	23, // 28: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
+	17, // [17:29] is the sub-list for method output_type
+	5,  // [5:17] is the sub-list for method input_type
 	5,  // [5:5] is the sub-list for extension type_name
 	5,  // [5:5] is the sub-list for extension extendee
 	0,  // [0:5] is the sub-list for field type_name
@@ -1809,7 +1954,7 @@ func file_live_v1_live_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_live_v1_live_proto_rawDesc), len(file_live_v1_live_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   23,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

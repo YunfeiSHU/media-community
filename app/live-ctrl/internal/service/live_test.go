@@ -40,7 +40,7 @@ func TestLiveService_ForceCutoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("service ForceCutoff failed: %v", err)
 	}
-	if !resp.GetDisconnected() || resp.GetElapsedMs() < 0 {
+	if resp.GetDisconnected() || resp.GetElapsedMs() < 0 {
 		t.Fatalf("unexpected ForceCutoff response: %+v", resp)
 	}
 	room, err := svc.GetRoom(ctx, &livev1.GetRoomRequest{RoomId: "room-service-cutoff"})

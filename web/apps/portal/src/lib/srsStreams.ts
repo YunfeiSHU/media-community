@@ -349,6 +349,10 @@ export async function fetchSrsActiveStreams(
     } catch {
       payload = null;
     }
+    const root = asRecord(payload);
+    if (!Array.isArray(root?.streams) || (root.code != null && Number(root.code) !== 0)) {
+      throw new Error('SRS 未返回有效的推流列表');
+    }
     return parseSrsStreamsResponse(payload);
   } finally {
     if (timer !== null) {

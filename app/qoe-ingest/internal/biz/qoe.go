@@ -56,6 +56,7 @@ type qoeHealthKey struct {
 }
 
 type qoeSample struct {
+	session string
 	at      time.Time
 	stalled bool
 	errored bool
@@ -192,12 +193,18 @@ func (e *QoeHealthEvaluator) RecordBatch(ctx context.Context, events []*qoev1.Qo
 			continue
 		}
 		region := strings.TrimSpace(event.GetRegion())
+		if region == "" || region == "*" || event.SessionId == "" || event.Kind != "" {
+			continue
+		}
 		key := qoeHealthKey{provider: provider, region: region}
 		at := now
 		if event.GetTimestampMs() > 0 {
 			at = time.UnixMilli(event.GetTimestampMs())
 		}
-		e.samples[key] = append(e.samples[key], qoeSample{
+		if at.After(now) {
+			continue
+		}
+		e.samples[key] = append(e.samples[key], qoeSample{session: event.SessionId,
 			at:      at,
 			stalled: event.GetStallCount() > 0 || event.GetStallDurationMs() > 0,
 			errored: event.GetErrorCode() != 0,
@@ -282,9 +289,17 @@ func (e *QoeHealthEvaluator) computeLocked(key qoeHealthKey) QoeHealthStats {
 	if len(list) == 0 {
 		return stats
 	}
+	unique := map[string]qoeSample{}
+	for _, sample := range list {
+		prev := unique[sample.session]
+		sample.stalled = sample.stalled || prev.stalled
+		sample.errored = sample.errored || prev.errored
+		unique[sample.session] = sample
+	}
+	stats.Samples = len(unique)
 	stalled := 0
 	errored := 0
-	for _, sample := range list {
+	for _, sample := range unique {
 		if sample.stalled {
 			stalled++
 		}
@@ -292,8 +307,8 @@ func (e *QoeHealthEvaluator) computeLocked(key qoeHealthKey) QoeHealthStats {
 			errored++
 		}
 	}
-	stats.StallRate = float64(stalled) / float64(len(list))
-	stats.ErrorRate = float64(errored) / float64(len(list))
+	stats.StallRate = float64(stalled) / float64(stats.Samples)
+	stats.ErrorRate = float64(errored) / float64(stats.Samples)
 	return stats
 }
 
@@ -350,11 +365,22 @@ func (uc *QoeUsecase) ReportQoeBatch(
 	}
 	now := nowFn()
 
+	if len(req.Events) > 128 {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("maximum 128 QoE events")
+	}
+	seen := map[[2]string]bool{}
 	cleaned := make([]*qoev1.QoeEvent, 0, len(req.GetEvents()))
 	for _, raw := range req.GetEvents() {
 		event, ok := SanitizeQoeEvent(raw, now)
 		if !ok {
 			continue
+		}
+		if event.EventId != "" {
+			key := [2]string{event.SessionId, event.EventId}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 		}
 		cleaned = append(cleaned, event)
 	}
@@ -362,6 +388,12 @@ func (uc *QoeUsecase) ReportQoeBatch(
 		return &qoev1.ReportQoeBatchResponse{Accepted: 0}, nil
 	}
 
+	if uc.producer == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("qoe kafka batch producer is not configured")
+	}
+	if err := uc.producer.ProduceQoeBatch(ctx, QoeMetricsTopic, cleaned); err != nil {
+		return nil, commonv1.ErrorErrorReasonOverloaded("qoe kafka batch publish failed: %v", err)
+	}
 	if uc.evaluator != nil {
 		if err := uc.evaluator.RecordBatch(ctx, cleaned); err != nil {
 			logger := uc.logger
@@ -370,12 +402,6 @@ func (uc *QoeUsecase) ReportQoeBatch(
 			}
 			logger.Warn("qoe health evaluation callback failed", "error", err)
 		}
-	}
-	if uc.producer == nil {
-		return nil, commonv1.ErrorErrorReasonUnspecified("qoe kafka batch producer is not configured")
-	}
-	if err := uc.producer.ProduceQoeBatch(ctx, QoeMetricsTopic, cleaned); err != nil {
-		return nil, commonv1.ErrorErrorReasonOverloaded("qoe kafka batch publish failed: %v", err)
 	}
 	return &qoev1.ReportQoeBatchResponse{Accepted: int32(len(cleaned))}, nil
 }
@@ -399,6 +425,17 @@ func SanitizeQoeEvent(raw *qoev1.QoeEvent, now time.Time) (*qoev1.QoeEvent, bool
 	if timestampMs <= 0 {
 		timestampMs = now.UnixMilli()
 	}
+	if timestampMs > now.Add(30*time.Second).UnixMilli() || timestampMs < now.Add(-24*time.Hour).UnixMilli() {
+		return nil, false
+	}
+	for _, v := range []string{raw.SessionId, raw.EventId, resourceID, provider, raw.Region, raw.Isp, raw.Codec, raw.PlayerKernel, raw.UserUid, raw.Kind} {
+		if len(v) > 160 {
+			return nil, false
+		}
+	}
+	if raw.Kind != "" && (raw.Kind != "interval" || strings.TrimSpace(raw.SessionId) == "" || strings.TrimSpace(raw.EventId) == "" || raw.PlayMs < 0 || raw.PlayMs > 60000 || raw.StallDurationMs < 0 || raw.StallDurationMs > 60000-raw.PlayMs) {
+		return nil, false
+	}
 	ttffMs := raw.GetTtffMs()
 	if ttffMs < 0 {
 		ttffMs = 0
@@ -416,7 +453,7 @@ func SanitizeQoeEvent(raw *qoev1.QoeEvent, now time.Time) (*qoev1.QoeEvent, bool
 		errorCode = 0
 	}
 	return &qoev1.QoeEvent{
-		SessionId:       strings.TrimSpace(raw.GetSessionId()),
+		SessionId: strings.TrimSpace(raw.GetSessionId()), EventId: strings.TrimSpace(raw.EventId), Kind: raw.Kind, PlayMs: raw.PlayMs,
 		ResourceId:      resourceID,
 		UserUid:         strings.TrimSpace(raw.GetUserUid()),
 		CdnProvider:     provider,

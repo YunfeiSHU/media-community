@@ -306,6 +306,7 @@ export interface SignedStreamLine {
 export type LiveRoomStatus = 'idle' | 'live' | 'linkMic' | 'banned' | 'unknown';
 
 export interface LiveRoom {
+  pushBase?: string;
   roomId: string;
   anchorUid: string;
   title: string;

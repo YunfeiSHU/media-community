@@ -72,9 +72,15 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: PORT
-              value: "8080"
-            - name: JWT_SIGNING_KEY
+            - name: BFF_HTTP_ADDR
+              value: ":8080"
+            - name: LIVE_GRPC_ADDR
+              value: "live-ctrl:9001"
+            - name: QOE_GRPC_ADDR
+              value: "qoe-ingest:9006"
+            - name: SRS_API_URL
+              value: "http://srs-origin:1985"
+            - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: "{{ .Values.secrets.appSecretName }}"
@@ -416,6 +422,26 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
+            - name: APP_ENV
+              value: "production"
+            - name: LIVE_GRPC_ADDR
+              value: ":9001"
+            - name: LIVE_WEBHOOK_ADDR
+              value: ":8090"
+            - name: LIVEKIT_URL
+              value: "http://livekit-sfu:7880"
+            - name: SRS_API_URL
+              value: "http://srs-origin:1985"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: live-database-url
+            - name: SRS_RTMP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: srs-rtmp-url
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -1142,6 +1168,9 @@ spec:
           image: "{{ .Values.global.imageRegistry }}/qoe-ingest:{{ .Values.global.imageTag }}"
           imagePullPolicy: IfNotPresent
           ports:
+            - name: grpc
+              containerPort: 9006
+              protocol: TCP
             - name: http
               containerPort: 8082
               protocol: TCP
@@ -1149,8 +1178,32 @@ spec:
               containerPort: 9090
               protocol: TCP
           env:
-            - name: PORT
-              value: "8082"
+            - name: APP_ENV
+              value: "production"
+            - name: QOE_HTTP_ADDR
+              value: ":8082"
+            - name: QOE_GRPC_ADDR
+              value: ":9006"
+            - name: KAFKA_BROKERS
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: kafka-brokers
+            - name: CLICKHOUSE_HTTP_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-http-url
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-user
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .Values.secrets.appSecretName }}"
+                  key: clickhouse-password
             - name: KAFKA_SASL_CREDENTIAL
               valueFrom:
                 secretKeyRef:
@@ -1194,6 +1247,10 @@ spec:
   selector:
     app.kubernetes.io/name: qoe-ingest
   ports:
+    - name: grpc
+      port: 9006
+      targetPort: grpc
+      protocol: TCP
     - name: http
       port: 8082
       targetPort: http

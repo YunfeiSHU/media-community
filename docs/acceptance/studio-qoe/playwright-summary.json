@@ -1,0 +1,24 @@
+{
+  "stats": {
+    "startTime": "2026-12-26T07:34:01.924Z",
+    "duration": 20514.365,
+    "expected": 2,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "cases": [
+    {
+      "title": "主播快照隔离、直播间增量质检和缺测降级",
+      "file": "studio-quality.spec.ts",
+      "status": "passed",
+      "durationMs": 3491
+    },
+    {
+      "title": "浏览器实际播放中产生心跳并在暂停后结算",
+      "file": "studio-quality.spec.ts",
+      "status": "passed",
+      "durationMs": 11256
+    }
+  ]
+}

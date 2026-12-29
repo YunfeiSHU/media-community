@@ -16,6 +16,12 @@ import (
 	"github.com/media-project/media-project/pkg/media/srs"
 )
 
+// LivePublisher is a single transactional observation for reconciliation.
+type LivePublisher struct {
+	*livev1.LiveRoom
+	ClientID string
+}
+
 // LiveRepo manages live schema persistence.
 type LiveRepo interface {
 	CreateRoom(ctx context.Context, room *livev1.LiveRoom) error
@@ -28,14 +34,15 @@ type LiveRepo interface {
 	GetActiveClientID(ctx context.Context, roomID string) (string, error)
 	TryOccupyMicSlot(ctx context.Context, roomID, uid string, maxSlots int32) (livekitRoomName string, alreadyActive bool, err error)
 	ReleaseMicSlot(ctx context.Context, roomID, uid string, stopEgressOnEmpty bool) (room *livev1.LiveRoom, stoppedEgressID string, err error)
-	TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64) (*livev1.LiveRoom, error)
-	TransitionRoomIdle(ctx context.Context, roomID string) (bool, error)
+	TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64, clientID string) (*livev1.LiveRoom, error)
+	TransitionRoomIdle(ctx context.Context, roomID string, expected string) (bool, error)
 	SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error)
+	ClaimStop(ctx context.Context, req *livev1.StopPublishRequest, now int64) (StopTarget, error)
 	BanRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error)
 	SetRoomDVRVideo(ctx context.Context, roomID, vodVideoID string) error
 	CompleteLinkMicStopIfEmpty(ctx context.Context, roomID, egressID string) (bool, error)
 	SyncEgressEnded(ctx context.Context, roomName, egressID string) (accepted bool, err error)
-	ListLiveRooms(ctx context.Context) ([]*livev1.LiveRoom, error)
+	ListLiveRooms(ctx context.Context) ([]LivePublisher, error)
 }
 
 // VodTrigger converts recorded DVR files into VOD assets via media-vod.
@@ -181,7 +188,7 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 	if !constantTimeEqualString(key, room.GetStreamKey()) {
 		return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid stream key"}, nil
 	}
-	updatedRoom, err := uc.repo.TransitionRoomLive(ctx, room.GetRoomId(), time.Now().Unix())
+	updatedRoom, err := uc.repo.TransitionRoomLive(ctx, room.GetRoomId(), time.Now().Unix(), req.GetClientId())
 	if err != nil {
 		if commonv1.IsErrorReasonRoomNotFound(err) {
 			return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
@@ -192,9 +199,6 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 		return &livev1.OnSrsPublishResponse{Code: 500, Message: "persist error"}, nil
 	}
 	room = updatedRoom
-	if req.GetClientId() != "" {
-		_ = uc.repo.SetActiveClientID(ctx, room.GetRoomId(), req.GetClientId())
-	}
 	if uc.abr != nil {
 		ctrl := uc.abr
 		go func() {
@@ -213,19 +217,32 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 	if err != nil {
 		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
 	}
-	if uc.abr != nil {
-		if err := uc.abr.StopRoomABR(ctx, room.GetRoomId()); err != nil {
-			log.Printf("live unpublish: stop room ABR failed room_id=%s: %v", room.GetRoomId(), err)
-		}
-		_ = uc.abr.PopDerivedClients(room.GetRoomId())
+	if req.GetClientId() == "" {
+		// A callback without identity cannot disprove a newer publish.
+		return &livev1.OnSrsUnpublishResponse{Message: "awaiting reconciliation"}, nil
 	}
-	if _, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId()); err != nil {
-		log.Printf("live unpublish: persist room failed room_id=%s status=%s: %v", room.GetRoomId(), room.GetStatus().String(), err)
-		if clearErr := uc.repo.SetActiveClientID(ctx, room.GetRoomId(), ""); clearErr != nil {
-			log.Printf("live unpublish: clear active client failed room_id=%s: %v", room.GetRoomId(), clearErr)
-		}
+	updated, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId(), req.GetClientId())
+	if err != nil {
+		log.Printf("live unpublish: persist room failed room_id=%s: %v", room.GetRoomId(), err)
+	}
+	if updated {
+		uc.stopIdleABR(ctx, room.GetRoomId())
 	}
 	return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ok"}, nil
+}
+
+func (uc *LiveUsecase) stopIdleABR(ctx context.Context, id string) {
+	if uc.abr == nil {
+		return
+	}
+	current, err := uc.repo.GetRoom(ctx, id)
+	if err != nil || current.GetStatus() != livev1.RoomStatus_ROOM_STATUS_IDLE {
+		return
+	}
+	if err := uc.abr.StopRoomABR(ctx, id); err != nil {
+		log.Printf("stop ABR %s: %v", id, err)
+	}
+	_ = uc.abr.PopDerivedClients(id)
 }
 
 // ReconcileLiveRooms compares persisted LIVE/LINK_MIC rooms against the active
@@ -234,6 +251,10 @@ func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpu
 func (uc *LiveUsecase) ReconcileLiveRooms(ctx context.Context, prober LiveStreamProber, gracePeriod time.Duration) (int, error) {
 	if prober == nil {
 		return 0, fmt.Errorf("live reconcile: stream prober is not configured")
+	}
+	rooms, err := uc.repo.ListLiveRooms(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("live reconcile: list live rooms: %w", err)
 	}
 	streams, err := prober.ListActiveStreams(ctx)
 	if err != nil {
@@ -253,15 +274,11 @@ func (uc *LiveUsecase) ReconcileLiveRooms(ctx context.Context, prober LiveStream
 		}
 		active[streamKeyIdx(app, stream.Name)] = struct{}{}
 	}
-	rooms, err := uc.repo.ListLiveRooms(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("live reconcile: list live rooms: %w", err)
-	}
 	now := time.Now()
 	reconciled := 0
 	var lastErr error
 	for _, room := range rooms {
-		if room == nil {
+		if room.LiveRoom == nil {
 			continue
 		}
 		status := room.GetStatus()
@@ -287,11 +304,7 @@ func (uc *LiveUsecase) ReconcileLiveRooms(ctx context.Context, prober LiveStream
 				continue
 			}
 		}
-		if uc.abr != nil {
-			_ = uc.abr.StopRoomABR(ctx, room.GetRoomId())
-			_ = uc.abr.PopDerivedClients(room.GetRoomId())
-		}
-		updated, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId())
+		updated, err := uc.repo.TransitionRoomIdle(ctx, room.GetRoomId(), room.ClientID)
 		if err != nil {
 			lastErr = fmt.Errorf("live reconcile: persist room %s: %w", room.GetRoomId(), err)
 			log.Printf("live reconcile audit: event=room_reconcile_failed room_id=%s previous_status=%s reason=srs_stream_missing error=%v",
@@ -301,6 +314,7 @@ func (uc *LiveUsecase) ReconcileLiveRooms(ctx context.Context, prober LiveStream
 		if !updated {
 			continue
 		}
+		uc.stopIdleABR(ctx, room.GetRoomId())
 		reconciled++
 		log.Printf("live reconcile audit: event=room_reconciled room_id=%s previous_status=%s new_status=IDLE reason=srs_stream_missing app=%s stream=%s",
 			room.GetRoomId(), status.String(), app, stream)

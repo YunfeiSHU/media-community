@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -31,28 +32,21 @@ func (r *qoeRuntime) Close() {
 func initQoeRuntime(cfg server.ServerConfig) (*qoeRuntime, error) {
 	brokers := data.ParseKafkaBrokers(os.Getenv("KAFKA_BROKERS"))
 	clickHouseURL := strings.TrimSpace(os.Getenv("CLICKHOUSE_HTTP_URL"))
-	if len(brokers) == 0 && clickHouseURL == "" {
-		srvs, err := initQoeServers(cfg)
-		if err != nil {
-			return nil, err
-		}
-		return &qoeRuntime{Servers: srvs}, nil
+	if len(brokers) == 0 && (clickHouseURL != "" || strings.EqualFold(os.Getenv("APP_ENV"), "production") || strings.EqualFold(os.Getenv("APP_ENV"), "prod")) {
+		return nil, fmt.Errorf("qoe: KAFKA_BROKERS required for production or ClickHouse")
 	}
-
 	rt := &qoeRuntime{}
 	var producer biz.KafkaBatchProducer
+	var reader service.QualityReader
 	if len(brokers) > 0 {
 		rt.producer = data.NewRealKafkaBatchProducerWithBrokers(brokers)
 		producer = rt.producer
 	} else {
-		producer = data.NewMemoryKafkaBatchProducer()
+		memory := data.NewMemoryKafkaBatchProducer()
+		producer = memory
+		reader = memory
 	}
-	updater := data.NewGslbHealthUpdater()
-	evaluator := biz.NewQoeHealthEvaluator(updater)
-	uc := biz.NewQoeUsecase(producer, evaluator)
-	svc := service.NewQoeService(uc)
-	rt.Servers = server.NewServers(cfg, svc)
-
+	// Live intake is observation-only. Explicit loopback tests inject an updater separately.
 	if len(brokers) > 0 && clickHouseURL != "" {
 		consumer, err := data.NewClickHouseQoeConsumerFromEnv()
 		if err != nil {
@@ -60,6 +54,9 @@ func initQoeRuntime(cfg server.ServerConfig) (*qoeRuntime, error) {
 			return nil, err
 		}
 		rt.Consumer = consumer
+		reader = consumer
 	}
+	svc := service.NewQoeService(biz.NewQoeUsecase(producer, nil)).WithQualityReader(reader)
+	rt.Servers = server.NewServers(cfg, svc)
 	return rt, nil
 }

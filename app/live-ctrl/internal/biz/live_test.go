@@ -81,7 +81,7 @@ func TestLiveUsecase_PublishAuthUnpublishAndDVR(t *testing.T) {
 	}
 
 	// Unpublish transitions back to IDLE
-	_, err = uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{
+	_, err = uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{ClientId: "srs-client-9",
 		App:    rm.GetSrsApp(),
 		Stream: rm.GetSrsStream(),
 	})
@@ -272,22 +272,14 @@ func TestReconcileLiveRooms_DriftGraceAndProberError(t *testing.T) {
 
 type failOnceSaveRepo struct {
 	*data.MemoryLiveRepo
-	fail         atomic.Bool
-	activeClears atomic.Int32
+	fail atomic.Bool
 }
 
-func (r *failOnceSaveRepo) TransitionRoomIdle(ctx context.Context, roomID string) (bool, error) {
+func (r *failOnceSaveRepo) TransitionRoomIdle(ctx context.Context, roomID, expected string) (bool, error) {
 	if r.fail.CompareAndSwap(true, false) {
 		return false, errors.New("simulated postgres outage")
 	}
-	return r.MemoryLiveRepo.TransitionRoomIdle(ctx, roomID)
-}
-
-func (r *failOnceSaveRepo) SetActiveClientID(ctx context.Context, roomID, clientID string) error {
-	if clientID == "" {
-		r.activeClears.Add(1)
-	}
-	return r.MemoryLiveRepo.SetActiveClientID(ctx, roomID, clientID)
+	return r.MemoryLiveRepo.TransitionRoomIdle(ctx, roomID, expected)
 }
 
 func TestOnSrsUnpublish_PersistFailureReturnsZeroAndReconcilerHeals(t *testing.T) {
@@ -308,19 +300,15 @@ func TestOnSrsUnpublish_PersistFailureReturnsZeroAndReconcilerHeals(t *testing.T
 	repo.fail.Store(true)
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, nil, nil)
 
-	resp, err := uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{
+	resp, err := uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{ClientId: "srs-cid-1",
 		App:    room.GetSrsApp(),
 		Stream: room.GetSrsStream(),
 	})
 	if err != nil || resp.GetCode() != 0 {
 		t.Fatalf("OnSrsUnpublish must still return code=0 on persist failure, resp=%+v err=%v", resp, err)
 	}
-	if repo.activeClears.Load() == 0 {
-		t.Fatalf("persist failure must attempt to clear active client id")
-	}
-	clientID, _ := repo.GetActiveClientID(ctx, room.GetRoomId())
-	if clientID != "" {
-		t.Fatalf("active client id = %q, want cleared after persist failure", clientID)
+	if id, _ := repo.GetActiveClientID(ctx, room.GetRoomId()); id != "srs-cid-1" {
+		t.Fatal("failed transaction must preserve publisher")
 	}
 	stored, _ := repo.GetRoom(ctx, room.GetRoomId())
 	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
@@ -337,5 +325,103 @@ func TestOnSrsUnpublish_PersistFailureReturnsZeroAndReconcilerHeals(t *testing.T
 	stored, _ = repo.GetRoom(ctx, room.GetRoomId())
 	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_IDLE {
 		t.Fatalf("reconciler must heal drifted room to IDLE, got %v", stored.GetStatus())
+	}
+}
+
+type failingKick struct{}
+
+func (failingKick) KickSRSClient(context.Context, string) error { return errors.New("SRS unavailable") }
+func TestReconnectAndFailedKick(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryLiveRepo()
+	u := biz.NewLiveUsecase(repo, nil, failingKick{}, nil)
+	c, err := u.CreateRoom(ctx, &livev1.CreateRoomRequest{AnchorUid: "anchor", Title: "reconnect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.Room
+	for _, id := range []string{"A", "B", "B"} {
+		p, e := u.OnSrsPublish(ctx, &livev1.OnSrsPublishRequest{App: r.SrsApp, Stream: r.SrsStream, ClientId: id, Param: "?key=" + r.StreamKey})
+		if e != nil || p.Code != 0 {
+			t.Fatal(p, e)
+		}
+	}
+	for _, id := range []string{"A", "", "A"} {
+		_, err = u.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{App: r.SrsApp, Stream: r.SrsStream, ClientId: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := repo.GetRoom(ctx, r.RoomId)
+		if err != nil || row.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
+			t.Fatal("stale callback stopped B")
+		}
+	}
+	f, e := u.ForceCutoff(ctx, &livev1.ForceCutoffRequest{RoomId: r.RoomId})
+	if e != nil || f.GetDisconnected() {
+		t.Fatal("kick failed but reported success", e)
+	}
+}
+
+type countedKick struct{ calls atomic.Int32 }
+
+func (s *countedKick) KickSRSClient(_ context.Context, client string) error {
+	if client != "B" {
+		return errors.New("wrong target")
+	}
+	s.calls.Add(1)
+	return nil
+}
+func TestStopPublishIsBoundToCurrentConnection(t *testing.T) {
+	ctx := context.Background()
+	repo := data.NewMemoryLiveRepo()
+	stream := &countedKick{}
+	u := biz.NewLiveUsecase(repo, nil, stream, nil)
+	c, err := u.CreateRoom(ctx, &livev1.CreateRoomRequest{AnchorUid: "owner", Title: "normal stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.Room
+	publish := func(client string) string {
+		p, e := u.OnSrsPublish(ctx, &livev1.OnSrsPublishRequest{App: r.SrsApp, Stream: r.SrsStream, ClientId: client, Param: "?key=" + r.StreamKey})
+		if e != nil || p.Code != 0 {
+			t.Fatal(p, e)
+		}
+		got, _ := repo.GetRoom(ctx, r.RoomId)
+		return got.GetPublishId()
+	}
+	a, b := publish("A"), publish("B")
+	if a == b || b == "" || publish("B") != b {
+		t.Fatal("invalid publish generation")
+	}
+	req := &livev1.StopPublishRequest{RoomId: r.RoomId, PublishId: b, OperatorUid: "other"}
+	if _, err := u.StopPublish(ctx, req); err == nil {
+		t.Fatal("non-owner accepted")
+	}
+	req.OperatorUid = "owner"
+	req.PublishId = a
+	if out, err := u.StopPublish(ctx, req); err != nil || !out.Stale {
+		t.Fatal("stale publish accepted", out, err)
+	}
+	req.PublishId = b
+	done := make(chan bool, 10)
+	for i := 0; i < 10; i++ {
+		go func() { res, e := u.StopPublish(ctx, req); done <- e == nil && res.PendingUntil > 0 }()
+	}
+	for i := 0; i < 10; i++ {
+		if !<-done {
+			t.Fatal("missing receipt")
+		}
+	}
+	got, _ := repo.GetRoom(ctx, r.RoomId)
+	if stream.calls.Load() != 1 || got.Status != livev1.RoomStatus_ROOM_STATUS_LIVE {
+		t.Fatal("stop reissued or prematurely confirmed")
+	}
+	_, err = u.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{App: r.SrsApp, Stream: r.SrsStream, ClientId: "B"})
+	got, _ = repo.GetRoom(ctx, r.RoomId)
+	if err != nil || got.Status != livev1.RoomStatus_ROOM_STATUS_IDLE || got.PublishId != "" || got.StopPendingUntil != 0 {
+		t.Fatal("not confirmed")
+	}
+	if publish("C") == b {
+		t.Fatal("normal stop should allow a fresh publication")
 	}
 }

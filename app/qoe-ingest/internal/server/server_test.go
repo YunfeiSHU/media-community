@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -160,7 +161,7 @@ func TestQoeServers_HealthDegradeAndRecoverClosedLoop(t *testing.T) {
 		req := &qoev1.ReportQoeBatchRequest{}
 		for i := 0; i < count; i++ {
 			event := &qoev1.QoeEvent{
-				SessionId:   "sess-closed-loop",
+				SessionId:   fmt.Sprintf("sess-%d", i),
 				ResourceId:  "vid-closed-loop",
 				CdnProvider: provider,
 				Region:      region,

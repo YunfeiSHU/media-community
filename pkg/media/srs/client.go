@@ -91,6 +91,8 @@ func (c *Client) KickStreamByQuery(ctx context.Context, vhost, app, stream strin
 
 // StreamInfo describes an active SRS stream returned by GET /api/v1/streams/.
 type StreamInfo struct {
+	RecvBytes   int64
+	LiveMs      int64
 	App         string
 	Name        string
 	ClientID    string
@@ -109,6 +111,8 @@ type srsStreamsEnvelope struct {
 }
 
 type srsStreamRecord struct {
+	RecvBytes   int64  `json:"recv_bytes"`
+	LiveMs      int64  `json:"live_ms"`
 	App         string `json:"app"`
 	Name        string `json:"name"`
 	ClientID    string `json:"client_id"`
@@ -173,7 +177,7 @@ func (c *Client) ListActiveStreams(ctx context.Context) ([]StreamInfo, error) {
 }
 
 func normalizeStreamRecord(raw srsStreamRecord) StreamInfo {
-	info := StreamInfo{
+	info := StreamInfo{RecvBytes: raw.RecvBytes, LiveMs: raw.LiveMs,
 		App:         raw.App,
 		Name:        raw.Name,
 		ClientID:    raw.ClientID,

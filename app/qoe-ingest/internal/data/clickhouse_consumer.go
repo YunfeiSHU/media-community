@@ -80,7 +80,11 @@ func filterValidRows(rows []QoeMetricRow) []QoeMetricRow {
 // ClickHouseQoeConsumer consumes qoe.player.metrics and inserts rows into
 // ClickHouse through its HTTP interface.
 type ClickHouseQoeConsumer struct {
-	reader    *kafka.Reader
+	reader interface {
+		FetchMessage(context.Context) (kafka.Message, error)
+		CommitMessages(context.Context, ...kafka.Message) error
+		Close() error
+	}
 	baseURL   string
 	insertURL string
 	user      string
@@ -241,12 +245,20 @@ func (c *ClickHouseQoeConsumer) Start(ctx context.Context) error {
 			}
 			continue
 		}
-		if _, err := c.InsertQoeBatch(ctx, msg.Value); err != nil {
-			logger.Warn("qoe clickhouse insert failed", "error", err)
+		// Never advance this reader over an unpersisted offset.
+		for !c.stopped() {
+			if _, err := c.InsertQoeBatch(ctx, msg.Value); err == nil {
+				break
+			} else {
+				logger.Warn("qoe insert blocked", "partition", msg.Partition, "offset", msg.Offset, "error", err)
+			}
 			if !sleepQoeContext(ctx, backoff) {
 				return nil
 			}
-			continue
+			backoff = min(5*time.Second, 2*backoff)
+		}
+		if c.stopped() || ctx.Err() != nil {
+			return nil
 		}
 		if err := c.reader.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {
 			logger.Warn("qoe kafka commit failed", "error", err)

@@ -296,3 +296,9 @@ test('pickActiveRoomStream and findSrsStreamForRoom ignore MOT derivatives', () 
     'room_abc',
   );
 });
+
+test('SRS failures must not be treated as an empty live list', async () => {
+  for (const data of ['invalid', '{}', '{"code":100,"streams":[]}']) {
+    await assert.rejects(fetchSrsActiveStreams({ fetchImpl: async () => new Response(data) }), /有效的推流列表/);
+  }
+});

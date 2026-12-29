@@ -113,3 +113,11 @@ func (s *BffService) RechargeWallet(ctx context.Context, req *bffwebv1.RechargeW
 func (s *BffService) GetRoomContributions(ctx context.Context, req *bffwebv1.GetRoomContributionsRequest) (*bffwebv1.GetRoomContributionsResponse, error) {
 	return s.uc.GetRoomContributions(ctx, req)
 }
+
+func (s *BffService) Studio(ctx context.Context, id string, quality bool) (any, error) {
+	return s.uc.Studio(ctx, id, quality)
+}
+
+func (s *BffService) StopPublish(ctx context.Context, id, version string) (*livev1.StopPublishResponse, error) {
+	return s.uc.StopPublish(ctx, id, version)
+}

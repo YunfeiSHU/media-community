@@ -68,3 +68,7 @@ func (s *LiveService) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveKi
 func (s *LiveService) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffRequest) (*livev1.ForceCutoffResponse, error) {
 	return s.uc.ForceCutoff(ctx, req)
 }
+
+func (s *LiveService) StopPublish(ctx context.Context, req *livev1.StopPublishRequest) (*livev1.StopPublishResponse, error) {
+	return s.uc.StopPublish(ctx, req)
+}

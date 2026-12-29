@@ -254,6 +254,9 @@ spec:
           image: "{{ .Values.global.imageRegistry }}/livekit-sfu:{{ .Values.global.imageTag }}"
           imagePullPolicy: IfNotPresent
           ports:
+            - name: control
+              containerPort: 7880
+              protocol: TCP
             - name: rtc-tcp
               containerPort: 7881
               hostPort: 7881
@@ -335,6 +338,10 @@ spec:
   selector:
     app.kubernetes.io/name: livekit-sfu
   ports:
+    - name: control
+      port: 7880
+      targetPort: control
+      protocol: TCP
     - name: rtc-tcp
       port: 7881
       targetPort: 7881
@@ -377,3 +384,43 @@ spec:
         - protocol: UDP
           port: 50000
           endPort: 60000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: srs-internal-control
+  namespace: media-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: srs-origin
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [bff-web, live-ctrl]
+      ports:
+        - protocol: TCP
+          port: 1985
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: livekit-internal-control
+  namespace: media-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: livekit-sfu
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: live-ctrl
+      ports:
+        - protocol: TCP
+          port: 7880

@@ -1,3 +1,5 @@
+import { observePlayback, saveSample } from '../lib/playbackQoe.ts';
+import { api } from '../lib/api.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import {
@@ -70,6 +72,7 @@ export interface PkOverlayData {
 }
 
 export interface PlayerStageProps {
+  resourceId?: string;
   mode: 'live' | 'vod';
   title: string;
   cover?: CoverSpec;
@@ -461,6 +464,40 @@ export function PlayerStage(props: PlayerStageProps) {
     enabled: syntheticEnabled,
   });
   const effectiveMuted = muted || policyMuted;
+  const provider = lines.find(line => line.url === normalizedVideoSrc)?.provider ||
+    (normalizedVideoSrc.startsWith('/srs-live/') ? 'srs' :
+      normalizedVideoSrc.startsWith('/minio-vod/') ? 'minio' : '');
+  const resourceId = props.resourceId;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !normalizedVideoSrc || !resourceId) return;
+    const region = import.meta.env.VITE_QOE_REPORT_REGION?.trim();
+    const enabled = Boolean(provider && region);
+    let pending = 0;
+    let failed = false;
+    let summary: import('../lib/api.ts').QoeReportEvent | undefined;
+    const save = () => {
+      if (summary) saveSample({ event: summary, status: !enabled ? 'local'
+        : pending ? 'pending' : failed ? 'failed' : 'accepted' });
+    };
+    const stop = observePlayback(video, resourceId, provider, event => {
+      summary = { ...event, region: region ?? '' };
+      save();
+    }, undefined, enabled ? event => {
+      pending++;
+      void api.reportQoe([{ ...event, region: region ?? '' }]).then(
+        result => { if (result.accepted !== 1) failed = true; },
+        () => { failed = true; },
+      ).finally(() => { pending--; save(); });
+    } : undefined);
+    const leave = (event: PageTransitionEvent) => { if (!event.persisted) stop(); };
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.removeEventListener('pagehide', leave);
+      stop();
+    };
+  }, [videoRef, normalizedVideoSrc, resourceId, provider]);
+
   const resolvedStreamType = useMemo<'flv' | 'hls' | 'dash' | 'mp4' | null>(() => {
     if (normalizedVideoSrc === '') {
       return null;

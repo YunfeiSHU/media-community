@@ -237,7 +237,7 @@ func TestHook_MainPublishAsyncAndUnpublishStopsABR(t *testing.T) {
 		t.Fatalf("push_eager origin publish jobs = %d, want 1", runner.jobCount())
 	}
 
-	unpub, err := uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{
+	unpub, err := uc.OnSrsUnpublish(ctx, &livev1.OnSrsUnpublishRequest{ClientId: "main-cid",
 		App:    room.GetSrsApp(),
 		Stream: room.GetSrsStream(),
 	})

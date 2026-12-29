@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,18 +17,13 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const liveActiveClientKeyPrefix = "live:active_client:"
-
 // PostgresLiveRepo persists live.rooms, live.link_mic_sessions and
-// live.dvr_records in PostgreSQL while optionally storing active SRS client IDs in Redis.
+// live.dvr_records in PostgreSQL with publisher identity persisted in the same transaction.
 type PostgresLiveRepo struct {
 	pool     *pgxpool.Pool
 	rdb      *redis.Client
 	ownsPool bool
 	ownsRDB  bool
-
-	mu        sync.RWMutex
-	clientIDs map[string]string
 }
 
 var _ biz.LiveRepo = (*PostgresLiveRepo)(nil)
@@ -36,9 +31,8 @@ var _ biz.LiveRepo = (*PostgresLiveRepo)(nil)
 // NewPostgresLiveRepo wraps an existing pgxpool.Pool and optional Redis client.
 func NewPostgresLiveRepo(pool *pgxpool.Pool, rdb *redis.Client) *PostgresLiveRepo {
 	return &PostgresLiveRepo{
-		pool:      pool,
-		rdb:       rdb,
-		clientIDs: make(map[string]string),
+		pool: pool,
+		rdb:  rdb,
 	}
 }
 
@@ -62,9 +56,8 @@ func NewPostgresLiveRepoWithDSN(ctx context.Context, dsn, redisAddr string) (*Po
 		return nil, fmt.Errorf("live: ping postgres: %w", err)
 	}
 	repo := &PostgresLiveRepo{
-		pool:      pool,
-		ownsPool:  true,
-		clientIDs: make(map[string]string),
+		pool:     pool,
+		ownsPool: true,
 	}
 	if addr := strings.TrimSpace(redisAddr); addr != "" {
 		opts, err := parseRedisOptions(addr)
@@ -105,7 +98,7 @@ func (r *PostgresLiveRepo) Close() {
 }
 
 const liveRoomColumns = `room_id, anchor_uid, title, stream_key, status, srs_app, srs_stream,
-	livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at, ended_at, created_at, updated_at`
+	livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at, ended_at, created_at, updated_at, publish_id, stop_pending_until`
 
 func (r *PostgresLiveRepo) CreateRoom(ctx context.Context, room *livev1.LiveRoom) error {
 	return r.SaveRoom(ctx, room)
@@ -261,7 +254,7 @@ func lockLiveRoomByID(ctx context.Context, tx pgx.Tx, roomID string) (*livev1.Li
 
 // TransitionRoomLive atomically transitions a room to LIVE while preserving
 // LINK_MIC status, egress and active mic slots.
-func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64) (*livev1.LiveRoom, error) {
+func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64, clientID string) (*livev1.LiveRoom, error) {
 	if r == nil || r.pool == nil {
 		return nil, errors.New("live: postgres pool is not configured")
 	}
@@ -280,6 +273,15 @@ func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string
 	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
 		return nil, commonv1.ErrorErrorReasonForbidden("room banned")
 	}
+	var old string
+	if err := tx.QueryRow(ctx, "SELECT active_client_id FROM live.rooms WHERE room_id=$1", roomID).Scan(&old); err != nil {
+		return nil, err
+	}
+	if clientID != "" && old == clientID && room.PublishId != "" {
+		return room, nil
+	}
+	room.PublishId = biz.NewPublishID(clientID)
+	room.StopPendingUntil = 0
 	newStatus := room.GetStatus()
 	if newStatus != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		newStatus = livev1.RoomStatus_ROOM_STATUS_LIVE
@@ -288,9 +290,9 @@ func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string
 		startedAtUnix = time.Now().Unix()
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE live.rooms SET status = $1, started_at = $2, updated_at = NOW()
+		UPDATE live.rooms SET status = $1, started_at = $2, active_client_id=$4, publish_id=$5, stop_pending_until=0, ended_at=NULL, updated_at = NOW()
 		WHERE room_id = $3`,
-		int16(newStatus), time.Unix(startedAtUnix, 0), roomID,
+		int16(newStatus), time.Unix(startedAtUnix, 0), roomID, clientID, room.PublishId,
 	); err != nil {
 		return nil, fmt.Errorf("live: update room live transition: %w", err)
 	}
@@ -307,7 +309,7 @@ func (r *PostgresLiveRepo) TransitionRoomLive(ctx context.Context, roomID string
 
 // TransitionRoomIdle atomically transitions a non-BANNED room to IDLE, clears
 // its egress id and deactivates any lingering active mic sessions.
-func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID string) (bool, error) {
+func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID, expected string) (bool, error) {
 	if r == nil || r.pool == nil {
 		return false, errors.New("live: postgres pool is not configured")
 	}
@@ -333,12 +335,14 @@ func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID string
 	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_IDLE && room.GetEgressId() == "" && len(active) == 0 {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE live.rooms SET status = $1, egress_id = '', ended_at = NOW(), updated_at = NOW()
-		WHERE room_id = $2`,
-		int16(livev1.RoomStatus_ROOM_STATUS_IDLE), roomID,
+	if tag, err := tx.Exec(ctx, `
+		UPDATE live.rooms SET status = $1, egress_id = '', active_client_id='', publish_id='', stop_pending_until=0, ended_at = NOW(), updated_at = NOW()
+		WHERE room_id = $2 AND active_client_id=$3`,
+		int16(livev1.RoomStatus_ROOM_STATUS_IDLE), roomID, expected,
 	); err != nil {
 		return false, fmt.Errorf("live: update room idle transition: %w", err)
+	} else if tag.RowsAffected() == 0 {
+		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE live.link_mic_sessions
@@ -375,6 +379,9 @@ func (r *PostgresLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRo
 	status := room.GetStatus()
 	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if status == livev1.RoomStatus_ROOM_STATUS_LINK_MIC && room.GetEgressId() != "" && room.GetEgressId() != egressID {
+		return room, nil
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE live.rooms
@@ -621,41 +628,13 @@ func (r *PostgresLiveRepo) RecordDVR(ctx context.Context, roomID, filePath, vodV
 }
 
 func (r *PostgresLiveRepo) SetActiveClientID(ctx context.Context, roomID, clientID string) error {
-	if r == nil {
-		return errors.New("live: repo is not configured")
-	}
-	if r.rdb != nil {
-		if err := r.rdb.Set(ctx, liveActiveClientKeyPrefix+roomID, clientID, 0).Err(); err != nil {
-			return fmt.Errorf("live: set active client id in redis: %w", err)
-		}
-		return nil
-	}
-	r.mu.Lock()
-	if r.clientIDs == nil {
-		r.clientIDs = make(map[string]string)
-	}
-	r.clientIDs[roomID] = clientID
-	r.mu.Unlock()
-	return nil
+	_, err := r.pool.Exec(ctx, "UPDATE live.rooms SET active_client_id=$2 WHERE room_id=$1", roomID, clientID)
+	return err
 }
-
 func (r *PostgresLiveRepo) GetActiveClientID(ctx context.Context, roomID string) (string, error) {
-	if r == nil {
-		return "", nil
-	}
-	if r.rdb != nil {
-		val, err := r.rdb.Get(ctx, liveActiveClientKeyPrefix+roomID).Result()
-		if errors.Is(err, redis.Nil) {
-			return "", nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("live: get active client id from redis: %w", err)
-		}
-		return val, nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.clientIDs[roomID], nil
+	var id string
+	err := r.pool.QueryRow(ctx, "SELECT active_client_id FROM live.rooms WHERE room_id=$1", roomID).Scan(&id)
+	return id, err
 }
 
 // TryOccupyMicSlot atomically validates room state/capacity and occupies a mic
@@ -879,38 +858,26 @@ func (r *PostgresLiveRepo) SyncEgressEnded(ctx context.Context, roomName, egress
 }
 
 // ListLiveRooms returns all rooms currently in LIVE or LINK_MIC state.
-func (r *PostgresLiveRepo) ListLiveRooms(ctx context.Context) ([]*livev1.LiveRoom, error) {
+func (r *PostgresLiveRepo) ListLiveRooms(ctx context.Context) ([]biz.LivePublisher, error) {
 	if r == nil || r.pool == nil {
 		return nil, errors.New("live: postgres pool is not configured")
 	}
-	rows, err := r.pool.Query(ctx,
-		`SELECT `+liveRoomColumns+` FROM live.rooms WHERE status IN ($1, $2) ORDER BY room_id`,
-		int16(livev1.RoomStatus_ROOM_STATUS_LIVE),
-		int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC),
-	)
+	rows, err := r.pool.Query(ctx, "SELECT room_id,status,srs_app,srs_stream,COALESCE(floor(extract(epoch from started_at))::bigint,0),active_client_id FROM live.rooms WHERE status IN ($1,$2) ORDER BY room_id", int16(livev1.RoomStatus_ROOM_STATUS_LIVE), int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC))
 	if err != nil {
-		return nil, fmt.Errorf("live: list live rooms: %w", err)
+		return nil, err
 	}
-	out := make([]*livev1.LiveRoom, 0)
+	defer rows.Close()
+	var out []biz.LivePublisher
 	for rows.Next() {
-		room, err := scanLiveRoom(rows)
-		if err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("live: scan live room: %w", err)
-		}
-		out = append(out, room)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("live: iterate live rooms: %w", err)
-	}
-	rows.Close()
-	for _, room := range out {
-		if err := r.loadActiveMicUIDs(ctx, room); err != nil {
+		p := biz.LivePublisher{LiveRoom: &livev1.LiveRoom{}}
+		var status int16
+		if err := rows.Scan(&p.RoomId, &status, &p.SrsApp, &p.SrsStream, &p.StartedAtUnix, &p.ClientID); err != nil {
 			return nil, err
 		}
+		p.Status = livev1.RoomStatus(status)
+		out = append(out, p)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 type liveRowScanner interface {
@@ -940,6 +907,7 @@ func scanLiveRoom(row liveRowScanner) (*livev1.LiveRoom, error) {
 		&endedAt,
 		&createdAt,
 		&updatedAt,
+		&room.PublishId, &room.StopPendingUntil,
 	)
 	if err != nil {
 		return nil, err
@@ -950,4 +918,28 @@ func scanLiveRoom(row liveRowScanner) (*livev1.LiveRoom, error) {
 	}
 	_, _, _ = endedAt, createdAt, updatedAt
 	return &room, nil
+}
+
+func (r *PostgresLiveRepo) ClaimStop(ctx context.Context, req *livev1.StopPublishRequest, now int64) (biz.StopTarget, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return biz.StopTarget{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, req.RoomId)
+	if err != nil {
+		return biz.StopTarget{}, err
+	}
+	var client string
+	if err := tx.QueryRow(ctx, "SELECT active_client_id FROM live.rooms WHERE room_id=$1", req.RoomId).Scan(&client); err != nil {
+		return biz.StopTarget{}, err
+	}
+	target, err := biz.PlanStop(room, client, req, now)
+	if err != nil || target.ClientID == "" {
+		return target, err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE live.rooms SET stop_pending_until=$2,updated_at=NOW() WHERE room_id=$1", req.RoomId, target.Until); err != nil {
+		return biz.StopTarget{}, err
+	}
+	return target, tx.Commit(ctx)
 }

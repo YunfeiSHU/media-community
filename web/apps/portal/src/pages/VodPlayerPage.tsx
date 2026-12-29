@@ -852,6 +852,7 @@ export function VodPlayerPage({ route, navigate, reducedMotion }: VodPlayerPageP
         <div className="vod-main">
           <div className="vod-player-shell">
             <PlayerStage
+              resourceId={session?.source === 'backend' ? 'vod:' + display.videoId : undefined}
               mode="vod"
               title={episodeTitle}
               cover={display.cover}

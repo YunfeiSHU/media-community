@@ -2,6 +2,7 @@ package biz_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,12 +159,14 @@ func TestQoeHealthEvaluator_DegradeWithinWindowAndRecover(t *testing.T) {
 	evaluator := biz.NewQoeHealthEvaluator(updater).WithClock(clock)
 	uc := biz.NewQoeUsecase(data.NewMemoryKafkaBatchProducer(), evaluator).WithClock(clock)
 
+	seq := 0
 	report := func(count int, stalled bool) {
 		t.Helper()
 		events := make([]*qoev1.QoeEvent, 0, count)
 		for i := 0; i < count; i++ {
+			seq++
 			event := &qoev1.QoeEvent{
-				SessionId:   "sess",
+				SessionId:   fmt.Sprint(seq),
 				ResourceId:  "vid-1",
 				CdnProvider: "aliyun",
 				Region:      "cn-east",
@@ -243,7 +246,7 @@ func TestQoeHealthEvaluator_ThresholdBoundaries(t *testing.T) {
 		evaluator := biz.NewQoeHealthEvaluator(updater).WithClock(clock)
 		events := make([]*qoev1.QoeEvent, 0, 20)
 		for i := 0; i < 20; i++ {
-			ev := &qoev1.QoeEvent{
+			ev := &qoev1.QoeEvent{SessionId: fmt.Sprint(i),
 				ResourceId:  "vid-1",
 				CdnProvider: "aliyun",
 				Region:      "cn-east",
@@ -267,7 +270,7 @@ func TestQoeHealthEvaluator_ThresholdBoundaries(t *testing.T) {
 		evaluator := biz.NewQoeHealthEvaluator(updater).WithClock(clock)
 		events := make([]*qoev1.QoeEvent, 0, 20)
 		for i := 0; i < 20; i++ {
-			ev := &qoev1.QoeEvent{
+			ev := &qoev1.QoeEvent{SessionId: fmt.Sprint(i),
 				ResourceId:  "vid-1",
 				CdnProvider: "tencent",
 				Region:      "cn-south",
@@ -379,5 +382,43 @@ func TestQoeIngest_NoPostgresDriverOrSQLImport(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("scan qoe-ingest sources failed: %v", err)
+	}
+}
+
+func TestQualityCommitAndReplay(t *testing.T) {
+	ctx := context.Background()
+	e := biz.NewQoeHealthEvaluator(&recordingGslbUpdater{})
+	req := &qoev1.ReportQoeBatchRequest{}
+	row := &qoev1.QoeEvent{SessionId: "one", ResourceId: "live:x", Region: "east", CdnProvider: "local", ErrorCode: 1}
+	for i := 0; i < 20; i++ {
+		req.Events = append(req.Events, row)
+	}
+	if _, err := biz.NewQoeUsecase(nil, e).ReportQoeBatch(ctx, req); err == nil {
+		t.Fatal("missing producer")
+	}
+	if _, ok := e.Stats("local", "east"); ok {
+		t.Fatal("uncommitted event evaluated")
+	}
+	p := data.NewMemoryKafkaBatchProducer()
+	u := biz.NewQoeUsecase(p, e)
+	if _, err := u.ReportQoeBatch(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := e.Stats("local", "east"); s.Samples != 1 || s.Degraded {
+		t.Fatal(s)
+	}
+	row.Kind = "interval"
+	row.PlayMs = 9200
+	row.StallDurationMs = 800
+	row.EventId = "a"
+	for i := 0; i < 2; i++ {
+		resp, err := u.ReportQoeBatch(ctx, req)
+		if err != nil || resp.Accepted != 1 {
+			t.Fatal(resp, err)
+		}
+	}
+	out, err := p.ReadRoomQuality(ctx, "live:x", 0, time.Now().UnixMilli())
+	if err != nil || out.Sessions != 1 || out.Errors != 1 || out.PlayMs != 9200 || out.StallMs != 800 {
+		t.Fatal(out, err)
 	}
 }

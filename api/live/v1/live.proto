@@ -29,6 +29,9 @@ message LiveRoom {
   int32 max_mic_slots = 11;
   repeated string active_mic_uids = 12;
   int64 started_at_unix = 13;
+  // Opaque publication version. Changes on reconnect, never contains an SRS ID.
+  string publish_id = 14;
+  int64 stop_pending_until = 15;
 }
 
 message CreateRoomRequest {
@@ -83,6 +86,17 @@ message LeaveLinkMicRequest {
 message LeaveLinkMicResponse {
   RoomStatus status = 1;
   repeated string active_mic_uids = 2;
+}
+
+message StopPublishRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+  string publish_id = 3;
+}
+
+message StopPublishResponse {
+  bool stale = 1;
+  int64 pending_until = 2;
 }
 
 message ForceCutoffRequest {
@@ -174,6 +188,7 @@ service LiveService {
   rpc StartLinkMic(StartLinkMicRequest) returns (StartLinkMicResponse);
   rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse);
   rpc LeaveLinkMic(LeaveLinkMicRequest) returns (LeaveLinkMicResponse);
+  rpc StopPublish(StopPublishRequest) returns (StopPublishResponse);
   rpc ForceCutoff(ForceCutoffRequest) returns (ForceCutoffResponse);
   rpc EnsureLiveABR(EnsureLiveABRRequest) returns (EnsureLiveABRResponse);
 

@@ -34,6 +34,9 @@ func initLiveServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), e
 		cleanupRepo = func() {}
 	)
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" && isNonLocalEnvironment() {
+		return nil, func() {}, fmt.Errorf("live: DATABASE_URL required in non-local mode")
+	}
 	if dsn != "" {
 		pgRepo, err := data.NewPostgresLiveRepoWithDSN(context.Background(), dsn, strings.TrimSpace(os.Getenv("REDIS_ADDR")))
 		if err != nil {

@@ -144,7 +144,20 @@ export interface InteractGuestOptions {
   guestId?: string;
 }
 
+export interface RoomQuality {
+  sessions: number;
+  errors: number;
+  starts: number;
+  ttffSumMs: number;
+  latestMs: number;
+  playMs: number;
+  stallMs: number;
+  source: 'memory' | 'clickhouse';
+}
 export interface QoeReportEvent {
+  kind?: 'interval';
+  event_id?: string;
+  play_ms?: number;
   session_id: string;
   resource_id: string;
   user_uid: string;
@@ -569,8 +582,28 @@ export class PortalApiClient {
     );
   }
 
+  stopPublish(id: string, publishId: string) {
+    return this.request<{ status: 'pending'; pendingUntil: number }>(
+      '/api/v1/studio/rooms/' + encodeURIComponent(id) + '/stop',
+      { method: 'POST', body: JSON.stringify({ publishId }) },
+    );
+  }
+
+  studioSnapshot(id: string) {
+    return this.request<{
+      roomId: string; status: string; publishId?: string; stopping?: boolean; observedAt: number; activeMicUids: string[];
+      media: 'active' | 'offline' | 'unknown';
+      stream: Omit<import('./srsStreams.ts').SrsActiveStream, 'url' | 'roomId'> | null;
+    }>('/api/v1/studio/rooms/' + encodeURIComponent(id) + '/snapshot');
+  }
+
+  studioQuality(id: string) {
+    return this.request<RoomQuality>('/api/v1/studio/rooms/' + encodeURIComponent(id) + '/quality');
+  }
+
   async reportQoe(events: QoeReportEvent[]): Promise<RawQoeReportResponse> {
     return this.request<RawQoeReportResponse>('/qoe/v1/report', {
+      keepalive: true,
       method: 'POST',
       body: JSON.stringify({ events }),
     });

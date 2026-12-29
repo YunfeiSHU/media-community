@@ -124,6 +124,7 @@ export function readRememberedRooms(storage: StorageLike | null): LiveRoom[] {
     }
     rooms.push({
       roomId: raw.roomId,
+      ...(typeof raw.pushBase === 'string' ? { pushBase: raw.pushBase } : {}),
       anchorUid: typeof raw.anchorUid === 'string' ? raw.anchorUid : 'guest',
       title: typeof raw.title === 'string' ? raw.title : '未命名直播间',
       streamKey: typeof raw.streamKey === 'string' ? raw.streamKey : '',

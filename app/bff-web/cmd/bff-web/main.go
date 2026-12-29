@@ -21,6 +21,7 @@ func envOr(k, def string) string {
 
 func main() {
 	clients, cleanup, err := data.NewDownstreamClients(data.Endpoints{
+		QoeAddr:      envOr("QOE_GRPC_ADDR", "127.0.0.1:9006"),
 		VodAddr:      envOr("VOD_GRPC_ADDR", "127.0.0.1:9001"),
 		LiveAddr:     envOr("LIVE_GRPC_ADDR", "127.0.0.1:9002"),
 		GslbAddr:     envOr("GSLB_GRPC_ADDR", "127.0.0.1:9003"),

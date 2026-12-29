@@ -258,7 +258,7 @@ func TestForceCutoff_NotifiesRoomSysChannel(t *testing.T) {
 		RoomId: "room-sys-1",
 		Reason: "violence detected",
 	})
-	if err != nil || !resp.GetDisconnected() {
+	if err != nil || resp.GetDisconnected() {
 		t.Fatalf("ForceCutoff failed: resp=%+v err=%v", resp, err)
 	}
 	msgs := pub.MessagesByChannel(centrifugo.SystemChannel("room-sys-1"))
@@ -304,6 +304,9 @@ func TestForceCutoff_HardTimeoutAndShorterCallerDeadline(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("ForceCutoff timeout path returned error: %v", err)
+	}
+	if resp.GetDisconnected() {
+		t.Fatal("timed out kick was not confirmed")
 	}
 	if wall > 3500*time.Millisecond {
 		t.Fatalf("ForceCutoff blocked for %s, exceeding 3s hard timeout", wall)

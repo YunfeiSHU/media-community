@@ -19,6 +19,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	QoeService_RoomQuality_FullMethodName    = "/qoe.v1.QoeService/RoomQuality"
 	QoeService_ReportQoeBatch_FullMethodName = "/qoe.v1.QoeService/ReportQoeBatch"
 )
 
@@ -26,6 +27,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type QoeServiceClient interface {
+	// Internal only. The BFF verifies room ownership before reading aggregates.
+	RoomQuality(ctx context.Context, in *RoomQualityRequest, opts ...grpc.CallOption) (*RoomQualityResponse, error)
 	ReportQoeBatch(ctx context.Context, in *ReportQoeBatchRequest, opts ...grpc.CallOption) (*ReportQoeBatchResponse, error)
 }
 
@@ -35,6 +38,16 @@ type qoeServiceClient struct {
 
 func NewQoeServiceClient(cc grpc.ClientConnInterface) QoeServiceClient {
 	return &qoeServiceClient{cc}
+}
+
+func (c *qoeServiceClient) RoomQuality(ctx context.Context, in *RoomQualityRequest, opts ...grpc.CallOption) (*RoomQualityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoomQualityResponse)
+	err := c.cc.Invoke(ctx, QoeService_RoomQuality_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *qoeServiceClient) ReportQoeBatch(ctx context.Context, in *ReportQoeBatchRequest, opts ...grpc.CallOption) (*ReportQoeBatchResponse, error) {
@@ -51,6 +64,8 @@ func (c *qoeServiceClient) ReportQoeBatch(ctx context.Context, in *ReportQoeBatc
 // All implementations must embed UnimplementedQoeServiceServer
 // for forward compatibility.
 type QoeServiceServer interface {
+	// Internal only. The BFF verifies room ownership before reading aggregates.
+	RoomQuality(context.Context, *RoomQualityRequest) (*RoomQualityResponse, error)
 	ReportQoeBatch(context.Context, *ReportQoeBatchRequest) (*ReportQoeBatchResponse, error)
 	mustEmbedUnimplementedQoeServiceServer()
 }
@@ -62,6 +77,9 @@ type QoeServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedQoeServiceServer struct{}
 
+func (UnimplementedQoeServiceServer) RoomQuality(context.Context, *RoomQualityRequest) (*RoomQualityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RoomQuality not implemented")
+}
 func (UnimplementedQoeServiceServer) ReportQoeBatch(context.Context, *ReportQoeBatchRequest) (*ReportQoeBatchResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReportQoeBatch not implemented")
 }
@@ -84,6 +102,24 @@ func RegisterQoeServiceServer(s grpc.ServiceRegistrar, srv QoeServiceServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&QoeService_ServiceDesc, srv)
+}
+
+func _QoeService_RoomQuality_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoomQualityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QoeServiceServer).RoomQuality(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QoeService_RoomQuality_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QoeServiceServer).RoomQuality(ctx, req.(*RoomQualityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _QoeService_ReportQoeBatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -111,6 +147,10 @@ var QoeService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "qoe.v1.QoeService",
 	HandlerType: (*QoeServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "RoomQuality",
+			Handler:    _QoeService_RoomQuality_Handler,
+		},
 		{
 			MethodName: "ReportQoeBatch",
 			Handler:    _QoeService_ReportQoeBatch_Handler,

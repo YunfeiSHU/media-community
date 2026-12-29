@@ -9,11 +9,13 @@ import (
 	gslbv1 "github.com/media-project/media-project/api/gslb/v1"
 	interactv1 "github.com/media-project/media-project/api/interact/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
+	qoev1 "github.com/media-project/media-project/api/qoe/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 )
 
 // Endpoints configures downstream gRPC addresses.
 type Endpoints struct {
+	QoeAddr      string
 	VodAddr      string
 	LiveAddr     string
 	GslbAddr     string
@@ -61,6 +63,13 @@ func NewDownstreamClients(ep Endpoints) (biz.DownstreamClients, func(), error) {
 			return clients, func() {}, err
 		}
 		clients.Drm = drmv1.NewDrmServiceClient(c)
+	}
+	if ep.QoeAddr != "" {
+		c, err := dial(ep.QoeAddr)
+		if err != nil {
+			return clients, func() {}, err
+		}
+		clients.Qoe = qoev1.NewQoeServiceClient(c)
 	}
 	if ep.InteractAddr != "" {
 		c, err := dial(ep.InteractAddr)

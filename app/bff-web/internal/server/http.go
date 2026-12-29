@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-kratos/kratos/v2/errors"
 	"github.com/go-kratos/kratos/v2/middleware/recovery"
 	"github.com/go-kratos/kratos/v2/transport/http"
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
@@ -68,6 +69,43 @@ func NewHTTPServer(addr, jwtSecret string, optionalAuth bool, svc *service.BffSe
 		),
 	)
 	bffwebv1.RegisterBffWebServiceHTTPServer(srv, svc)
+	srv.Route("/").GET("/healthz", func(ctx http.Context) error { return ctx.String(200, "ok") })
+	srv.Route("/").POST("/api/v1/studio/rooms/{room_id}/stop", func(ctx http.Context) error {
+		ctx.Response().Header().Set("Cache-Control", "private, no-store")
+		id := ctx.Vars().Get("room_id")
+		handler := ctx.Middleware(func(mctx context.Context, _ any) (any, error) {
+			var body struct{ PublishID string }
+			raw, err := io.ReadAll(io.LimitReader(ctx.Request().Body, 1025))
+			if err != nil || len(raw) > 1024 || json.Unmarshal(raw, &body) != nil || body.PublishID == "" {
+				return nil, commonv1.ErrorErrorReasonInvalidArgument("publishId required")
+			}
+			resp, err := svc.StopPublish(mctx, id, body.PublishID)
+			if err != nil {
+				return nil, err
+			}
+			if resp.Stale {
+				return nil, errors.Conflict("STALE_PUBLICATION", "publication changed")
+			}
+			return map[string]any{"status": "pending", "pendingUntil": resp.PendingUntil}, nil
+		})
+		out, err := handler(ctx, nil)
+		if err != nil {
+			return err
+		}
+		return ctx.JSON(202, out)
+	})
+	for _, action := range []string{"snapshot", "quality"} {
+		srv.Route("/").GET("/api/v1/studio/rooms/{room_id}/"+action, func(ctx http.Context) error {
+			ctx.Response().Header().Set("Cache-Control", "private, no-store")
+			id := ctx.Vars().Get("room_id")
+			handler := ctx.Middleware(func(mctx context.Context, _ any) (any, error) { return svc.Studio(mctx, id, action == "quality") })
+			out, err := handler(ctx, nil)
+			if err != nil {
+				return err
+			}
+			return ctx.JSON(200, out)
+		})
+	}
 	srv.Route("/").GET("/api/v1/live/rooms/{room_id}/master.m3u8", func(ctx http.Context) error {
 		roomID := strings.TrimSpace(ctx.Vars().Get("room_id"))
 		if roomID == "" {

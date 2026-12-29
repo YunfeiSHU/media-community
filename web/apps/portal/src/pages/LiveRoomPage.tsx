@@ -1927,6 +1927,7 @@ export function LiveRoomPage({ route, navigate, reducedMotion }: LiveRoomPagePro
 
           <div className="live-player-wrap">
             <PlayerStage
+              resourceId={session?.source !== 'demo' && effectiveRoomId ? 'live:' + effectiveRoomId : undefined}
               mode="live"
               title={title}
               cover={cover}

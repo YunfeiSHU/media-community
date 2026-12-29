@@ -222,7 +222,7 @@ func TestHTTPClientTwirpEndpoints(t *testing.T) {
 		switch r.URL.Path {
 		case "/twirp/livekit.RoomService/ListParticipants":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"participants":[{"identity":"guest-1","tracks":[{"sid":"TR_1"},{"sid":"TR_2"}]}]}`))
+			_, _ = w.Write([]byte(`{"participants":[{"identity":"guest-1","tracks":[{"sid":"TR_1","source":"MICROPHONE"},{"sid":"VIDEO","source":"CAMERA"},{"sid":"TR_2","source":"MICROPHONE"}]}]}`))
 		case "/twirp/livekit.Egress/StartRoomCompositeEgress":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"egress_id":"EG_001"}`))

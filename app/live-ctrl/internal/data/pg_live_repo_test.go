@@ -26,6 +26,8 @@ func (f fakeLiveRowScanner) Scan(dest ...any) error {
 		switch p := d.(type) {
 		case *string:
 			*p = f.values[i].(string)
+		case *int64:
+			*p = f.values[i].(int64)
 		case *int16:
 			*p = int16(f.values[i].(int))
 		case *int32:
@@ -42,7 +44,7 @@ func TestScanLiveRoom_MapsStatusAndStartedAt(t *testing.T) {
 	empty := pgtype.Timestamptz{}
 	row := fakeLiveRowScanner{values: []any{
 		"room_1", "anchor_1", "Live", "sk_1", 2, "live", "room_1",
-		"lk_room_1", "eg_1", "vid_dvr", 8, started, empty, started, started,
+		"lk_room_1", "eg_1", "vid_dvr", 8, started, empty, started, started, "pub_ver", int64(1700000015),
 	}}
 	room, err := scanLiveRoom(row)
 	if err != nil {
@@ -53,6 +55,9 @@ func TestScanLiveRoom_MapsStatusAndStartedAt(t *testing.T) {
 	}
 	if room.GetLivekitRoomName() != "lk_room_1" || room.GetEgressId() != "eg_1" || room.GetDvrVideoId() != "vid_dvr" {
 		t.Fatalf("unexpected link fields: %+v", room)
+	}
+	if room.PublishId != "pub_ver" || room.StopPendingUntil != 1700000015 {
+		t.Fatal("missing publication fields")
 	}
 	if room.GetStartedAtUnix() != 1_700_000_000 {
 		t.Fatalf("started_at_unix = %d", room.GetStartedAtUnix())
@@ -283,7 +288,7 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 
 	// TransitionRoomLive preserves LINK_MIC status, egress and active mics.
-	liveRoom, err := repo.TransitionRoomLive(ctx, micRoomID, time.Now().Unix())
+	liveRoom, err := repo.TransitionRoomLive(ctx, micRoomID, time.Now().Unix(), "")
 	if err != nil {
 		t.Fatalf("TransitionRoomLive on LINK_MIC failed: %v", err)
 	}
@@ -294,7 +299,7 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 
 	// TransitionRoomIdle clears egress and deactivates active mic sessions.
-	updated, err := repo.TransitionRoomIdle(ctx, micRoomID)
+	updated, err := repo.TransitionRoomIdle(ctx, micRoomID, "")
 	if err != nil || !updated {
 		t.Fatalf("TransitionRoomIdle = (%v, %v), want (true, nil)", updated, err)
 	}
@@ -306,13 +311,13 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 		idleRoom.GetEgressId() != "" || len(idleRoom.GetActiveMicUids()) != 0 {
 		t.Fatalf("TransitionRoomIdle left unexpected room: %+v", idleRoom)
 	}
-	if updated, err := repo.TransitionRoomIdle(ctx, micRoomID); err != nil || updated {
+	if updated, err := repo.TransitionRoomIdle(ctx, micRoomID, ""); err != nil || updated {
 		t.Fatalf("second TransitionRoomIdle = (%v, %v), want (false, nil)", updated, err)
 	}
 
 	// TransitionRoomLive from IDLE sets LIVE and started_at.
 	startedAt := time.Now().Unix()
-	liveAgain, err := repo.TransitionRoomLive(ctx, micRoomID, startedAt)
+	liveAgain, err := repo.TransitionRoomLive(ctx, micRoomID, startedAt, "")
 	if err != nil || liveAgain.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE ||
 		liveAgain.GetStartedAtUnix() != startedAt {
 		t.Fatalf("TransitionRoomLive from IDLE = room=%+v err=%v", liveAgain, err)

@@ -21,6 +21,9 @@ message QoeEvent {
   int32 error_code = 12;
   bool switched_cdn = 13;
   int64 timestamp_ms = 14;
+  string event_id = 15;
+  int64 play_ms = 16;
+  string kind = 17;
 }
 
 message ReportQoeBatchRequest {
@@ -31,7 +34,25 @@ message ReportQoeBatchResponse {
   int32 accepted = 1;
 }
 
+message RoomQualityRequest {
+  string room_id = 1;
+  int64 since_ms = 2;
+}
+
+message RoomQualityResponse {
+  int32 sessions = 1;
+  int32 errors = 2;
+  int64 play_ms = 3;
+  int64 stall_ms = 4;
+  int64 latest_ms = 5;
+  string source = 6;
+  int32 starts = 7;
+  int64 ttff_sum_ms = 8;
+}
+
 service QoeService {
+  // Internal only. The BFF verifies room ownership before reading aggregates.
+  rpc RoomQuality(RoomQualityRequest) returns (RoomQualityResponse);
   rpc ReportQoeBatch(ReportQoeBatchRequest) returns (ReportQoeBatchResponse) {
     option (google.api.http) = {
       post: "/qoe/v1/report"

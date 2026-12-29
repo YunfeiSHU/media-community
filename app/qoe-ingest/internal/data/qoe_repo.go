@@ -59,6 +59,10 @@ func (p *MemoryKafkaBatchProducer) ProduceQoeBatch(ctx context.Context, topic st
 	}
 	p.mu.Lock()
 	p.batches = append(p.batches, batch)
+	if len(p.batches) > 4096 {
+		p.batches[0] = QoeKafkaBatch{}
+		p.batches = p.batches[1:]
+	}
 	p.mu.Unlock()
 	return nil
 }

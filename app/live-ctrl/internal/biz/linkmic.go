@@ -2,8 +2,10 @@ package biz
 
 import (
 	"context"
+	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -39,6 +41,14 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 	if lkRoomName == "" {
 		lkRoomName = livekitRoomPrefix + room.GetRoomId()
 	}
+	if uc.rtc == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("rtc controller unavailable")
+	}
+	token, err := uc.rtc.IssueToken(lkRoomName, room.GetAnchorUid(), true)
+	if err != nil {
+		return nil, err
+	}
+	started := false
 	egressID := room.GetEgressId()
 	if status == livev1.RoomStatus_ROOM_STATUS_LIVE || egressID == "" {
 		if err := uc.rtc.CreateRoom(ctx, lkRoomName); err != nil {
@@ -56,14 +66,21 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 		if err != nil {
 			return nil, err
 		}
+		started = true
 	}
-	token, err := uc.rtc.IssueToken(lkRoomName, room.GetAnchorUid(), true)
+	saved, err := uc.repo.SetRoomLinkMic(ctx, room.GetRoomId(), lkRoomName, egressID)
+	if started && (err != nil || saved.GetEgressId() != egressID) {
+		// A concurrent start already won or persistence failed. Retire only our job.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if stopErr := uc.rtc.StopEgress(cleanup, egressID); stopErr != nil {
+			log.Printf("live egress compensation failed room=%s err=%v", room.RoomId, stopErr)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if _, err := uc.repo.SetRoomLinkMic(ctx, room.GetRoomId(), lkRoomName, egressID); err != nil {
-		return nil, err
-	}
+	egressID = saved.GetEgressId()
 	return &livev1.StartLinkMicResponse{
 		LivekitRoomName: lkRoomName,
 		EgressId:        egressID,
@@ -233,16 +250,17 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 		return nil, err
 	}
 	originalStatus := room.GetStatus()
-	clientID, err := uc.repo.GetActiveClientID(ctx, roomID)
-	if err != nil {
-		clientID = ""
-	}
-
 	room, err = uc.repo.BanRoom(ctx, roomID)
 	if err != nil {
 		return nil, err
 	}
 
+	// Ban first so no new publisher can replace the client we kick.
+	clientID, lookupErr := uc.repo.GetActiveClientID(ctx, roomID)
+	var failed atomic.Bool
+	if lookupErr != nil || (originalStatus != livev1.RoomStatus_ROOM_STATUS_IDLE && (strings.TrimSpace(clientID) == "" || uc.streamCtrl == nil)) {
+		failed.Store(true)
+	}
 	var derivedClients []string
 	if uc.abr != nil {
 		derivedClients = uc.abr.PopDerivedClients(roomID)
@@ -281,6 +299,9 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 
 	linkMicActive := originalStatus == livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
 		len(room.GetActiveMicUids()) > 0 || room.GetEgressId() != ""
+	if linkMicActive && uc.rtc == nil {
+		failed.Store(true)
+	}
 	if linkMicActive && uc.rtc != nil {
 		lkRoomName := room.GetLivekitRoomName()
 		if lkRoomName == "" {
@@ -306,7 +327,10 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 	if uc.notifier != nil {
 		reason := req.GetReason()
 		ops = append(ops, func(c context.Context) error {
-			return uc.notifier.NotifyRoomBanned(c, roomID, reason)
+			if err := uc.notifier.NotifyRoomBanned(c, roomID, reason); err != nil {
+				log.Printf("ban notification failed for %s: %v", roomID, err)
+			}
+			return nil
 		})
 	}
 
@@ -317,7 +341,10 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 			run := op
 			go func() {
 				defer wg.Done()
-				_ = run(ctx)
+				if err := run(ctx); err != nil {
+					failed.Store(true)
+					log.Printf("cutoff failed for %s: %v", roomID, err)
+				}
 			}()
 		}
 		done := make(chan struct{})
@@ -332,7 +359,7 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 	}
 
 	return &livev1.ForceCutoffResponse{
-		Disconnected: true,
+		Disconnected: !failed.Load() && ctx.Err() == nil,
 		ElapsedMs:    time.Since(start).Milliseconds(),
 	}, nil
 }

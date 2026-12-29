@@ -11,6 +11,7 @@ import (
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
+	"github.com/media-project/media-project/app/live-ctrl/internal/biz"
 	"github.com/media-project/media-project/pkg/media/livekit"
 	"github.com/media-project/media-project/pkg/media/srs"
 	"google.golang.org/grpc"
@@ -108,7 +109,7 @@ func (r *MemoryLiveRepo) SaveRoom(_ context.Context, room *livev1.LiveRoom) erro
 
 // TransitionRoomLive atomically transitions a room to LIVE while preserving
 // LINK_MIC status, egress and active mic slots.
-func (r *MemoryLiveRepo) TransitionRoomLive(_ context.Context, roomID string, startedAtUnix int64) (*livev1.LiveRoom, error) {
+func (r *MemoryLiveRepo) TransitionRoomLive(_ context.Context, roomID string, startedAtUnix int64, clientID string) (*livev1.LiveRoom, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stored, ok := r.rooms[roomID]
@@ -118,7 +119,13 @@ func (r *MemoryLiveRepo) TransitionRoomLive(_ context.Context, roomID string, st
 	if stored.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
 		return nil, commonv1.ErrorErrorReasonForbidden("room banned")
 	}
+	if clientID != "" && r.clientIDs[roomID] == clientID {
+		return proto.Clone(stored).(*livev1.LiveRoom), nil
+	}
+	r.clientIDs[roomID] = clientID
 	room := proto.Clone(stored).(*livev1.LiveRoom)
+	room.PublishId = biz.NewPublishID(clientID)
+	room.StopPendingUntil = 0
 	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
 	}
@@ -133,7 +140,7 @@ func (r *MemoryLiveRepo) TransitionRoomLive(_ context.Context, roomID string, st
 
 // TransitionRoomIdle atomically transitions a non-BANNED room to IDLE, clears
 // its egress id and deactivates any lingering active mic sessions.
-func (r *MemoryLiveRepo) TransitionRoomIdle(_ context.Context, roomID string) (bool, error) {
+func (r *MemoryLiveRepo) TransitionRoomIdle(_ context.Context, roomID string, expected string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stored, ok := r.rooms[roomID]
@@ -147,8 +154,14 @@ func (r *MemoryLiveRepo) TransitionRoomIdle(_ context.Context, roomID string) (b
 		stored.GetEgressId() == "" && len(stored.GetActiveMicUids()) == 0 {
 		return false, nil
 	}
+	if r.clientIDs[roomID] != expected {
+		return false, nil
+	}
+	delete(r.clientIDs, roomID)
 	room := proto.Clone(stored).(*livev1.LiveRoom)
 	room.Status = livev1.RoomStatus_ROOM_STATUS_IDLE
+	room.PublishId = ""
+	room.StopPendingUntil = 0
 	room.EgressId = ""
 	room.ActiveMicUids = nil
 	r.setRoomLocked(room)
@@ -167,6 +180,9 @@ func (r *MemoryLiveRepo) SetRoomLinkMic(_ context.Context, roomID, livekitRoomNa
 	status := stored.GetStatus()
 	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if status == livev1.RoomStatus_ROOM_STATUS_LINK_MIC && stored.GetEgressId() != "" && stored.GetEgressId() != egressID {
+		return proto.Clone(stored).(*livev1.LiveRoom), nil
 	}
 	room := proto.Clone(stored).(*livev1.LiveRoom)
 	room.LivekitRoomName = livekitRoomName
@@ -335,16 +351,16 @@ func (r *MemoryLiveRepo) SyncEgressEnded(_ context.Context, roomName, egressID s
 }
 
 // ListLiveRooms returns all rooms currently in LIVE or LINK_MIC state.
-func (r *MemoryLiveRepo) ListLiveRooms(_ context.Context) ([]*livev1.LiveRoom, error) {
+func (r *MemoryLiveRepo) ListLiveRooms(_ context.Context) ([]biz.LivePublisher, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]*livev1.LiveRoom, 0)
+	out := make([]biz.LivePublisher, 0)
 	for _, room := range r.rooms {
 		status := room.GetStatus()
 		if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 			continue
 		}
-		out = append(out, proto.Clone(room).(*livev1.LiveRoom))
+		out = append(out, biz.LivePublisher{LiveRoom: proto.Clone(room).(*livev1.LiveRoom), ClientID: r.clientIDs[room.RoomId]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].GetRoomId() < out[j].GetRoomId() })
 	return out, nil
@@ -469,4 +485,15 @@ func (s *SRSStreamController) KickSRSClient(ctx context.Context, clientID string
 // NewLiveKitRTCController constructs the LiveKit Twirp client from environment variables.
 func NewLiveKitRTCController() *livekit.HTTPClient {
 	return livekit.NewHTTPClient(os.Getenv("LIVEKIT_URL"), os.Getenv("LIVEKIT_API_KEY"), os.Getenv("LIVEKIT_API_SECRET"))
+}
+
+func (r *MemoryLiveRepo) ClaimStop(_ context.Context, req *livev1.StopPublishRequest, now int64) (biz.StopTarget, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room := r.rooms[req.RoomId]
+	t, err := biz.PlanStop(room, r.clientIDs[req.RoomId], req, now)
+	if t.ClientID != "" {
+		room.StopPendingUntil = t.Until
+	}
+	return t, err
 }
