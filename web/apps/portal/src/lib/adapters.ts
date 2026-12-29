@@ -398,14 +398,10 @@ export function normalizeEnterLiveRoomResponse(
 ): LiveRoomSession {
   const room = normalizeLiveRoom(raw.room);
   const abrMasterHlsUrl = normalizeLiveMasterHlsUrl(
-    pickRawText(raw.abrMasterHlsUrl, raw.abr_master_hls_url),
+    typeof raw.abrMasterHlsUrl === 'string' ? raw.abrMasterHlsUrl : '',
     room.roomId || requestedRoomId,
   );
-  const rawAbrProfiles = Array.isArray(raw.abrProfiles)
-    ? raw.abrProfiles
-    : Array.isArray(raw.abr_profiles)
-      ? raw.abr_profiles
-      : [];
+  const rawAbrProfiles = Array.isArray(raw.abrProfiles) ? raw.abrProfiles : [];
   return {
     room,
     flvLines: normalizeSignedLines(raw.flvLines),
@@ -416,7 +412,7 @@ export function normalizeEnterLiveRoomResponse(
       : [],
     abrMasterHlsUrl,
     abrProfiles: normalizeMediaProfiles(rawAbrProfiles),
-    abrMode: pickRawText(raw.abrMode, raw.abr_mode).trim(),
+    abrMode: typeof raw.abrMode === 'string' ? raw.abrMode.trim() : '',
     activePk: normalizePkSession(raw.activePk),
     source: 'backend',
     requestedRoomId: requestedRoomId || room.roomId,
@@ -431,19 +427,13 @@ export function normalizeMediaProfiles(
     if (!profile || typeof profile !== 'object') {
       continue;
     }
-    const raw = profile as RawMediaProfile & {
-      bitrateKbps?: number | string;
-      bitrate_kbps?: number | string;
-      playlistPath?: string;
-      playlist_path?: string;
-    };
     profiles.push({
-      quality: typeof raw.quality === 'string' ? raw.quality.trim() : '',
-      width: parseInt64(raw.width, 0),
-      height: parseInt64(raw.height, 0),
-      bitrateKbps: parseInt64(pickRawValue(raw.bitrateKbps, raw.bitrate_kbps), 0),
-      codec: mapCodec(raw.codec),
-      playlistPath: pickRawText(raw.playlistPath, raw.playlist_path).trim(),
+      quality: typeof profile.quality === 'string' ? profile.quality.trim() : '',
+      width: parseInt64(profile.width, 0),
+      height: parseInt64(profile.height, 0),
+      bitrateKbps: parseInt64(profile.bitrateKbps, 0),
+      codec: mapCodec(profile.codec),
+      playlistPath: typeof profile.playlistPath === 'string' ? profile.playlistPath.trim() : '',
     });
   }
   return profiles;
@@ -532,43 +522,30 @@ export function normalizeListVodVideos(raw: RawListVodVideosResponse): {
   };
 }
 
-function pickRawText(primary: unknown, fallback: unknown): string {
-  if (typeof primary === 'string') {
-    return primary;
-  }
-  if (typeof fallback === 'string') {
-    return fallback;
-  }
-  return '';
-}
-
-function pickRawValue(primary: unknown, fallback: unknown): unknown {
-  if (primary !== undefined && primary !== null) {
-    return primary;
-  }
-  return fallback;
+function readText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
 }
 
 export function normalizeWatchHistoryItem(raw: RawWatchHistoryItem | undefined): WatchHistoryItem {
-  const episodeRaw = parseInt64(pickRawValue(raw?.episode, undefined), 1);
-  const positionSec = Math.max(0, parseInt64(pickRawValue(raw?.positionSec, raw?.position_sec), 0));
-  const durationSec = Math.max(0, parseInt64(pickRawValue(raw?.durationSec, raw?.duration_sec), 0));
-  const rawProgress = pickRawValue(raw?.progressPercent, raw?.progress_percent);
+  const episodeRaw = parseInt64(raw?.episode, 1);
+  const positionSec = Math.max(0, parseInt64(raw?.positionSec, 0));
+  const durationSec = Math.max(0, parseInt64(raw?.durationSec, 0));
+  const rawProgress = raw?.progressPercent;
   let progressPercent = clamp(parseInt64(rawProgress, 0), 0, 100);
   if (rawProgress === undefined && durationSec > 0) {
     progressPercent = clamp(Math.round((positionSec * 100) / durationSec), 0, 100);
   }
   return {
-    userUid: pickRawText(raw?.userUid, raw?.user_uid) || 'guest',
-    videoId: pickRawText(raw?.videoId, raw?.video_id),
+    userUid: readText(raw?.userUid) || 'guest',
+    videoId: readText(raw?.videoId),
     episode: episodeRaw >= 1 ? episodeRaw : 1,
     positionSec,
     durationSec,
     progressPercent,
     completed: raw?.completed === true,
-    title: pickRawText(raw?.title, undefined),
-    coverPath: pickRawText(raw?.coverPath, raw?.cover_path),
-    watchedAtUnix: parseInt64(pickRawValue(raw?.watchedAtUnix, raw?.watched_at_unix), 0),
+    title: readText(raw?.title),
+    coverPath: readText(raw?.coverPath),
+    watchedAtUnix: parseInt64(raw?.watchedAtUnix, 0),
   };
 }
 
@@ -588,12 +565,11 @@ export function normalizeListWatchHistoryResponse(
         .filter((item): item is RawWatchHistoryItem => Boolean(item) && typeof item === 'object')
         .map((item) => normalizeWatchHistoryItem(item))
     : [];
-  const rawPageSize = pickRawValue(raw?.page?.pageSize, raw?.page?.page_size);
   return {
     items,
     page: {
       page: parseInt64(raw?.page?.page, 1) || 1,
-      pageSize: parseInt64(rawPageSize, 20) || 20,
+      pageSize: parseInt64(raw?.page?.pageSize, 20) || 20,
       total: parseInt64(raw?.page?.total, 0),
     },
   };
@@ -611,7 +587,7 @@ export function normalizeClearWatchHistoryResponse(
   raw: RawClearVodWatchHistoryResponse,
 ): ClearWatchHistoryResult {
   return {
-    deletedCount: Math.max(0, parseInt64(pickRawValue(raw?.deletedCount, raw?.deleted_count), 0)),
+    deletedCount: Math.max(0, parseInt64(raw?.deletedCount, 0)),
   };
 }
 
@@ -628,14 +604,14 @@ export function normalizeUploadedParts(
     if (!item || typeof item !== 'object') {
       continue;
     }
-    const partNumber = parseInt64(pickRawValue(item.partNumber, item.part_number), 0);
+    const partNumber = parseInt64(item.partNumber, 0);
     if (partNumber < 1) {
       continue;
     }
     parts.push({
       partNumber,
       etag: normalizePartEtag(typeof item.etag === 'string' ? item.etag : ''),
-      sizeBytes: Math.max(0, parseInt64(pickRawValue(item.sizeBytes, item.size_bytes), 0)),
+      sizeBytes: Math.max(0, parseInt64(item.sizeBytes, 0)),
     });
   }
   return parts.sort((left, right) => left.partNumber - right.partNumber);
@@ -650,18 +626,15 @@ export function normalizeSignVodUploadParts(
       continue;
     }
     const signed = item as RawSignedUploadPart;
-    const partNumber = parseInt64(pickRawValue(signed.partNumber, signed.part_number), 0);
-    const uploadUrl = pickRawText(signed.uploadUrl, signed.upload_url).trim();
+    const partNumber = parseInt64(signed.partNumber, 0);
+    const uploadUrl = readText(signed.uploadUrl).trim();
     if (partNumber < 1 || uploadUrl === '') {
       continue;
     }
     parts.push({
       partNumber,
       uploadUrl,
-      expiresAtUnix: parseInt64(
-        pickRawValue(signed.expiresAtUnix, signed.expires_at_unix),
-        0,
-      ),
+      expiresAtUnix: parseInt64(signed.expiresAtUnix, 0),
     });
   }
   return parts.sort((left, right) => left.partNumber - right.partNumber);
@@ -680,27 +653,20 @@ export function normalizeAbortVodUpload(raw: RawAbortVodUploadResponse): {
 }
 
 export function normalizeUploadSession(raw: RawCreateVodUploadResponse): UploadSession {
-  const modeRaw = pickRawText(raw.uploadMode, raw.upload_mode).trim().toLowerCase();
+  const modeRaw = readText(raw.uploadMode).trim().toLowerCase();
   const uploadMode: VodUploadMode = modeRaw === 'multipart' ? 'multipart' : 'single';
-  const rawUploadedParts = Array.isArray(raw.uploadedParts)
-    ? raw.uploadedParts
-    : Array.isArray(raw.uploaded_parts)
-      ? raw.uploaded_parts
-      : [];
+  const rawUploadedParts = Array.isArray(raw.uploadedParts) ? raw.uploadedParts : [];
   return {
-    videoId: pickRawText(raw.videoId, raw.video_id),
-    instantHit: raw.instantHit === true || raw.instant_hit === true,
-    uploadUrl: pickRawText(raw.uploadUrl, raw.upload_url),
-    tusEndpoint: pickRawText(raw.tusEndpoint, raw.tus_endpoint),
-    rawObjectKey: pickRawText(raw.rawObjectKey, raw.raw_object_key),
-    expiresAtUnix: parseInt64(pickRawValue(raw.expiresAtUnix, raw.expires_at_unix), 0),
+    videoId: readText(raw.videoId),
+    instantHit: raw.instantHit === true,
+    uploadUrl: readText(raw.uploadUrl),
+    tusEndpoint: readText(raw.tusEndpoint),
+    rawObjectKey: readText(raw.rawObjectKey),
+    expiresAtUnix: parseInt64(raw.expiresAtUnix, 0),
     uploadMode,
-    uploadId: pickRawText(raw.uploadId, raw.upload_id).trim(),
-    partSizeBytes: Math.max(
-      0,
-      parseInt64(pickRawValue(raw.partSizeBytes, raw.part_size_bytes), 0),
-    ),
-    totalParts: Math.max(0, parseInt64(pickRawValue(raw.totalParts, raw.total_parts), 0)),
+    uploadId: readText(raw.uploadId).trim(),
+    partSizeBytes: Math.max(0, parseInt64(raw.partSizeBytes, 0)),
+    totalParts: Math.max(0, parseInt64(raw.totalParts, 0)),
     resumed: raw.resumed === true,
     uploadedParts: normalizeUploadedParts(rawUploadedParts),
   };

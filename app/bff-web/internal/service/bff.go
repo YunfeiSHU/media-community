@@ -4,7 +4,7 @@ import (
 	"context"
 
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
-	livev1 "github.com/media-project/media-project/api/live/v1"
+	commonv1 "github.com/media-project/media-project/api/common/v1"
 	"github.com/media-project/media-project/app/bff-web/internal/biz"
 )
 
@@ -77,8 +77,41 @@ func (s *BffService) BuildLiveMasterPlaylist(ctx context.Context, roomID string)
 }
 
 // EnsureLiveABR explicitly starts or renews on-demand ABR transcoding for a live room.
-func (s *BffService) EnsureLiveABR(ctx context.Context, roomID string) (*biz.LiveABREnsureResult, error) {
-	return s.uc.EnsureLiveABR(ctx, roomID)
+func (s *BffService) EnsureLiveABR(ctx context.Context, req *bffwebv1.EnsureLiveABRRequest) (*bffwebv1.EnsureLiveABRResponse, error) {
+	result, err := s.uc.EnsureLiveABR(ctx, req.GetRoomId())
+	if err != nil {
+		return nil, err
+	}
+	readyQualities := result.ReadyQualities
+	if readyQualities == nil {
+		readyQualities = []string{}
+	}
+	profiles := make([]*bffwebv1.LiveABRProfile, 0, len(result.Profiles))
+	for _, profile := range result.Profiles {
+		if profile == nil {
+			continue
+		}
+		codec := "H264"
+		if profile.GetCodec() == commonv1.VideoCodec_VIDEO_CODEC_H265 {
+			codec = "H265"
+		}
+		profiles = append(profiles, &bffwebv1.LiveABRProfile{
+			Quality:      profile.GetQuality(),
+			Width:        profile.GetWidth(),
+			Height:       profile.GetHeight(),
+			BitrateKbps:  profile.GetBitrateKbps(),
+			Codec:        codec,
+			PlaylistPath: profile.GetPlaylistPath(),
+		})
+	}
+	return &bffwebv1.EnsureLiveABRResponse{
+		Mode:              result.Mode,
+		TranscodingActive: result.TranscodingActive,
+		SrsApp:            result.SrsApp,
+		MasterStream:      result.MasterStream,
+		ReadyQualities:    readyQualities,
+		Profiles:          profiles,
+	}, nil
 }
 
 func (s *BffService) StartLinkMic(ctx context.Context, req *bffwebv1.StartLinkMicRequest) (*bffwebv1.StartLinkMicResponse, error) {
@@ -126,8 +159,19 @@ func (s *BffService) GetActivePkSession(ctx context.Context, req *bffwebv1.GetAc
 }
 
 // LeaveLinkMic thinly forwards a self-leave, anchor kick, or mute request.
-func (s *BffService) LeaveLinkMic(ctx context.Context, roomID, targetUID string, muteOnly bool) (*livev1.LeaveLinkMicResponse, error) {
-	return s.uc.LeaveLinkMic(ctx, roomID, targetUID, muteOnly)
+func (s *BffService) LeaveLinkMic(ctx context.Context, req *bffwebv1.LeaveLinkMicRequest) (*bffwebv1.LeaveLinkMicResponse, error) {
+	resp, err := s.uc.LeaveLinkMic(ctx, req.GetRoomId(), req.GetTargetUid(), req.GetMuteOnly())
+	if err != nil {
+		return nil, err
+	}
+	activeMicUIDs := resp.GetActiveMicUids()
+	if activeMicUIDs == nil {
+		activeMicUIDs = []string{}
+	}
+	return &bffwebv1.LeaveLinkMicResponse{
+		Status:        resp.GetStatus(),
+		ActiveMicUids: activeMicUIDs,
+	}, nil
 }
 
 func (s *BffService) SendDanmaku(ctx context.Context, req *bffwebv1.SendDanmakuRequest) (*bffwebv1.SendDanmakuResponse, error) {
@@ -154,10 +198,14 @@ func (s *BffService) GetRoomContributions(ctx context.Context, req *bffwebv1.Get
 	return s.uc.GetRoomContributions(ctx, req)
 }
 
-func (s *BffService) Studio(ctx context.Context, id string, quality bool) (any, error) {
-	return s.uc.Studio(ctx, id, quality)
+func (s *BffService) GetStudioSnapshot(ctx context.Context, req *bffwebv1.GetStudioSnapshotRequest) (*bffwebv1.GetStudioSnapshotResponse, error) {
+	return s.uc.GetStudioSnapshot(ctx, req)
 }
 
-func (s *BffService) StopPublish(ctx context.Context, id, version string) (*livev1.StopPublishResponse, error) {
-	return s.uc.StopPublish(ctx, id, version)
+func (s *BffService) GetStudioQuality(ctx context.Context, req *bffwebv1.GetStudioQualityRequest) (*bffwebv1.GetStudioQualityResponse, error) {
+	return s.uc.GetStudioQuality(ctx, req)
+}
+
+func (s *BffService) StopStudioPublish(ctx context.Context, req *bffwebv1.StopStudioPublishRequest) (*bffwebv1.StopStudioPublishResponse, error) {
+	return s.uc.StopStudioPublish(ctx, req)
 }

@@ -118,7 +118,7 @@
 | **阶段 11** | **REQ-11.2** | LiveKit Egress 无冲突混流旁路、本地编排与公网入口 | ✅ 已验收 | [REQ-11.2](phase-11/REQ-11.2-livekit-egress-mix-pipeline.md) | `<roomId>_mix` 独立流、补 `livekit-egress` 容器与 APISIX WSS 7880 |
 | **阶段 11** | **REQ-11.3** | Web 端音视频连麦、PK 对战视图与 CDN ↔ RTC `< 1s` 切麦 | ✅ 已验收 | [REQ-11.3](phase-11/REQ-11.3-web-av-linkmic-pk-switch.md) | 摄像头视频轨、直播间无感切麦与实时 PK 能量条 |
 | **阶段 12** | **REQ-12.1** | CI 门禁升级与 Proto ↔ TS 契约一致性校验（DT-001） | ✅ 已验收 | [REQ-12.1](phase-12/REQ-12.1-ci-hardening-and-contract-check.md) | CI 升 Go 1.26、去 `\|\| true`、纳管 Portal/`vod-edge` 与契约脚本 |
-| **阶段 12** | **REQ-12.2** | BFF 契约真源收口、Wire 统一与选型文档纠偏（DT-002/007） | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-122bff-契约真源收口wire-统一与选型文档纠偏闭环-dt-002--dt-007) | 手写路由入 `bff.proto`、`bff-web` 补 `wire`、对齐 `docs/02` |
+| **阶段 12** | **REQ-12.2** | BFF 契约真源收口、Wire 统一与选型文档纠偏（DT-002/007） | ✅ 已验收 | [REQ-12.2](phase-12/REQ-12.2-bff-proto-wire-and-doc-sync.md) | 手写路由入 `bff.proto`、`bff-web`/`transcode-worker` 补 `wire`、清 36 处冗余并纠偏 `docs/02` |
 | **阶段 12** | **REQ-12.3** | 前端 `@media/player-sdk` 与 Portal 双轨收敛及重构 | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-123前端-mediaplayer-sdk-与-portal-双轨收敛及巨型文件重构) | 统一播放器/RTC/QoE 内核、拆分 2000+ 行巨型组件 |
 | **阶段 12** | **REQ-12.4** | 直播 DVR 真文件归档、定时抽帧审核与 BUG-001 结案 | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-124直播-dvr-真文件归档定时抽帧审核与-bug-001-实机结案) | DVR 搬运 MinIO 转点播、直播 3s 抽审掐流、`BUG-001` 实机结案 |
 | **阶段 13** | **REQ-13.1** | 多副本状态外置 Redis、GSLB 滞回与可信地域注入（DT-003/015/017） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-131多副本状态外置-redisgslb-滞回状态机与可信地域注入闭环-dt-015--dt-017--dt-003) | 4 处状态外置、GSLB 滞回、网关 Geo 头与安全重启切流闭环 |

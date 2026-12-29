@@ -5,16 +5,25 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/go-kratos/kratos/v2/transport"
-	common "github.com/media-project/media-project/api/common/v1"
-	live "github.com/media-project/media-project/api/live/v1"
-	q "github.com/media-project/media-project/api/qoe/v1"
-	"github.com/media-project/media-project/pkg/media/srs"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	kratoserrors "github.com/go-kratos/kratos/v2/errors"
+	"github.com/go-kratos/kratos/v2/transport"
+	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
+	common "github.com/media-project/media-project/api/common/v1"
+	live "github.com/media-project/media-project/api/live/v1"
+	q "github.com/media-project/media-project/api/qoe/v1"
+	"github.com/media-project/media-project/pkg/media/srs"
 )
+
+func setStudioNoStoreHeader(ctx context.Context) {
+	if tr, ok := transport.FromServerContext(ctx); ok && tr.Kind() == transport.KindHTTP {
+		tr.ReplyHeader().Set("Cache-Control", "private, no-store")
+	}
+}
 
 // Anonymous creators share a guest UID. Bind studio access to the browser that
 // created this room. Never send the publisher credential on snapshot requests.
@@ -72,7 +81,10 @@ func (uc *BffUsecase) studioStreams(ctx context.Context) ([]srs.StreamInfo, time
 	return c.streams, c.at, c.err
 }
 
-func (uc *BffUsecase) Studio(ctx context.Context, id string, quality bool) (any, error) {
+// GetStudioSnapshot returns the studio owner's authoritative room & origin stream snapshot.
+func (uc *BffUsecase) GetStudioSnapshot(ctx context.Context, req *bffwebv1.GetStudioSnapshotRequest) (*bffwebv1.GetStudioSnapshotResponse, error) {
+	setStudioNoStoreHeader(ctx)
+	id := strings.TrimSpace(req.GetRoomId())
 	if id == "" || uc.clients.Live == nil {
 		return nil, common.ErrorErrorReasonInvalidArgument("live room required")
 	}
@@ -84,16 +96,6 @@ func (uc *BffUsecase) Studio(ctx context.Context, id string, quality bool) (any,
 	if r.GetRoomId() != id || !ownsStudio(ctx, r) {
 		return nil, common.ErrorErrorReasonForbidden("studio owner required")
 	}
-	if quality {
-		if uc.clients.Qoe == nil {
-			return nil, common.ErrorErrorReasonUnspecified("quality unavailable")
-		}
-		data, err := uc.clients.Qoe.RoomQuality(ctx, &q.RoomQualityRequest{RoomId: id, SinceMs: r.StartedAtUnix * 1000})
-		if err != nil {
-			return nil, common.ErrorErrorReasonUnspecified("quality unavailable")
-		}
-		return map[string]any{"sessions": data.Sessions, "errors": data.Errors, "playMs": data.PlayMs, "stallMs": data.StallMs, "latestMs": data.LatestMs, "source": data.Source, "starts": data.Starts, "ttffSumMs": data.TtffSumMs, "windowSeconds": 180}, nil
-	}
 	members := []string{}
 	for _, uid := range r.ActiveMicUids {
 		if uid != "" && uid != r.AnchorUid {
@@ -101,19 +103,145 @@ func (uc *BffUsecase) Studio(ctx context.Context, id string, quality bool) (any,
 		}
 	}
 	streams, at, err := uc.studioStreams(ctx)
-	out := map[string]any{"roomId": id, "status": r.Status.String(), "activeMicUids": members, "observedAt": at.UnixMilli(), "media": "unknown", "stream": nil}
+	out := &bffwebv1.GetStudioSnapshotResponse{
+		RoomId:        id,
+		Status:        r.Status.String(),
+		ActiveMicUids: members,
+		ObservedAt:    at.UnixMilli(),
+		Media:         "unknown",
+	}
 	if r.Status == live.RoomStatus_ROOM_STATUS_LIVE || r.Status == live.RoomStatus_ROOM_STATUS_LINK_MIC {
-		out["publishId"] = r.PublishId
-		out["stopping"] = r.StopPendingUntil > time.Now().Unix()
+		out.PublishId = r.PublishId
+		out.Stopping = r.StopPendingUntil > time.Now().Unix()
 	}
 	if err != nil {
 		return out, nil
 	}
-	out["media"] = "offline"
+	out.Media = "offline"
 	app, name := liveRoomAppStream(r)
 	if st := findLiveOriginStream(streams, app, name); st != nil && st.Active {
-		out["media"] = "active"
-		out["stream"] = map[string]any{"app": app, "name": name, "active": true, "clients": st.Clients, "width": st.Width, "height": st.Height, "bitrateKbps": st.BitrateKbps, "audioCodec": st.AudioCodec, "videoCodec": st.VideoCodec, "recvBytes": st.RecvBytes, "liveMs": st.LiveMs}
+		out.Media = "active"
+		out.Stream = &bffwebv1.StudioOriginStream{
+			App:         app,
+			Name:        name,
+			Active:      true,
+			Clients:     st.Clients,
+			Width:       st.Width,
+			Height:      st.Height,
+			BitrateKbps: st.BitrateKbps,
+			AudioCodec:  st.AudioCodec,
+			VideoCodec:  st.VideoCodec,
+			RecvBytes:   st.RecvBytes,
+			LiveMs:      st.LiveMs,
+		}
+	}
+	return out, nil
+}
+
+// GetStudioQuality returns recent QoE quality metrics for the studio owner's live room.
+func (uc *BffUsecase) GetStudioQuality(ctx context.Context, req *bffwebv1.GetStudioQualityRequest) (*bffwebv1.GetStudioQualityResponse, error) {
+	setStudioNoStoreHeader(ctx)
+	id := strings.TrimSpace(req.GetRoomId())
+	if id == "" || uc.clients.Live == nil {
+		return nil, common.ErrorErrorReasonInvalidArgument("live room required")
+	}
+	resp, err := uc.clients.Live.GetRoom(ctx, &live.GetRoomRequest{RoomId: id})
+	if err != nil {
+		return nil, err
+	}
+	r := resp.GetRoom()
+	if r.GetRoomId() != id || !ownsStudio(ctx, r) {
+		return nil, common.ErrorErrorReasonForbidden("studio owner required")
+	}
+	if uc.clients.Qoe == nil {
+		return nil, common.ErrorErrorReasonUnspecified("quality unavailable")
+	}
+	data, err := uc.clients.Qoe.RoomQuality(ctx, &q.RoomQualityRequest{RoomId: id, SinceMs: r.StartedAtUnix * 1000})
+	if err != nil {
+		return nil, common.ErrorErrorReasonUnspecified("quality unavailable")
+	}
+	return &bffwebv1.GetStudioQualityResponse{
+		Sessions:      data.Sessions,
+		Errors:        data.Errors,
+		PlayMs:        data.PlayMs,
+		StallMs:       data.StallMs,
+		LatestMs:      data.LatestMs,
+		Source:        data.Source,
+		Starts:        data.Starts,
+		TtffSumMs:     data.TtffSumMs,
+		WindowSeconds: 180,
+	}, nil
+}
+
+// StopStudioPublish requests graceful stop of the active publication for the studio owner.
+func (uc *BffUsecase) StopStudioPublish(ctx context.Context, req *bffwebv1.StopStudioPublishRequest) (*bffwebv1.StopStudioPublishResponse, error) {
+	setStudioNoStoreHeader(ctx)
+	id := strings.TrimSpace(req.GetRoomId())
+	publishID := strings.TrimSpace(req.GetPublishId())
+	if publishID == "" {
+		return nil, common.ErrorErrorReasonInvalidArgument("publishId required")
+	}
+	resp, err := uc.StopPublish(ctx, id, publishID)
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetStale() {
+		return nil, kratoserrors.Conflict("STALE_PUBLICATION", "publication changed")
+	}
+	return &bffwebv1.StopStudioPublishResponse{
+		Status:       "pending",
+		PendingUntil: resp.GetPendingUntil(),
+	}, nil
+}
+
+func (uc *BffUsecase) Studio(ctx context.Context, id string, quality bool) (any, error) {
+	if quality {
+		data, err := uc.GetStudioQuality(ctx, &bffwebv1.GetStudioQualityRequest{RoomId: id})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"sessions":      data.Sessions,
+			"errors":        data.Errors,
+			"playMs":        data.PlayMs,
+			"stallMs":       data.StallMs,
+			"latestMs":      data.LatestMs,
+			"source":        data.Source,
+			"starts":        data.Starts,
+			"ttffSumMs":     data.TtffSumMs,
+			"windowSeconds": int(data.WindowSeconds),
+		}, nil
+	}
+	snap, err := uc.GetStudioSnapshot(ctx, &bffwebv1.GetStudioSnapshotRequest{RoomId: id})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"roomId":        snap.RoomId,
+		"status":        snap.Status,
+		"activeMicUids": snap.ActiveMicUids,
+		"observedAt":    snap.ObservedAt,
+		"media":         snap.Media,
+		"stream":        nil,
+	}
+	if snap.PublishId != "" || snap.Stopping {
+		out["publishId"] = snap.PublishId
+		out["stopping"] = snap.Stopping
+	}
+	if st := snap.Stream; st != nil {
+		out["stream"] = map[string]any{
+			"app":         st.App,
+			"name":        st.Name,
+			"active":      st.Active,
+			"clients":     st.Clients,
+			"width":       st.Width,
+			"height":      st.Height,
+			"bitrateKbps": st.BitrateKbps,
+			"audioCodec":  st.AudioCodec,
+			"videoCodec":  st.VideoCodec,
+			"recvBytes":   st.RecvBytes,
+			"liveMs":      st.LiveMs,
+		}
 	}
 	return out, nil
 }

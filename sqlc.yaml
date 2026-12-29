@@ -1,3 +1,8 @@
+# sqlc configuration (DT-007 aligned):
+# Production Go repositories currently execute explicit parameterized pgx/v5 SQL
+# with row-level locks and custom transaction helpers. This sqlc config and its
+# generated package under pkg/db/sqlc serve as compile-time schema & query shape
+# verification against migrations/postgres and migrations/queries.
 version: "2"
 sql:
   - engine: "postgresql"

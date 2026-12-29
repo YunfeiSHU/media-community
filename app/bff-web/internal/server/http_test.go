@@ -15,6 +15,7 @@ import (
 	bffwebv1 "github.com/media-project/media-project/api/bff/web/v1"
 	commonv1 "github.com/media-project/media-project/api/common/v1"
 	livev1 "github.com/media-project/media-project/api/live/v1"
+	qoev1 "github.com/media-project/media-project/api/qoe/v1"
 	vodv1 "github.com/media-project/media-project/api/vod/v1"
 	"github.com/media-project/media-project/app/bff-web/internal/biz"
 	"github.com/media-project/media-project/app/bff-web/internal/server"
@@ -446,6 +447,9 @@ type routeMockLive struct {
 	leaveErr     error
 	lastLeaveReq *livev1.LeaveLinkMicRequest
 	leaveCalls   atomic.Int32
+	stopResp     *livev1.StopPublishResponse
+	stopErr      error
+	lastStopReq  *livev1.StopPublishRequest
 }
 
 func (m *routeMockLive) GetRoom(_ context.Context, _ *livev1.GetRoomRequest, _ ...grpc.CallOption) (*livev1.GetRoomResponse, error) {
@@ -496,6 +500,46 @@ func (m *routeMockLive) lastLeave() *livev1.LeaveLinkMicRequest {
 	m.leaveMu.Lock()
 	defer m.leaveMu.Unlock()
 	return m.lastLeaveReq
+}
+
+func (m *routeMockLive) StopPublish(_ context.Context, req *livev1.StopPublishRequest, _ ...grpc.CallOption) (*livev1.StopPublishResponse, error) {
+	m.leaveMu.Lock()
+	m.lastStopReq = req
+	resp := m.stopResp
+	err := m.stopErr
+	m.leaveMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil {
+		return resp, nil
+	}
+	return &livev1.StopPublishResponse{Stale: false, PendingUntil: 1700000100}, nil
+}
+
+type routeMockQoe struct {
+	qoev1.QoeServiceClient
+	qualityResp *qoev1.RoomQualityResponse
+	qualityErr  error
+}
+
+func (m *routeMockQoe) RoomQuality(_ context.Context, _ *qoev1.RoomQualityRequest, _ ...grpc.CallOption) (*qoev1.RoomQualityResponse, error) {
+	if m.qualityErr != nil {
+		return nil, m.qualityErr
+	}
+	if m.qualityResp != nil {
+		return m.qualityResp, nil
+	}
+	return &qoev1.RoomQualityResponse{
+		Sessions:  2,
+		Errors:    1,
+		PlayMs:    9200,
+		StallMs:   800,
+		LatestMs:  1700000000500,
+		Source:    "memory",
+		Starts:    2,
+		TtffSumMs: 640,
+	}, nil
 }
 
 type leaveLinkMicJSON struct {
@@ -949,6 +993,142 @@ func TestBffHTTPServer_LinkMicLeaveRoute(t *testing.T) {
 		last := live.lastLeave()
 		if last == nil || last.GetOperatorUid() != "guest" || last.GetTargetUid() != "guest" {
 			t.Fatalf("forged guest header must fall back to guest, got %+v", last)
+		}
+	})
+}
+
+func TestBffHTTPServer_StudioProtoRoutes(t *testing.T) {
+	const secret = "http-studio-proto-secret"
+	ownerToken := signVodRouteToken(t, secret, "anchor_studio")
+	viewerToken := signVodRouteToken(t, secret, "viewer_other")
+
+	live := &routeMockLive{
+		room: &livev1.LiveRoom{
+			RoomId:        "room_studio",
+			AnchorUid:     "anchor_studio",
+			StreamKey:     "sk_never_expose",
+			SrsApp:        "live",
+			SrsStream:     "room_studio",
+			Status:        livev1.RoomStatus_ROOM_STATUS_LIVE,
+			PublishId:     "pub-current",
+			ActiveMicUids: []string{"anchor_studio", "guest_1"},
+			StartedAtUnix: 1700000000,
+		},
+	}
+	qoe := &routeMockQoe{}
+	prober := routeProber{streams: []srs.StreamInfo{
+		{App: "live", Name: "room_studio", Active: true, Clients: 12, Width: 1920, Height: 1080, BitrateKbps: 4800, AudioCodec: "AAC", VideoCodec: "H264", RecvBytes: 987654, LiveMs: 12345},
+	}}
+	uc := biz.NewBffUsecase(biz.DownstreamClients{Live: live, Qoe: qoe}).WithLiveStreamProber(prober)
+	srv := server.NewHTTPServer(":0", secret, false, service.NewBffService(uc))
+
+	t.Run("snapshot returns 200 with no-store and stream metadata", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/studio/rooms/room_studio/snapshot", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", got)
+		}
+		if strings.Contains(rec.Body.String(), "sk_never_expose") {
+			t.Fatalf("snapshot leaked stream key: %s", rec.Body.String())
+		}
+		var parsed bffwebv1.GetStudioSnapshotResponse
+		if err := protojson.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v body=%s", err, rec.Body.String())
+		}
+		if parsed.GetRoomId() != "room_studio" || parsed.GetPublishId() != "pub-current" ||
+			parsed.GetMedia() != "active" || len(parsed.GetActiveMicUids()) != 1 || parsed.GetActiveMicUids()[0] != "guest_1" ||
+			parsed.GetStream() == nil || parsed.GetStream().GetBitrateKbps() != 4800 {
+			t.Fatalf("unexpected snapshot: %+v", &parsed)
+		}
+	})
+
+	t.Run("snapshot forbids non-owner with 403", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/studio/rooms/room_studio/snapshot", nil)
+		req.Header.Set("Authorization", "Bearer "+viewerToken)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("quality returns 200 with no-store and windowSeconds 180", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/studio/rooms/room_studio/quality", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", got)
+		}
+		var parsed bffwebv1.GetStudioQualityResponse
+		if err := protojson.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v body=%s", err, rec.Body.String())
+		}
+		if parsed.GetSessions() != 2 || parsed.GetPlayMs() != 9200 || parsed.GetStallMs() != 800 ||
+			parsed.GetWindowSeconds() != 180 || parsed.GetSource() != "memory" {
+			t.Fatalf("unexpected quality: %+v", &parsed)
+		}
+	})
+
+	t.Run("stop returns 202 Accepted, 409 on stale, 400 on missing or oversized body", func(t *testing.T) {
+		// 202 Accepted
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/studio/rooms/room_studio/stop", strings.NewReader(`{"publishId":"pub-current"}`))
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 Accepted, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", got)
+		}
+		var parsed bffwebv1.StopStudioPublishResponse
+		if err := protojson.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+			t.Fatalf("protojson unmarshal failed: %v body=%s", err, rec.Body.String())
+		}
+		if parsed.GetStatus() != "pending" || parsed.GetPendingUntil() != 1700000100 {
+			t.Fatalf("unexpected stop response: %+v", &parsed)
+		}
+
+		// 409 Conflict when stale
+		live.stopResp = &livev1.StopPublishResponse{Stale: true}
+		reqStale := httptest.NewRequest(http.MethodPost, "/api/v1/studio/rooms/room_studio/stop", strings.NewReader(`{"publishId":"pub-old"}`))
+		reqStale.Header.Set("Authorization", "Bearer "+ownerToken)
+		reqStale.Header.Set("Content-Type", "application/json")
+		recStale := httptest.NewRecorder()
+		srv.ServeHTTP(recStale, reqStale)
+		if recStale.Code != http.StatusConflict {
+			t.Fatalf("expected 409 Conflict, got %d body=%s", recStale.Code, recStale.Body.String())
+		}
+		live.stopResp = nil
+
+		// 400 on missing publishId
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/v1/studio/rooms/room_studio/stop", strings.NewReader(`{}`))
+		reqMissing.Header.Set("Authorization", "Bearer "+ownerToken)
+		reqMissing.Header.Set("Content-Type", "application/json")
+		recMissing := httptest.NewRecorder()
+		srv.ServeHTTP(recMissing, reqMissing)
+		if recMissing.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 BadRequest, got %d body=%s", recMissing.Code, recMissing.Body.String())
+		}
+
+		// 400 on > 1024 byte body
+		reqBig := httptest.NewRequest(http.MethodPost, "/api/v1/studio/rooms/room_studio/stop", strings.NewReader(`{"publishId":"`+strings.Repeat("a", 1100)+`"}`))
+		reqBig.Header.Set("Authorization", "Bearer "+ownerToken)
+		reqBig.Header.Set("Content-Type", "application/json")
+		recBig := httptest.NewRecorder()
+		srv.ServeHTTP(recBig, reqBig)
+		if recBig.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on oversized stop body, got %d body=%s", recBig.Code, recBig.Body.String())
 		}
 	})
 }

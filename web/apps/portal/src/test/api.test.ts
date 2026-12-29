@@ -437,3 +437,62 @@ test('PortalApiClient ensureLiveAbr posts to the on-demand ABR endpoint', async 
   assert.equal(calls[1]?.init?.method, 'POST');
   assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {});
 });
+
+test('PortalApiClient studioSnapshot, studioQuality and stopPublish normalize protojson int64 strings', async () => {
+  const fetchImpl: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/snapshot')) {
+      return jsonResponse({
+        roomId: 'room_s1',
+        status: 'ROOM_STATUS_LIVE',
+        publishId: 'pub_1',
+        stopping: false,
+        observedAt: '1700000000500',
+        activeMicUids: ['guest_a'],
+        media: 'active',
+        stream: {
+          app: 'live',
+          name: 'room_s1',
+          active: true,
+          clients: 5,
+          width: 1920,
+          height: 1080,
+          bitrateKbps: 4200,
+          audioCodec: 'AAC',
+          videoCodec: 'H264',
+          recvBytes: '987654321',
+          liveMs: '65432',
+        },
+      });
+    }
+    if (url.endsWith('/quality')) {
+      return jsonResponse({
+        sessions: 2,
+        errors: 1,
+        playMs: '9200',
+        stallMs: '800',
+        latestMs: '1700000000900',
+        source: 'memory',
+        starts: 2,
+        ttffSumMs: '640',
+        windowSeconds: 180,
+      });
+    }
+    return jsonResponse({ status: 'pending', pendingUntil: '1700000120' }, 202);
+  };
+  const client = new PortalApiClient({ baseUrl: 'http://bff.test', fetchImpl, timeoutMs: 2000 });
+
+  const snap = await client.studioSnapshot('room_s1');
+  assert.equal(snap.observedAt, 1_700_000_000_500);
+  assert.equal(snap.stream?.recvBytes, 987_654_321);
+  assert.equal(snap.stream?.liveMs, 65_432);
+  assert.deepEqual(snap.activeMicUids, ['guest_a']);
+
+  const quality = await client.studioQuality('room_s1');
+  assert.equal(quality.playMs + quality.stallMs, 10_000);
+  assert.equal(quality.ttffSumMs, 640);
+  assert.equal(quality.latestMs, 1_700_000_000_900);
+
+  const stopped = await client.stopPublish('room_s1', 'pub_1');
+  assert.deepEqual(stopped, { status: 'pending', pendingUntil: 1_700_000_120 });
+});

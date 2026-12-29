@@ -39,6 +39,11 @@ const (
 	BffWebService_ApproveLinkMic_FullMethodName          = "/bff.web.v1.BffWebService/ApproveLinkMic"
 	BffWebService_RejectLinkMic_FullMethodName           = "/bff.web.v1.BffWebService/RejectLinkMic"
 	BffWebService_JoinLinkMic_FullMethodName             = "/bff.web.v1.BffWebService/JoinLinkMic"
+	BffWebService_LeaveLinkMic_FullMethodName            = "/bff.web.v1.BffWebService/LeaveLinkMic"
+	BffWebService_EnsureLiveABR_FullMethodName           = "/bff.web.v1.BffWebService/EnsureLiveABR"
+	BffWebService_GetStudioSnapshot_FullMethodName       = "/bff.web.v1.BffWebService/GetStudioSnapshot"
+	BffWebService_GetStudioQuality_FullMethodName        = "/bff.web.v1.BffWebService/GetStudioQuality"
+	BffWebService_StopStudioPublish_FullMethodName       = "/bff.web.v1.BffWebService/StopStudioPublish"
 	BffWebService_StartPkBattle_FullMethodName           = "/bff.web.v1.BffWebService/StartPkBattle"
 	BffWebService_AcceptPkBattle_FullMethodName          = "/bff.web.v1.BffWebService/AcceptPkBattle"
 	BffWebService_EndPkBattle_FullMethodName             = "/bff.web.v1.BffWebService/EndPkBattle"
@@ -75,6 +80,11 @@ type BffWebServiceClient interface {
 	ApproveLinkMic(ctx context.Context, in *ApproveLinkMicRequest, opts ...grpc.CallOption) (*ApproveLinkMicResponse, error)
 	RejectLinkMic(ctx context.Context, in *RejectLinkMicRequest, opts ...grpc.CallOption) (*RejectLinkMicResponse, error)
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
+	LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRequest, opts ...grpc.CallOption) (*LeaveLinkMicResponse, error)
+	EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error)
+	GetStudioSnapshot(ctx context.Context, in *GetStudioSnapshotRequest, opts ...grpc.CallOption) (*GetStudioSnapshotResponse, error)
+	GetStudioQuality(ctx context.Context, in *GetStudioQualityRequest, opts ...grpc.CallOption) (*GetStudioQualityResponse, error)
+	StopStudioPublish(ctx context.Context, in *StopStudioPublishRequest, opts ...grpc.CallOption) (*StopStudioPublishResponse, error)
 	StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error)
 	AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...grpc.CallOption) (*AcceptPkBattleResponse, error)
 	EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...grpc.CallOption) (*EndPkBattleResponse, error)
@@ -295,6 +305,56 @@ func (c *bffWebServiceClient) JoinLinkMic(ctx context.Context, in *JoinLinkMicRe
 	return out, nil
 }
 
+func (c *bffWebServiceClient) LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRequest, opts ...grpc.CallOption) (*LeaveLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(LeaveLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_LeaveLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EnsureLiveABRResponse)
+	err := c.cc.Invoke(ctx, BffWebService_EnsureLiveABR_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) GetStudioSnapshot(ctx context.Context, in *GetStudioSnapshotRequest, opts ...grpc.CallOption) (*GetStudioSnapshotResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetStudioSnapshotResponse)
+	err := c.cc.Invoke(ctx, BffWebService_GetStudioSnapshot_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) GetStudioQuality(ctx context.Context, in *GetStudioQualityRequest, opts ...grpc.CallOption) (*GetStudioQualityResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetStudioQualityResponse)
+	err := c.cc.Invoke(ctx, BffWebService_GetStudioQuality_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) StopStudioPublish(ctx context.Context, in *StopStudioPublishRequest, opts ...grpc.CallOption) (*StopStudioPublishResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopStudioPublishResponse)
+	err := c.cc.Invoke(ctx, BffWebService_StopStudioPublish_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *bffWebServiceClient) StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(StartPkBattleResponse)
@@ -419,6 +479,11 @@ type BffWebServiceServer interface {
 	ApproveLinkMic(context.Context, *ApproveLinkMicRequest) (*ApproveLinkMicResponse, error)
 	RejectLinkMic(context.Context, *RejectLinkMicRequest) (*RejectLinkMicResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
+	LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error)
+	EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error)
+	GetStudioSnapshot(context.Context, *GetStudioSnapshotRequest) (*GetStudioSnapshotResponse, error)
+	GetStudioQuality(context.Context, *GetStudioQualityRequest) (*GetStudioQualityResponse, error)
+	StopStudioPublish(context.Context, *StopStudioPublishRequest) (*StopStudioPublishResponse, error)
 	StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error)
 	AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error)
 	EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error)
@@ -498,6 +563,21 @@ func (UnimplementedBffWebServiceServer) RejectLinkMic(context.Context, *RejectLi
 }
 func (UnimplementedBffWebServiceServer) JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method JoinLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method LeaveLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EnsureLiveABR not implemented")
+}
+func (UnimplementedBffWebServiceServer) GetStudioSnapshot(context.Context, *GetStudioSnapshotRequest) (*GetStudioSnapshotResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetStudioSnapshot not implemented")
+}
+func (UnimplementedBffWebServiceServer) GetStudioQuality(context.Context, *GetStudioQualityRequest) (*GetStudioQualityResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetStudioQuality not implemented")
+}
+func (UnimplementedBffWebServiceServer) StopStudioPublish(context.Context, *StopStudioPublishRequest) (*StopStudioPublishResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StopStudioPublish not implemented")
 }
 func (UnimplementedBffWebServiceServer) StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartPkBattle not implemented")
@@ -910,6 +990,96 @@ func _BffWebService_JoinLinkMic_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BffWebService_LeaveLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LeaveLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).LeaveLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_LeaveLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).LeaveLinkMic(ctx, req.(*LeaveLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_EnsureLiveABR_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnsureLiveABRRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).EnsureLiveABR(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_EnsureLiveABR_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).EnsureLiveABR(ctx, req.(*EnsureLiveABRRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_GetStudioSnapshot_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStudioSnapshotRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).GetStudioSnapshot(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_GetStudioSnapshot_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).GetStudioSnapshot(ctx, req.(*GetStudioSnapshotRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_GetStudioQuality_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStudioQualityRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).GetStudioQuality(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_GetStudioQuality_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).GetStudioQuality(ctx, req.(*GetStudioQualityRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_StopStudioPublish_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopStudioPublishRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).StopStudioPublish(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_StopStudioPublish_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).StopStudioPublish(ctx, req.(*StopStudioPublishRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _BffWebService_StartPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(StartPkBattleRequest)
 	if err := dec(in); err != nil {
@@ -1176,6 +1346,26 @@ var BffWebService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "JoinLinkMic",
 			Handler:    _BffWebService_JoinLinkMic_Handler,
+		},
+		{
+			MethodName: "LeaveLinkMic",
+			Handler:    _BffWebService_LeaveLinkMic_Handler,
+		},
+		{
+			MethodName: "EnsureLiveABR",
+			Handler:    _BffWebService_EnsureLiveABR_Handler,
+		},
+		{
+			MethodName: "GetStudioSnapshot",
+			Handler:    _BffWebService_GetStudioSnapshot_Handler,
+		},
+		{
+			MethodName: "GetStudioQuality",
+			Handler:    _BffWebService_GetStudioQuality_Handler,
+		},
+		{
+			MethodName: "StopStudioPublish",
+			Handler:    _BffWebService_StopStudioPublish_Handler,
 		},
 		{
 			MethodName: "StartPkBattle",

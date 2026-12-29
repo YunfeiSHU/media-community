@@ -150,16 +150,14 @@ function normalizeCheckpointParts(rawParts: unknown): UploadedPart[] {
     }
     const raw = item as {
       partNumber?: unknown;
-      part_number?: unknown;
       etag?: unknown;
       sizeBytes?: unknown;
-      size_bytes?: unknown;
     };
-    const partNumber = toInteger(raw.partNumber ?? raw.part_number, 0);
+    const partNumber = toInteger(raw.partNumber, 0);
     if (partNumber < 1) {
       continue;
     }
-    const sizeBytes = Math.max(0, toInteger(raw.sizeBytes ?? raw.size_bytes, 0));
+    const sizeBytes = Math.max(0, toInteger(raw.sizeBytes, 0));
     parts.push({
       partNumber,
       etag: normalizePartEtag(typeof raw.etag === 'string' ? raw.etag : ''),

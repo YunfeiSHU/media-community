@@ -26,15 +26,22 @@ func validateTranscodeWorkerConfig(temporalAddr string) error {
 	return nil
 }
 
-// buildWorkerServers wires only the supported production servers: the scratch
-// disk reaper plus the Temporal worker. The legacy 128-concurrency in-process
-// WorkerServer with MemoryResultReporter is intentionally not assembled.
-func buildWorkerServers(cfg data.VODPipelineConfig, temporalAddr, taskQueue string) ([]transport.Server, error) {
-	temporalAddr = strings.TrimSpace(temporalAddr)
+type workerWireConfig struct {
+	Pipeline     data.VODPipelineConfig
+	TemporalAddr string
+	TaskQueue    string
+}
+
+func provideScratchReaperServer(cfg workerWireConfig) *data.ScratchReaperServer {
+	return data.NewScratchReaperServer(cfg.Pipeline)
+}
+
+func provideTemporalWorkerServer(cfg workerWireConfig) (*data.TemporalWorkerServer, error) {
+	temporalAddr := strings.TrimSpace(cfg.TemporalAddr)
 	if err := validateTranscodeWorkerConfig(temporalAddr); err != nil {
 		return nil, err
 	}
-	taskQueue = strings.TrimSpace(taskQueue)
+	taskQueue := strings.TrimSpace(cfg.TaskQueue)
 	if taskQueue == "" {
 		taskQueue = biz.VodTranscodeTaskQueue
 	}
@@ -42,10 +49,22 @@ func buildWorkerServers(cfg data.VODPipelineConfig, temporalAddr, taskQueue stri
 	if err != nil {
 		return nil, fmt.Errorf("temporal worker init failed: %w", err)
 	}
-	return []transport.Server{
-		data.NewScratchReaperServer(cfg),
-		temporalWorker,
-	}, nil
+	return temporalWorker, nil
+}
+
+func provideWorkerTransportServers(reaper *data.ScratchReaperServer, temporal *data.TemporalWorkerServer) []transport.Server {
+	return []transport.Server{reaper, temporal}
+}
+
+// buildWorkerServers wires only the supported production servers: the scratch
+// disk reaper plus the Temporal worker. The legacy 128-concurrency in-process
+// WorkerServer with MemoryResultReporter is intentionally not assembled.
+func buildWorkerServers(cfg data.VODPipelineConfig, temporalAddr, taskQueue string) ([]transport.Server, error) {
+	return initWorkerServers(workerWireConfig{
+		Pipeline:     cfg,
+		TemporalAddr: temporalAddr,
+		TaskQueue:    taskQueue,
+	})
 }
 
 func main() {

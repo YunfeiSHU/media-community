@@ -8,7 +8,7 @@
 
 | 分层 | 标准选型 (GitHub / 产品) | 语言 / 形态 | 选型核心理由 |
 | :--- | :--- | :--- | :--- |
-| **业务微服务框架** | `go-kratos/kratos` | Go 1.22+ | B 站音视频业务沉淀；HTTP + gRPC 同源生成；原生 BBR 过载保护与完善中间件生态 |
+| **业务微服务框架** | `go-kratos/kratos` | Go 1.26+ | B 站音视频业务沉淀；HTTP + gRPC 同源生成；原生 BBR 过载保护与完善中间件生态 |
 | **API 入口网关** | `apache/apisix` (或 `openresty/openresty`) | Lua / Nginx | 高并发动态路由、CORS、JWT 预校验、限流与边缘鉴权 |
 | **常规直播源站** | `ossrs/srs` (SRS v5+) | C++ | 社区最活跃，开箱支持 RTMP / FLV / HLS / LL-HLS / SRT / WebRTC、DVR 录制与主备集群 |
 | **连麦 / PK SFU** | `livekit/livekit` + `livekit/egress` | Go | 现代开源 WebRTC 标杆；支持万人房、强类型 Go SDK 与云端合流转推 SRS |
@@ -22,8 +22,8 @@
 | **Web 播放器内核** | `shaka-project/shaka-player` + `xqq/mpegts.js` + `video-dev/hls.js` | TypeScript | 分别覆盖点播/DRM、PC 低延迟 FLV、H5/LL-HLS；需自研一层统一适配 SDK |
 | **Web 连麦 SDK** | `livekit/client-sdk-js` | TypeScript | 与 LiveKit 服务端无缝匹配 |
 | **数据库与缓存** | PostgreSQL 16 + Redis 7 Cluster | C | PG 保证强一致业务与账务，Redis 扛高频状态、限流与原子扣减 |
-| **消息队列与分析** | Apache Kafka (`twmb/franz-go`) + ClickHouse | JVM / C++ | Kafka 承接礼物/弹幕/QoE 高吞吐削峰；ClickHouse 支撑毫秒级 QoE 聚合分析 |
-| **配置与服务发现** | Nacos（或 Etcd）+ K8s DNS | Java / Go | 支持 CDN 权重、弹幕限流阈值运行期热更新 |
+| **消息队列与分析** | Apache Kafka (`segmentio/kafka-go`) + ClickHouse | Go / C++ | Kafka 承接礼物/弹幕/QoE 高吞吐削峰（当前 Go 侧采用纯 Go `segmentio/kafka-go` 驱动）；ClickHouse 支撑毫秒级 QoE 聚合分析 |
+| **配置与服务发现** | `pkg/config.HotConfigStore`（文件 / K8s ConfigMap 热加载）+ K8s DNS | Go / K8s | 支持 CDN 权重、弹幕限流、礼物价目表与灰度开关运行期热更新（预留 Nacos / Etcd 适配扩展点） |
 | **可观测性** | Prometheus + Grafana + Loki + OpenTelemetry | Go / 生态 | SRS / LiveKit / Centrifugo / Kratos 均原生暴露标准指标与 Trace |
 
 ---
@@ -34,8 +34,8 @@
 | :--- | :--- | :--- |
 | **Protobuf 管理** | `bufbuild/buf` + `kratos-cli` | 强制统一 Lint、破坏性变更检查并生成 Go 服务端代码；前端 TS Wire 类型采用三层隔离手写维护，并由 CI 脚本 `scripts/check-proto-ts-contract.mjs` 强制校验与 `.proto` 字段一致性 |
 | **依赖注入** | `google/wire` | Kratos 官方标配，编译期静态注入，禁止运行时反射容器 |
-| **数据库访问** | `gorm` + `sqlc` | `media-vod`/`live-ctrl` 常规 CRUD 用 `gorm`；`interact` 礼物流水/高频查询用 `sqlc` 保证极致性能与类型安全 |
-| **Kafka 客户端** | `twmb/franz-go` | 纯 Go、高吞吐、低 GC 压力，优于老旧的 `sarama` |
+| **数据库访问** | `jackc/pgx/v5`（手写参数化 SQL）+ `sqlc`（Schema 校验） | 全仓业务服务（`media-vod`、`live-ctrl`、`interact`、`drm-license`）统一基于 `pgx/v5` 原生连接池与显式事务/行锁编写参数化 SQL；[`sqlc.yaml`](../sqlc.yaml) 与 `pkg/db/sqlc` 仅用于迁移 Schema 与高频查询形状校验，暂未引入 `gorm` |
+| **Kafka 客户端** | `segmentio/kafka-go` | 纯 Go 实现，支持 `kafka.Writer` / `kafka.Reader` 与上下文超时透传（当前全仓事件发布与消费均使用该驱动；如需极致吞吐可在后续平滑迁移至 `twmb/franz-go`） |
 | **数据库迁移** | `golang-migrate/migrate` 或 `ariga/atlas` | 所有 Schema 变更必须版本化入库，禁止手动在生产库改表 |
 | **并发聚合** | `golang.org/x/sync/errgroup` | `bff-web` 聚合多下游 gRPC 必用，统一透传超时 Context |
 

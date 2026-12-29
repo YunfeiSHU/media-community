@@ -347,7 +347,7 @@ test('fallback live and VOD sessions provide three CDN providers', () => {
   assert.match(noDrmVod.watermark?.displayText ?? '', /UID/);
 });
 
-test('watch history adapters accept camelCase and snake_case payloads with safe defaults', () => {
+test('watch history adapters accept camelCase payloads with safe defaults', () => {
   const camel = normalizeWatchHistoryItem({
     userUid: 'u_1',
     videoId: 'vid_camel',
@@ -373,27 +373,27 @@ test('watch history adapters accept camelCase and snake_case payloads with safe 
     watchedAtUnix: 1_700_000_000,
   });
 
-  const snake = normalizeWatchHistoryItem({
-    user_uid: 'u_2',
-    video_id: 'vid_snake',
+  const numeric = normalizeWatchHistoryItem({
+    userUid: 'u_2',
+    videoId: 'vid_num',
     episode: 2,
-    position_sec: '30',
-    duration_sec: '100',
-    progress_percent: 30,
+    positionSec: 30,
+    durationSec: 100,
+    progressPercent: 30,
     completed: true,
-    title: '蛇形',
-    cover_path: '/vod-media/snake.jpg',
-    watched_at_unix: '1700000001',
+    title: '数字字段',
+    coverPath: '/vod-media/num.jpg',
+    watchedAtUnix: '1700000001',
   });
-  assert.equal(snake.userUid, 'u_2');
-  assert.equal(snake.videoId, 'vid_snake');
-  assert.equal(snake.episode, 2);
-  assert.equal(snake.positionSec, 30);
-  assert.equal(snake.durationSec, 100);
-  assert.equal(snake.progressPercent, 30);
-  assert.equal(snake.completed, true);
-  assert.equal(snake.coverPath, '/vod-media/snake.jpg');
-  assert.equal(snake.watchedAtUnix, 1_700_000_001);
+  assert.equal(numeric.userUid, 'u_2');
+  assert.equal(numeric.videoId, 'vid_num');
+  assert.equal(numeric.episode, 2);
+  assert.equal(numeric.positionSec, 30);
+  assert.equal(numeric.durationSec, 100);
+  assert.equal(numeric.progressPercent, 30);
+  assert.equal(numeric.completed, true);
+  assert.equal(numeric.coverPath, '/vod-media/num.jpg');
+  assert.equal(numeric.watchedAtUnix, 1_700_000_001);
 
   const fallback = normalizeWatchHistoryItem({});
   assert.equal(fallback.userUid, 'guest');
@@ -429,7 +429,7 @@ test('watch history adapters accept camelCase and snake_case payloads with safe 
   assert.equal(normalizeRecordWatchHistoryResponse({}).item, null);
 
   const list = normalizeListWatchHistoryResponse({
-    items: [{ videoId: 'a' }, { video_id: 'b' }, null as never],
+    items: [{ videoId: 'a' }, { videoId: 'b' }, null as never],
     page: { page: 2, pageSize: '10', total: '21' },
   });
   assert.deepEqual(
@@ -437,11 +437,11 @@ test('watch history adapters accept camelCase and snake_case payloads with safe 
     ['a', 'b'],
   );
   assert.deepEqual(list.page, { page: 2, pageSize: 10, total: 21 });
-  const snakePageList = normalizeListWatchHistoryResponse({
+  const partialPageList = normalizeListWatchHistoryResponse({
     items: [],
-    page: { page: '3', page_size: '5', total: 7 },
+    page: { page: '3', total: 7 },
   });
-  assert.deepEqual(snakePageList.page, { page: 3, pageSize: 5, total: 7 });
+  assert.deepEqual(partialPageList.page, { page: 3, pageSize: 20, total: 7 });
   const emptyList = normalizeListWatchHistoryResponse({});
   assert.deepEqual(emptyList.items, []);
   assert.deepEqual(emptyList.page, { page: 1, pageSize: 20, total: 0 });
@@ -449,11 +449,10 @@ test('watch history adapters accept camelCase and snake_case payloads with safe 
   assert.deepEqual(normalizeDeleteWatchHistoryResponse({ deleted: true }), { deleted: true });
   assert.deepEqual(normalizeDeleteWatchHistoryResponse({}), { deleted: false });
   assert.deepEqual(normalizeClearWatchHistoryResponse({ deletedCount: '5' }), { deletedCount: 5 });
-  assert.deepEqual(normalizeClearWatchHistoryResponse({ deleted_count: '3' }), { deletedCount: 3 });
   assert.deepEqual(normalizeClearWatchHistoryResponse({}), { deletedCount: 0 });
 });
 
-test('normalizeEnterLiveRoomResponse parses live ABR camelCase and snake_case fields', () => {
+test('normalizeEnterLiveRoomResponse parses live ABR camelCase fields with safe defaults', () => {
   const camel = normalizeEnterLiveRoomResponse({
     room: { roomId: 'room_abr', title: 'ABR Live', status: 'ROOM_STATUS_LIVE' },
     abrMasterHlsUrl: '/api/v1/live/rooms/room_abr/master.m3u8',
@@ -506,25 +505,25 @@ test('normalizeEnterLiveRoomResponse parses live ABR camelCase and snake_case fi
   });
   assert.equal(camel.abrProfiles?.[2]?.playlistPath, '');
 
-  const snake = normalizeEnterLiveRoomResponse({
+  const absoluteUrl = normalizeEnterLiveRoomResponse({
     room: { roomId: 'room_abr' },
-    abr_master_hls_url:
+    abrMasterHlsUrl:
       'http://127.0.0.1:18080/api/v1/live/rooms/room_abr/master.m3u8',
-    abr_mode: 'push_eager',
-    abr_profiles: [
+    abrMode: 'push_eager',
+    abrProfiles: [
       {
         quality: '480p',
         width: '854',
         height: '480',
-        bitrate_kbps: '1000',
+        bitrateKbps: '1000',
         codec: 'VIDEO_CODEC_H264',
-        playlist_path: '/srs-live/live/room_abr_480p.m3u8',
+        playlistPath: '/srs-live/live/room_abr_480p.m3u8',
       },
     ],
   });
-  assert.equal(snake.abrMasterHlsUrl, '/api/v1/live/rooms/room_abr/master.m3u8');
-  assert.equal(snake.abrMode, 'push_eager');
-  assert.deepEqual(snake.abrProfiles, [
+  assert.equal(absoluteUrl.abrMasterHlsUrl, '/api/v1/live/rooms/room_abr/master.m3u8');
+  assert.equal(absoluteUrl.abrMode, 'push_eager');
+  assert.deepEqual(absoluteUrl.abrProfiles, [
     {
       quality: '480p',
       width: 854,
@@ -548,7 +547,7 @@ test('fallback live session keeps ABR fields safely empty', () => {
   assert.equal(live.abrMode, '');
 });
 
-test('normalizeUploadSession supports multipart fields in camelCase and snake_case', () => {
+test('normalizeUploadSession supports multipart camelCase fields with safe defaults', () => {
   const camel = normalizeUploadSession({
     videoId: 'vod_mp',
     instantHit: false,
@@ -576,31 +575,6 @@ test('normalizeUploadSession supports multipart fields in camelCase and snake_ca
     { partNumber: 2, etag: 'etag-2', sizeBytes: 8_388_608 },
   ]);
 
-  const snake = normalizeUploadSession({
-    video_id: 'vod_mp_snake',
-    instant_hit: false,
-    upload_url: '',
-    raw_object_key: 'raw/owner/vod_mp_snake.mp4',
-    expires_at_unix: '1900000001',
-    upload_mode: 'multipart',
-    upload_id: 'up_2',
-    part_size_bytes: 5_242_880,
-    total_parts: 3,
-    resumed: true,
-    uploaded_parts: [{ part_number: '1', etag: '"etag-s1"', size_bytes: '5242880' }],
-  });
-  assert.equal(snake.videoId, 'vod_mp_snake');
-  assert.equal(snake.rawObjectKey, 'raw/owner/vod_mp_snake.mp4');
-  assert.equal(snake.expiresAtUnix, 1_900_000_001);
-  assert.equal(snake.uploadMode, 'multipart');
-  assert.equal(snake.uploadId, 'up_2');
-  assert.equal(snake.partSizeBytes, 5_242_880);
-  assert.equal(snake.totalParts, 3);
-  assert.equal(snake.resumed, true);
-  assert.deepEqual(snake.uploadedParts, [
-    { partNumber: 1, etag: 'etag-s1', sizeBytes: 5_242_880 },
-  ]);
-
   const legacy = normalizeUploadSession({ videoId: 'vod_legacy' });
   assert.equal(legacy.uploadMode, 'single');
   assert.equal(legacy.uploadId, '');
@@ -610,11 +584,11 @@ test('normalizeUploadSession supports multipart fields in camelCase and snake_ca
   assert.deepEqual(legacy.uploadedParts, []);
 });
 
-test('normalizeUploadedParts and part sign/list adapters normalize both wire styles', () => {
+test('normalizeUploadedParts and part sign/list adapters normalize camelCase payloads', () => {
   assert.deepEqual(
     normalizeUploadedParts([
       { partNumber: '3', etag: ' W/"e3" ', sizeBytes: '100' },
-      { part_number: 1, etag: '"e1"', size_bytes: 200 },
+      { partNumber: 1, etag: '"e1"', sizeBytes: 200 },
       null as never,
       { partNumber: 0, etag: 'bad' },
     ]),
@@ -631,9 +605,9 @@ test('normalizeUploadedParts and part sign/list adapters normalize both wire sty
       uploadId: 'up_1',
       parts: [
         {
-          part_number: 2,
-          upload_url: ' https://minio/part2 ',
-          expires_at_unix: '1900000002',
+          partNumber: 2,
+          uploadUrl: ' https://minio/part2 ',
+          expiresAtUnix: '1900000002',
         },
         { partNumber: 1, uploadUrl: 'https://minio/part1', expiresAtUnix: 1_900_000_001 },
         { partNumber: 3, uploadUrl: '' },
@@ -647,11 +621,11 @@ test('normalizeUploadedParts and part sign/list adapters normalize both wire sty
 
   assert.deepEqual(
     normalizeListVodUploadParts({
-      video_id: 'vod_1',
-      upload_id: 'up_1',
-      part_size_bytes: '8388608',
-      total_parts: 2,
-      parts: [{ part_number: 1, etag: '"e1"', size_bytes: '8388608' }],
+      videoId: 'vod_1',
+      uploadId: 'up_1',
+      partSizeBytes: '8388608',
+      totalParts: 2,
+      parts: [{ partNumber: 1, etag: '"e1"', sizeBytes: '8388608' }],
     }),
     [{ partNumber: 1, etag: 'e1', sizeBytes: 8_388_608 }],
   );

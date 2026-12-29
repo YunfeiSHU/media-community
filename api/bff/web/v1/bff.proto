@@ -273,6 +273,95 @@ message JoinLinkMicResponse {
   string rtc_token = 2;
 }
 
+message LeaveLinkMicRequest {
+  string room_id = 1;
+  string target_uid = 2;
+  bool mute_only = 3;
+}
+
+message LeaveLinkMicResponse {
+  live.v1.RoomStatus status = 1;
+  repeated string active_mic_uids = 2;
+}
+
+message LiveABRProfile {
+  string quality = 1;
+  int32 width = 2;
+  int32 height = 3;
+  int32 bitrate_kbps = 4;
+  string codec = 5;
+  string playlist_path = 6;
+}
+
+message EnsureLiveABRRequest {
+  string room_id = 1;
+  string quality = 2;
+}
+
+message EnsureLiveABRResponse {
+  string mode = 1;
+  bool transcoding_active = 2;
+  string srs_app = 3;
+  string master_stream = 4;
+  repeated string ready_qualities = 5;
+  repeated LiveABRProfile profiles = 6;
+}
+
+message StudioOriginStream {
+  string app = 1;
+  string name = 2;
+  bool active = 3;
+  int32 clients = 4;
+  int32 width = 5;
+  int32 height = 6;
+  int32 bitrate_kbps = 7;
+  string audio_codec = 8;
+  string video_codec = 9;
+  int64 recv_bytes = 10;
+  int64 live_ms = 11;
+}
+
+message GetStudioSnapshotRequest {
+  string room_id = 1;
+}
+
+message GetStudioSnapshotResponse {
+  string room_id = 1;
+  string status = 2;
+  string publish_id = 3;
+  bool stopping = 4;
+  int64 observed_at = 5;
+  repeated string active_mic_uids = 6;
+  string media = 7;
+  StudioOriginStream stream = 8;
+}
+
+message GetStudioQualityRequest {
+  string room_id = 1;
+}
+
+message GetStudioQualityResponse {
+  int32 sessions = 1;
+  int32 errors = 2;
+  int64 play_ms = 3;
+  int64 stall_ms = 4;
+  int64 latest_ms = 5;
+  string source = 6;
+  int32 starts = 7;
+  int64 ttff_sum_ms = 8;
+  int32 window_seconds = 9;
+}
+
+message StopStudioPublishRequest {
+  string room_id = 1;
+  string publish_id = 2;
+}
+
+message StopStudioPublishResponse {
+  string status = 1;
+  int64 pending_until = 2;
+}
+
 message SendDanmakuRequest {
   string room_id = 1;
   string content = 2;
@@ -468,6 +557,39 @@ service BffWebService {
   rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse) {
     option (google.api.http) = {
       post: "/api/v1/live/rooms/{room_id}/link-mic/join"
+      body: "*"
+    };
+  }
+
+  rpc LeaveLinkMic(LeaveLinkMicRequest) returns (LeaveLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/leave"
+      body: "*"
+    };
+  }
+
+  rpc EnsureLiveABR(EnsureLiveABRRequest) returns (EnsureLiveABRResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/abr/ensure"
+      body: "*"
+    };
+  }
+
+  rpc GetStudioSnapshot(GetStudioSnapshotRequest) returns (GetStudioSnapshotResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/studio/rooms/{room_id}/snapshot"
+    };
+  }
+
+  rpc GetStudioQuality(GetStudioQualityRequest) returns (GetStudioQualityResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/studio/rooms/{room_id}/quality"
+    };
+  }
+
+  rpc StopStudioPublish(StopStudioPublishRequest) returns (StopStudioPublishResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/studio/rooms/{room_id}/stop"
       body: "*"
     };
   }

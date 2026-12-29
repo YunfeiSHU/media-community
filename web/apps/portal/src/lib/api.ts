@@ -19,9 +19,12 @@ import type {
   RawEnsureLiveAbrResponse,
   RawGetActivePkSessionResponse,
   RawGetRoomContributionsResponse,
+  RawGetStudioQualityResponse,
+  RawGetStudioSnapshotResponse,
   RawGetVodPlaybackResponse,
   RawGetWalletBalanceResponse,
   RawJoinLinkMicResponse,
+  RawLeaveLinkMicResponse,
   RawListLinkMicApplicationsResponse,
   RawListVodUploadPartsResponse,
   RawListVodWatchHistoryResponse,
@@ -37,8 +40,10 @@ import type {
   RawStartLinkMicResponse,
   RawStartPkBattleResponse,
   RawStopLinkMicResponse,
+  RawStopStudioPublishResponse,
   UploadedPart,
 } from './types.ts';
+import { parseInt64 } from './format.ts';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -619,7 +624,7 @@ export class PortalApiClient {
       payload.muteOnly = true;
     }
     const headers = linkMicGuestHeaders(body.guestId);
-    const raw = await this.request<Partial<LeaveLinkMicResponse>>(
+    const raw = await this.request<RawLeaveLinkMicResponse>(
       `/api/v1/live/rooms/${encodeURIComponent(roomId)}/link-mic/leave`,
       {
         method: 'POST',
@@ -628,7 +633,7 @@ export class PortalApiClient {
       },
     );
     return {
-      status: typeof raw?.status === 'string' ? raw.status : '',
+      status: typeof raw?.status === 'string' ? raw.status : String(raw?.status ?? ''),
       activeMicUids: Array.isArray(raw?.activeMicUids)
         ? raw.activeMicUids.filter(
             (item): item is string => typeof item === 'string',
@@ -720,23 +725,74 @@ export class PortalApiClient {
     );
   }
 
-  stopPublish(id: string, publishId: string) {
-    return this.request<{ status: 'pending'; pendingUntil: number }>(
+  async stopPublish(id: string, publishId: string): Promise<{ status: 'pending'; pendingUntil: number }> {
+    const raw = await this.request<RawStopStudioPublishResponse>(
       '/api/v1/studio/rooms/' + encodeURIComponent(id) + '/stop',
       { method: 'POST', body: JSON.stringify({ publishId }) },
     );
+    return {
+      status: (raw.status === 'pending' ? 'pending' : 'pending') as 'pending',
+      pendingUntil: parseInt64(raw.pendingUntil, 0),
+    };
   }
 
-  studioSnapshot(id: string) {
-    return this.request<{
-      roomId: string; status: string; publishId?: string; stopping?: boolean; observedAt: number; activeMicUids: string[];
-      media: 'active' | 'offline' | 'unknown';
-      stream: Omit<import('./srsStreams.ts').SrsActiveStream, 'url' | 'roomId'> | null;
-    }>('/api/v1/studio/rooms/' + encodeURIComponent(id) + '/snapshot');
+  async studioSnapshot(id: string): Promise<{
+    roomId: string;
+    status: string;
+    publishId?: string;
+    stopping?: boolean;
+    observedAt: number;
+    activeMicUids: string[];
+    media: 'active' | 'offline' | 'unknown';
+    stream: Omit<import('./srsStreams.ts').SrsActiveStream, 'url' | 'roomId'> | null;
+  }> {
+    const raw = await this.request<RawGetStudioSnapshotResponse>(
+      '/api/v1/studio/rooms/' + encodeURIComponent(id) + '/snapshot',
+    );
+    const media =
+      raw.media === 'active' || raw.media === 'offline' ? raw.media : 'unknown';
+    return {
+      roomId: typeof raw.roomId === 'string' ? raw.roomId : '',
+      status: typeof raw.status === 'string' ? raw.status : '',
+      publishId: typeof raw.publishId === 'string' ? raw.publishId : '',
+      stopping: raw.stopping === true,
+      observedAt: parseInt64(raw.observedAt, 0),
+      activeMicUids: Array.isArray(raw.activeMicUids)
+        ? raw.activeMicUids.filter((item): item is string => typeof item === 'string')
+        : [],
+      media,
+      stream: raw.stream
+        ? {
+            app: typeof raw.stream.app === 'string' ? raw.stream.app : 'live',
+            name: typeof raw.stream.name === 'string' ? raw.stream.name : '',
+            active: raw.stream.active === true,
+            clients: parseInt64(raw.stream.clients, 0),
+            width: parseInt64(raw.stream.width, 0),
+            height: parseInt64(raw.stream.height, 0),
+            bitrateKbps: parseInt64(raw.stream.bitrateKbps, 0),
+            audioCodec: typeof raw.stream.audioCodec === 'string' ? raw.stream.audioCodec : '',
+            videoCodec: typeof raw.stream.videoCodec === 'string' ? raw.stream.videoCodec : '',
+            recvBytes: parseInt64(raw.stream.recvBytes, 0),
+            liveMs: parseInt64(raw.stream.liveMs, 0),
+          }
+        : null,
+    };
   }
 
-  studioQuality(id: string) {
-    return this.request<RoomQuality>('/api/v1/studio/rooms/' + encodeURIComponent(id) + '/quality');
+  async studioQuality(id: string): Promise<RoomQuality> {
+    const raw = await this.request<RawGetStudioQualityResponse>(
+      '/api/v1/studio/rooms/' + encodeURIComponent(id) + '/quality',
+    );
+    return {
+      sessions: parseInt64(raw.sessions, 0),
+      errors: parseInt64(raw.errors, 0),
+      starts: parseInt64(raw.starts, 0),
+      ttffSumMs: parseInt64(raw.ttffSumMs, 0),
+      latestMs: parseInt64(raw.latestMs, 0),
+      playMs: parseInt64(raw.playMs, 0),
+      stallMs: parseInt64(raw.stallMs, 0),
+      source: raw.source === 'clickhouse' ? 'clickhouse' : 'memory',
+    };
   }
 
   async reportQoe(events: QoeReportEvent[]): Promise<RawQoeReportResponse> {

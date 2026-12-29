@@ -60,11 +60,8 @@ export interface RawEnterLiveRoomResponse {
   ws?: RawWsToken | null;
   degradedModules?: string[];
   abrMasterHlsUrl?: string;
-  abr_master_hls_url?: string;
   abrProfiles?: RawMediaProfile[];
-  abr_profiles?: RawMediaProfile[];
   abrMode?: string;
-  abr_mode?: string;
   activePk?: RawPkSession | null;
 }
 
@@ -135,13 +132,69 @@ export interface RawGetActivePkSessionResponse {
   session?: RawPkSession | null;
 }
 
+export interface RawLiveAbrProfile {
+  quality?: string;
+  width?: number | string;
+  height?: number | string;
+  bitrateKbps?: number | string;
+  codec?: string;
+  playlistPath?: string;
+}
+
 export interface RawEnsureLiveAbrResponse {
   mode?: string;
   transcodingActive?: boolean;
   srsApp?: string;
   masterStream?: string;
   readyQualities?: string[];
-  profiles?: RawMediaProfile[];
+  profiles?: RawLiveAbrProfile[];
+}
+
+export interface RawStudioOriginStream {
+  app?: string;
+  name?: string;
+  active?: boolean;
+  clients?: number | string;
+  width?: number | string;
+  height?: number | string;
+  bitrateKbps?: number | string;
+  audioCodec?: string;
+  videoCodec?: string;
+  recvBytes?: Int64Like;
+  liveMs?: Int64Like;
+}
+
+export interface RawGetStudioSnapshotResponse {
+  roomId?: string;
+  status?: string;
+  publishId?: string;
+  stopping?: boolean;
+  observedAt?: Int64Like;
+  activeMicUids?: string[];
+  media?: string;
+  stream?: RawStudioOriginStream | null;
+}
+
+export interface RawGetStudioQualityResponse {
+  sessions?: number | string;
+  errors?: number | string;
+  playMs?: Int64Like;
+  stallMs?: Int64Like;
+  latestMs?: Int64Like;
+  source?: string;
+  starts?: number | string;
+  ttffSumMs?: Int64Like;
+  windowSeconds?: number | string;
+}
+
+export interface RawStopStudioPublishResponse {
+  status?: string;
+  pendingUntil?: Int64Like;
+}
+
+export interface RawLeaveLinkMicResponse {
+  status?: string | number;
+  activeMicUids?: string[];
 }
 
 export interface RawMediaProfile {
@@ -149,10 +202,8 @@ export interface RawMediaProfile {
   width?: number | string;
   height?: number | string;
   bitrateKbps?: number | string;
-  bitrate_kbps?: number | string;
   codec?: string | number;
   playlistPath?: string;
-  playlist_path?: string;
 }
 
 export interface RawVideoAsset {
@@ -208,22 +259,15 @@ export interface RawListVodVideosResponse {
 
 export interface RawWatchHistoryItem {
   userUid?: string;
-  user_uid?: string;
   videoId?: string;
-  video_id?: string;
   episode?: number | string;
   positionSec?: number | string;
-  position_sec?: number | string;
   durationSec?: number | string;
-  duration_sec?: number | string;
   progressPercent?: number | string;
-  progress_percent?: number | string;
   completed?: boolean;
   title?: string;
   coverPath?: string;
-  cover_path?: string;
   watchedAtUnix?: Int64Like;
-  watched_at_unix?: Int64Like;
 }
 
 export interface RawRecordVodWatchHistoryResponse {
@@ -235,7 +279,6 @@ export interface RawListVodWatchHistoryResponse {
   page?: {
     page?: number | string;
     pageSize?: number | string;
-    page_size?: number | string;
     total?: Int64Like;
   };
 }
@@ -246,69 +289,46 @@ export interface RawDeleteVodWatchHistoryResponse {
 
 export interface RawClearVodWatchHistoryResponse {
   deletedCount?: Int64Like;
-  deleted_count?: Int64Like;
 }
 
 export interface RawUploadedPart {
   partNumber?: number | string;
-  part_number?: number | string;
   etag?: string;
   sizeBytes?: Int64Like;
-  size_bytes?: Int64Like;
 }
 
 export interface RawSignedUploadPart {
   partNumber?: number | string;
-  part_number?: number | string;
   uploadUrl?: string;
-  upload_url?: string;
   expiresAtUnix?: Int64Like;
-  expires_at_unix?: Int64Like;
 }
 
 export interface RawCreateVodUploadResponse {
   videoId?: string;
-  video_id?: string;
   instantHit?: boolean;
-  instant_hit?: boolean;
   uploadUrl?: string;
-  upload_url?: string;
   tusEndpoint?: string;
-  tus_endpoint?: string;
   rawObjectKey?: string;
-  raw_object_key?: string;
   expiresAtUnix?: Int64Like;
-  expires_at_unix?: Int64Like;
   uploadMode?: string;
-  upload_mode?: string;
   uploadId?: string;
-  upload_id?: string;
   partSizeBytes?: Int64Like;
-  part_size_bytes?: Int64Like;
   totalParts?: Int64Like;
-  total_parts?: Int64Like;
   resumed?: boolean;
   uploadedParts?: RawUploadedPart[];
-  uploaded_parts?: RawUploadedPart[];
 }
 
 export interface RawSignVodUploadPartsResponse {
   videoId?: string;
-  video_id?: string;
   uploadId?: string;
-  upload_id?: string;
   parts?: RawSignedUploadPart[];
 }
 
 export interface RawListVodUploadPartsResponse {
   videoId?: string;
-  video_id?: string;
   uploadId?: string;
-  upload_id?: string;
   partSizeBytes?: Int64Like;
-  part_size_bytes?: Int64Like;
   totalParts?: Int64Like;
-  total_parts?: Int64Like;
   parts?: RawUploadedPart[];
 }
 
