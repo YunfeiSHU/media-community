@@ -130,11 +130,12 @@ func createLiveRoom(t *testing.T, uc *biz.LiveUsecase, anchorUID string, maxSlot
 	return rm
 }
 
-func startLinkMic(t *testing.T, uc *biz.LiveUsecase, room *livev1.LiveRoom) *livev1.StartLinkMicResponse {
+func startLinkMic(t *testing.T, uc *biz.LiveUsecase, room *livev1.LiveRoom, guestUIDs ...string) *livev1.StartLinkMicResponse {
 	t.Helper()
 	resp, err := uc.StartLinkMic(context.Background(), &livev1.StartLinkMicRequest{
 		RoomId:      room.GetRoomId(),
 		OperatorUid: room.GetAnchorUid(),
+		GuestUids:   guestUIDs,
 		Layout:      "grid",
 	})
 	if err != nil {
@@ -245,7 +246,7 @@ func TestJoinLinkMicCapacityAndIdempotency(t *testing.T) {
 	ctx := context.Background()
 	uc, _, _ := newLinkMicUsecase()
 	rm := createLiveRoom(t, uc, "anchor-1", 2)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1", "guest-2", "guest-3")
 
 	_, err := uc.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
 		RoomId:  "missing-room",
@@ -311,24 +312,60 @@ func TestJoinLinkMicCapacityAndIdempotency(t *testing.T) {
 	}
 }
 
-func TestJoinLinkMicAllowedWhileLive(t *testing.T) {
+func TestJoinLinkMicForbiddenBeforeStartAndWithoutApproval(t *testing.T) {
 	ctx := context.Background()
 	uc, _, rtc := newLinkMicUsecase()
-	rm := createLiveRoom(t, uc, "anchor-1", 1)
+	rm := createLiveRoom(t, uc, "anchor-1", 2)
 
-	resp := joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
-	if resp.GetLivekitRoomName() == "" || resp.GetRtcToken() == "" {
-		t.Fatalf("unexpected join response: %+v", resp)
-	}
-	stored, _ := uc.GetRoom(ctx, rm.GetRoomId())
-	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
-		t.Fatalf("join while LIVE should keep LIVE status, got %v", stored.GetStatus())
-	}
-	if len(stored.GetActiveMicUids()) != 1 || stored.GetActiveMicUids()[0] != "guest-1" {
-		t.Fatalf("unexpected active mics: %v", stored.GetActiveMicUids())
+	// Before anchor calls StartLinkMic, any guest join must be rejected with FORBIDDEN.
+	_, err := uc.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
+		RoomId:  rm.GetRoomId(),
+		UserUid: "guest-1",
+	})
+	if !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("expected FORBIDDEN before StartLinkMic, got %v", err)
 	}
 	if len(rtc.egressReqs) != 0 {
 		t.Fatalf("JoinLinkMic must not start egress")
+	}
+
+	// After StartLinkMic, unapproved guest is still rejected with FORBIDDEN.
+	startLinkMic(t, uc, rm)
+	_, err = uc.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
+		RoomId:  rm.GetRoomId(),
+		UserUid: "guest-unapproved",
+	})
+	if !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("expected FORBIDDEN for unapproved guest, got %v", err)
+	}
+
+	// Applying alone (PENDING) is still rejected until anchor approves.
+	if _, err := uc.ApplyLinkMic(ctx, &livev1.ApplyLinkMicRequest{
+		RoomId:       rm.GetRoomId(),
+		ApplicantUid: "guest-1",
+	}); err != nil {
+		t.Fatalf("ApplyLinkMic failed: %v", err)
+	}
+	_, err = uc.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
+		RoomId:  rm.GetRoomId(),
+		UserUid: "guest-1",
+	})
+	if !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("expected FORBIDDEN for pending guest, got %v", err)
+	}
+
+	// Once approved by anchor, JoinLinkMic succeeds.
+	if _, err := uc.DecideLinkMicApplication(ctx, &livev1.DecideLinkMicApplicationRequest{
+		RoomId:       rm.GetRoomId(),
+		OperatorUid:  "anchor-1",
+		ApplicantUid: "guest-1",
+		Approve:      true,
+	}); err != nil {
+		t.Fatalf("approve failed: %v", err)
+	}
+	resp := joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
+	if resp.GetLivekitRoomName() == "" || resp.GetRtcToken() == "" {
+		t.Fatalf("unexpected join response: %+v", resp)
 	}
 }
 
@@ -336,7 +373,7 @@ func TestLeaveLinkMicMuteAndStopEgress(t *testing.T) {
 	ctx := context.Background()
 	uc, _, rtc := newLinkMicUsecase()
 	rm := createLiveRoom(t, uc, "anchor-1", 3)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1", "guest-2")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-2")
 
@@ -408,7 +445,7 @@ func TestLeaveLinkMicSelfLeave(t *testing.T) {
 	ctx := context.Background()
 	uc, _, rtc := newLinkMicUsecase()
 	rm := createLiveRoom(t, uc, "anchor-1", 2)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
 
 	resp, err := uc.LeaveLinkMic(ctx, &livev1.LeaveLinkMicRequest{
@@ -433,7 +470,7 @@ func TestOnLiveKitWebhookSync(t *testing.T) {
 	ctx := context.Background()
 	uc, repo, _ := newLinkMicUsecase()
 	rm := createLiveRoom(t, uc, "anchor-1", 3)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1", "guest-2")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-2")
 
@@ -506,7 +543,7 @@ func TestLeaveLinkMic_StopEgressFailureKeepsEgressAndLinkMic(t *testing.T) {
 	rtc := &stopEgressFailRTC{stubRTC: &stubRTC{}, err: errors.New("livekit stop egress failed")}
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
 	rm := createLiveRoom(t, uc, "anchor-1", 2)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
 
 	_, err := uc.LeaveLinkMic(ctx, &livev1.LeaveLinkMicRequest{
@@ -535,7 +572,7 @@ func TestOnLiveKitWebhook_LastParticipantLeftStopsEgress(t *testing.T) {
 	ctx := context.Background()
 	uc, _, rtc := newLinkMicUsecase()
 	rm := createLiveRoom(t, uc, "anchor-1", 2)
-	start := startLinkMic(t, uc, rm)
+	start := startLinkMic(t, uc, rm, "guest-1")
 	joinLinkMic(t, uc, rm.GetRoomId(), "guest-1")
 
 	resp, err := uc.OnLiveKitWebhook(ctx, &livev1.OnLiveKitWebhookRequest{

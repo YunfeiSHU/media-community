@@ -51,12 +51,48 @@ func (s *LiveService) StartLinkMic(ctx context.Context, req *livev1.StartLinkMic
 	return s.uc.StartLinkMic(ctx, req)
 }
 
+func (s *LiveService) StopLinkMic(ctx context.Context, req *livev1.StopLinkMicRequest) (*livev1.StopLinkMicResponse, error) {
+	return s.uc.StopLinkMic(ctx, req)
+}
+
+func (s *LiveService) ApplyLinkMic(ctx context.Context, req *livev1.ApplyLinkMicRequest) (*livev1.ApplyLinkMicResponse, error) {
+	return s.uc.ApplyLinkMic(ctx, req)
+}
+
+func (s *LiveService) ListLinkMicApplications(ctx context.Context, req *livev1.ListLinkMicApplicationsRequest) (*livev1.ListLinkMicApplicationsResponse, error) {
+	return s.uc.ListLinkMicApplications(ctx, req)
+}
+
+func (s *LiveService) DecideLinkMicApplication(ctx context.Context, req *livev1.DecideLinkMicApplicationRequest) (*livev1.DecideLinkMicApplicationResponse, error) {
+	return s.uc.DecideLinkMicApplication(ctx, req)
+}
+
 func (s *LiveService) JoinLinkMic(ctx context.Context, req *livev1.JoinLinkMicRequest) (*livev1.JoinLinkMicResponse, error) {
 	return s.uc.JoinLinkMic(ctx, req)
 }
 
 func (s *LiveService) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMicRequest) (*livev1.LeaveLinkMicResponse, error) {
 	return s.uc.LeaveLinkMic(ctx, req)
+}
+
+func (s *LiveService) StartPkBattle(ctx context.Context, req *livev1.StartPkBattleRequest) (*livev1.StartPkBattleResponse, error) {
+	return s.uc.StartPkBattle(ctx, req)
+}
+
+func (s *LiveService) AcceptPkBattle(ctx context.Context, req *livev1.AcceptPkBattleRequest) (*livev1.AcceptPkBattleResponse, error) {
+	return s.uc.AcceptPkBattle(ctx, req)
+}
+
+func (s *LiveService) EndPkBattle(ctx context.Context, req *livev1.EndPkBattleRequest) (*livev1.EndPkBattleResponse, error) {
+	return s.uc.EndPkBattle(ctx, req)
+}
+
+func (s *LiveService) GetActivePkSession(ctx context.Context, req *livev1.GetActivePkSessionRequest) (*livev1.GetActivePkSessionResponse, error) {
+	return s.uc.GetActivePkSession(ctx, req)
+}
+
+func (s *LiveService) AddPkScore(ctx context.Context, req *livev1.AddPkScoreRequest) (*livev1.AddPkScoreResponse, error) {
+	return s.uc.AddPkScore(ctx, req)
 }
 
 func (s *LiveService) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveKitWebhookRequest) (*livev1.OnLiveKitWebhookResponse, error) {

@@ -36,6 +36,9 @@ export interface RawLiveRoom {
   startedAtUnix?: Int64Like;
   publishId?: string;
   stopPendingUntil?: Int64Like;
+  linkmicEnabled?: boolean;
+  mixSrsStream?: string;
+  linkmicLayout?: string;
 }
 
 export interface RawCreateLiveRoomResponse {
@@ -62,6 +65,74 @@ export interface RawEnterLiveRoomResponse {
   abr_profiles?: RawMediaProfile[];
   abrMode?: string;
   abr_mode?: string;
+  activePk?: RawPkSession | null;
+}
+
+export interface RawLinkMicApplication {
+  applicationId?: string;
+  roomId?: string;
+  applicantUid?: string;
+  status?: string | number;
+  createdAtUnix?: Int64Like;
+  decidedAtUnix?: Int64Like;
+}
+
+export interface RawPkSession {
+  pkId?: string;
+  homeRoomId?: string;
+  awayRoomId?: string;
+  homeAnchorUid?: string;
+  awayAnchorUid?: string;
+  status?: string | number;
+  durationSec?: number | string;
+  startedAtUnix?: Int64Like;
+  endsAtUnix?: Int64Like;
+  homeScoreCents?: Int64Like;
+  awayScoreCents?: Int64Like;
+}
+
+export interface RawStartLinkMicResponse {
+  livekitRoomName?: string;
+  egressId?: string;
+  anchorRtcToken?: string;
+  mixSrsStream?: string;
+}
+
+export interface RawStopLinkMicResponse {
+  status?: string | number;
+  stoppedEgressId?: string;
+}
+
+export interface RawApplyLinkMicResponse {
+  application?: RawLinkMicApplication;
+}
+
+export interface RawListLinkMicApplicationsResponse {
+  applications?: RawLinkMicApplication[];
+}
+
+export interface RawApproveLinkMicResponse {
+  application?: RawLinkMicApplication;
+}
+
+export interface RawRejectLinkMicResponse {
+  application?: RawLinkMicApplication;
+}
+
+export interface RawStartPkBattleResponse {
+  session?: RawPkSession;
+}
+
+export interface RawAcceptPkBattleResponse {
+  session?: RawPkSession;
+}
+
+export interface RawEndPkBattleResponse {
+  session?: RawPkSession;
+}
+
+export interface RawGetActivePkSessionResponse {
+  session?: RawPkSession | null;
 }
 
 export interface RawEnsureLiveAbrResponse {
@@ -266,6 +337,7 @@ export interface RawSendGiftResponse {
   ledgerId?: string;
   remainingBalanceCents?: Int64Like;
   deduplicated?: boolean;
+  totalCents?: Int64Like;
 }
 
 export interface RawSendLikeResponse {

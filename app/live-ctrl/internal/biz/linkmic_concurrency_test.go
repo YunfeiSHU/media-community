@@ -32,6 +32,12 @@ func TestJoinLinkMic_TokenFailureRollsBackNewSlotButKeepsExistingSlot(t *testing
 	rtc := &failingTokenRTC{stubRTC: &stubRTC{}, err: errors.New("livekit unavailable")}
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
 	rm := createLiveRoom(t, uc, "anchor-1", 2)
+	if _, err := repo.SetRoomLinkMicState(ctx, rm.GetRoomId(), "lk_"+rm.GetRoomId(), "EG_rollback", "grid", ""); err != nil {
+		t.Fatalf("SetRoomLinkMicState failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, rm.GetRoomId(), []string{"guest-rollback"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests failed: %v", err)
+	}
 
 	if _, err := uc.JoinLinkMic(ctx, &livev1.JoinLinkMicRequest{
 		RoomId:  rm.GetRoomId(),
@@ -46,7 +52,7 @@ func TestJoinLinkMic_TokenFailureRollsBackNewSlotButKeepsExistingSlot(t *testing
 
 	existingRoom := &livev1.LiveRoom{
 		RoomId: "room_existing_slot", AnchorUid: "anchor-1", Title: "existing", StreamKey: "sk_existing",
-		Status: livev1.RoomStatus_ROOM_STATUS_LIVE, SrsApp: "live", SrsStream: "room_existing_slot",
+		Status: livev1.RoomStatus_ROOM_STATUS_LINK_MIC, LinkmicEnabled: true, SrsApp: "live", SrsStream: "room_existing_slot",
 		MaxMicSlots: 2, ActiveMicUids: []string{"guest-already"},
 	}
 	if err := repo.CreateRoom(ctx, existingRoom); err != nil {
@@ -72,6 +78,14 @@ func TestJoinLinkMic_Concurrent20GuestsOneSlot(t *testing.T) {
 	rm := createLiveRoom(t, uc, "anchor-1", 1)
 
 	const guests = 20
+	guestUIDs := make([]string, guests)
+	for i := 0; i < guests; i++ {
+		guestUIDs[i] = fmt.Sprintf("guest-%02d", i)
+	}
+	startLinkMic(t, uc, rm, guestUIDs...)
+	rtc.mu.Lock()
+	rtc.issued = nil
+	rtc.mu.Unlock()
 	start := make(chan struct{})
 	results := make([]error, guests)
 	var wg sync.WaitGroup
@@ -163,7 +177,7 @@ func TestJoinLinkMic_RacyReadWriteWindowStubDoesNotOversell(t *testing.T) {
 	}
 	room := &livev1.LiveRoom{
 		RoomId: "room_racy", AnchorUid: "anchor-1", Title: "racy", StreamKey: "sk_racy",
-		Status: livev1.RoomStatus_ROOM_STATUS_LIVE, SrsApp: "live", SrsStream: "room_racy",
+		Status: livev1.RoomStatus_ROOM_STATUS_LINK_MIC, LinkmicEnabled: true, SrsApp: "live", SrsStream: "room_racy",
 		MaxMicSlots: 1,
 	}
 	if err := repo.CreateRoom(ctx, room); err != nil {
@@ -172,6 +186,13 @@ func TestJoinLinkMic_RacyReadWriteWindowStubDoesNotOversell(t *testing.T) {
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), &stubRTC{})
 
 	const guests = 20
+	guestUIDs := make([]string, guests)
+	for i := 0; i < guests; i++ {
+		guestUIDs[i] = fmt.Sprintf("racy-guest-%02d", i)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, room.GetRoomId(), guestUIDs); err != nil {
+		t.Fatalf("ApproveLinkMicGuests failed: %v", err)
+	}
 	start := make(chan struct{})
 	results := make([]error, guests)
 	var wg sync.WaitGroup
@@ -224,25 +245,35 @@ func TestLinkMic_ConcurrentInterleavedJoinLeave100Rounds(t *testing.T) {
 	repo := data.NewMemoryLiveRepo()
 	rtc := &stubRTC{}
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
-	const maxSlots = 3
+	const maxSlots = 4
 	room := &livev1.LiveRoom{
 		RoomId: "room_rounds", AnchorUid: "anchor-1", Title: "100 rounds", StreamKey: "sk_rounds",
-		Status: livev1.RoomStatus_ROOM_STATUS_LIVE, SrsApp: "live", SrsStream: "room_rounds",
-		MaxMicSlots: maxSlots,
+		Status: livev1.RoomStatus_ROOM_STATUS_LINK_MIC, LinkmicEnabled: true, SrsApp: "live", SrsStream: "room_rounds",
+		MaxMicSlots: maxSlots, ActiveMicUids: []string{"anchor-1"},
 	}
 	if err := repo.CreateRoom(ctx, room); err != nil {
 		t.Fatalf("CreateRoom failed: %v", err)
 	}
 
-	model := map[string]bool{}
+	model := map[string]bool{"anchor-1": true}
 	for round := 0; round < 100; round++ {
 		oldActive := make([]string, 0, len(model))
 		for uid := range model {
+			if uid == "anchor-1" {
+				continue
+			}
 			oldActive = append(oldActive, uid)
 		}
 		sort.Strings(oldActive)
 
 		const joinAttempts = maxSlots + 2
+		roundGuests := make([]string, joinAttempts)
+		for i := 0; i < joinAttempts; i++ {
+			roundGuests[i] = fmt.Sprintf("r%03d-g%02d", round, i)
+		}
+		if err := repo.ApproveLinkMicGuests(ctx, room.GetRoomId(), roundGuests); err != nil {
+			t.Fatalf("round %d ApproveLinkMicGuests failed: %v", round, err)
+		}
 		var (
 			mu  sync.Mutex
 			log []string
@@ -368,6 +399,12 @@ func TestStartLinkMic_PreservesConcurrentJoinLinkMic(t *testing.T) {
 	}
 	uc := biz.NewLiveUsecase(repo, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
 	rm := createLiveRoom(t, uc, "anchor-1", 4)
+	if _, err := repo.SetRoomLinkMicState(ctx, rm.GetRoomId(), "lk_"+rm.GetRoomId(), "", "grid", ""); err != nil {
+		t.Fatalf("SetRoomLinkMicState failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, rm.GetRoomId(), []string{"guest-concurrent"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests failed: %v", err)
+	}
 
 	type startResult struct {
 		resp *livev1.StartLinkMicResponse
@@ -472,7 +509,7 @@ func TestOnSrsPublish_ConcurrentLeaveOrEgressEndedDoesNotWriteStaleState(t *test
 			rtc := &stubRTC{}
 			setupUC := biz.NewLiveUsecase(base, &stubVodTrigger{}, data.NewSRSStreamController(), rtc)
 			rm := createLiveRoom(t, setupUC, "anchor-1", 2)
-			start := startLinkMic(t, setupUC, rm)
+			start := startLinkMic(t, setupUC, rm, "guest-1")
 			joinLinkMic(t, setupUC, rm.GetRoomId(), "guest-1")
 
 			paused := &snapshotPauseRepo{

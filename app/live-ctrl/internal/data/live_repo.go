@@ -2,6 +2,9 @@ package data
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -21,23 +24,35 @@ import (
 
 // MemoryLiveRepo stores room state and DVR records in memory for local dev & tests.
 type MemoryLiveRepo struct {
-	mu          sync.RWMutex
-	rooms       map[string]*livev1.LiveRoom
-	streamIndex map[string]string
-	livekitIdx  map[string]string
-	clientIDs   map[string]string
-	dvrFiles    map[string][]string
+	mu           sync.RWMutex
+	rooms        map[string]*livev1.LiveRoom
+	streamIndex  map[string]string
+	livekitIdx   map[string]string
+	clientIDs    map[string]string
+	dvrFiles     map[string][]string
+	applications map[string][]*livev1.LinkMicApplication
+	pkSessions   map[string]*livev1.PkSession
 }
 
 // NewMemoryLiveRepo constructs MemoryLiveRepo.
 func NewMemoryLiveRepo() *MemoryLiveRepo {
 	return &MemoryLiveRepo{
-		rooms:       make(map[string]*livev1.LiveRoom),
-		streamIndex: make(map[string]string),
-		livekitIdx:  make(map[string]string),
-		clientIDs:   make(map[string]string),
-		dvrFiles:    make(map[string][]string),
+		rooms:        make(map[string]*livev1.LiveRoom),
+		streamIndex:  make(map[string]string),
+		livekitIdx:   make(map[string]string),
+		clientIDs:    make(map[string]string),
+		dvrFiles:     make(map[string][]string),
+		applications: make(map[string][]*livev1.LinkMicApplication),
+		pkSessions:   make(map[string]*livev1.PkSession),
 	}
+}
+
+func memRandHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 func streamKeyIdx(app, stream string) string {
@@ -163,14 +178,23 @@ func (r *MemoryLiveRepo) TransitionRoomIdle(_ context.Context, roomID string, ex
 	room.PublishId = ""
 	room.StopPendingUntil = 0
 	room.EgressId = ""
+	room.LinkmicEnabled = false
+	room.MixSrsStream = ""
 	room.ActiveMicUids = nil
+	r.expireRoomApplicationsLocked(roomID, time.Now().Unix())
 	r.setRoomLocked(room)
 	return true, nil
 }
 
 // SetRoomLinkMic atomically records link-mic room metadata without overwriting
 // concurrent active mic slot updates.
-func (r *MemoryLiveRepo) SetRoomLinkMic(_ context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error) {
+func (r *MemoryLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error) {
+	return r.SetRoomLinkMicState(ctx, roomID, livekitRoomName, egressID, "", "")
+}
+
+// SetRoomLinkMicState atomically enables link-mic and records room metadata,
+// layout, and mix stream name without overwriting concurrent mic slots.
+func (r *MemoryLiveRepo) SetRoomLinkMicState(_ context.Context, roomID, livekitRoomName, egressID, layout, mixStream string) (*livev1.LiveRoom, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stored, ok := r.rooms[roomID]
@@ -188,8 +212,42 @@ func (r *MemoryLiveRepo) SetRoomLinkMic(_ context.Context, roomID, livekitRoomNa
 	room.LivekitRoomName = livekitRoomName
 	room.EgressId = egressID
 	room.Status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
+	room.LinkmicEnabled = true
+	if strings.TrimSpace(layout) != "" {
+		room.LinkmicLayout = strings.TrimSpace(layout)
+	} else if room.GetLinkmicLayout() == "" {
+		room.LinkmicLayout = "grid"
+	}
+	if strings.TrimSpace(mixStream) != "" {
+		room.MixSrsStream = strings.TrimSpace(mixStream)
+	}
 	r.setRoomLocked(room)
 	return proto.Clone(room).(*livev1.LiveRoom), nil
+}
+
+// StopRoomLinkMic atomically turns off link-mic, clears mic slots, and expires
+// pending/approved guest applications.
+func (r *MemoryLiveRepo) StopRoomLinkMic(_ context.Context, roomID string) (*livev1.LiveRoom, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.rooms[roomID]
+	if !ok {
+		return nil, "", commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	status := stored.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, "", commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	room := proto.Clone(stored).(*livev1.LiveRoom)
+	stoppedEgress := room.GetEgressId()
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+	room.EgressId = ""
+	room.LinkmicEnabled = false
+	room.MixSrsStream = ""
+	room.ActiveMicUids = nil
+	r.expireRoomApplicationsLocked(roomID, time.Now().Unix())
+	r.setRoomLocked(room)
+	return proto.Clone(room).(*livev1.LiveRoom), stoppedEgress, nil
 }
 
 // BanRoom atomically marks a room BANNED and returns its latest active mic and
@@ -238,6 +296,9 @@ func (r *MemoryLiveRepo) CompleteLinkMicStopIfEmpty(_ context.Context, roomID, e
 	room := proto.Clone(stored).(*livev1.LiveRoom)
 	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
 	room.EgressId = ""
+	room.LinkmicEnabled = false
+	room.MixSrsStream = ""
+	r.expireRoomApplicationsLocked(roomID, time.Now().Unix())
 	r.setRoomLocked(room)
 	return true, nil
 }
@@ -262,8 +323,8 @@ func (r *MemoryLiveRepo) GetActiveClientID(_ context.Context, roomID string) (st
 	return r.clientIDs[roomID], nil
 }
 
-// TryOccupyMicSlot atomically checks capacity and occupies a mic slot under
-// the repository write lock.
+// TryOccupyMicSlot atomically checks link-mic enablement, anchor approval, and
+// capacity, then occupies a mic slot under the repository write lock.
 func (r *MemoryLiveRepo) TryOccupyMicSlot(_ context.Context, roomID, uid string, maxSlots int32) (string, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -275,6 +336,9 @@ func (r *MemoryLiveRepo) TryOccupyMicSlot(_ context.Context, roomID, uid string,
 	status := room.GetStatus()
 	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		return "", false, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || !room.GetLinkmicEnabled() {
+		return "", false, commonv1.ErrorErrorReasonForbidden("link mic is not enabled for this room")
 	}
 	lkRoomName := room.GetLivekitRoomName()
 	if lkRoomName == "" {
@@ -289,6 +353,9 @@ func (r *MemoryLiveRepo) TryOccupyMicSlot(_ context.Context, roomID, uid string,
 		}
 	}
 	if !alreadyActive {
+		if uid != room.GetAnchorUid() && !r.hasApprovedApplicationLocked(roomID, uid) {
+			return "", false, commonv1.ErrorErrorReasonForbidden("user %s is not approved for link mic", uid)
+		}
 		effectiveMax := effectiveMicSlotLimit(maxSlots, room.GetMaxMicSlots())
 		if len(room.GetActiveMicUids()) >= effectiveMax {
 			return "", false, commonv1.ErrorErrorReasonMicSlotFull("mic slots are full")
@@ -316,6 +383,9 @@ func (r *MemoryLiveRepo) ReleaseMicSlot(_ context.Context, roomID, uid string, s
 		stoppedEgressID = room.GetEgressId()
 		room.EgressId = ""
 		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		room.LinkmicEnabled = false
+		room.MixSrsStream = ""
+		r.expireRoomApplicationsLocked(roomID, time.Now().Unix())
 	}
 	r.setRoomLocked(room)
 	return proto.Clone(room).(*livev1.LiveRoom), stoppedEgressID, nil
@@ -344,10 +414,312 @@ func (r *MemoryLiveRepo) SyncEgressEnded(_ context.Context, roomName, egressID s
 	room.EgressId = ""
 	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		room.LinkmicEnabled = false
+		room.MixSrsStream = ""
 		room.ActiveMicUids = nil
+		r.expireRoomApplicationsLocked(roomID, time.Now().Unix())
 	}
 	r.setRoomLocked(room)
 	return true, nil
+}
+
+func (r *MemoryLiveRepo) hasApprovedApplicationLocked(roomID, uid string) bool {
+	for _, app := range r.applications[roomID] {
+		if app.GetApplicantUid() == uid && app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *MemoryLiveRepo) expireRoomApplicationsLocked(roomID string, nowUnix int64) {
+	for _, app := range r.applications[roomID] {
+		if app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING ||
+			app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED {
+			app.Status = livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_EXPIRED
+			if app.GetDecidedAtUnix() == 0 {
+				app.DecidedAtUnix = nowUnix
+			}
+		}
+	}
+}
+
+func (r *MemoryLiveRepo) ApplyLinkMic(_ context.Context, roomID, applicantUID string) (*livev1.LinkMicApplication, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room, ok := r.rooms[roomID]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+		return nil, commonv1.ErrorErrorReasonContentModerationBlocked("room is banned")
+	}
+	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE && room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || !room.GetLinkmicEnabled() {
+		return nil, commonv1.ErrorErrorReasonForbidden("link mic is not enabled for this room")
+	}
+	if applicantUID == room.GetAnchorUid() {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("anchor does not need to apply for link mic")
+	}
+	for _, existing := range r.applications[roomID] {
+		if existing.GetApplicantUid() == applicantUID &&
+			(existing.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING ||
+				existing.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED) {
+			return proto.Clone(existing).(*livev1.LinkMicApplication), nil
+		}
+	}
+	app := &livev1.LinkMicApplication{
+		ApplicationId: "app_" + memRandHex(8),
+		RoomId:        roomID,
+		ApplicantUid:  applicantUID,
+		Status:        livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING,
+		CreatedAtUnix: time.Now().Unix(),
+	}
+	r.applications[roomID] = append(r.applications[roomID], app)
+	return proto.Clone(app).(*livev1.LinkMicApplication), nil
+}
+
+func (r *MemoryLiveRepo) ListLinkMicApplications(_ context.Context, roomID string) ([]*livev1.LinkMicApplication, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, ok := r.rooms[roomID]; !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	src := r.applications[roomID]
+	out := make([]*livev1.LinkMicApplication, 0, len(src))
+	for i := len(src) - 1; i >= 0; i-- {
+		out = append(out, proto.Clone(src[i]).(*livev1.LinkMicApplication))
+	}
+	return out, nil
+}
+
+func (r *MemoryLiveRepo) DecideLinkMicApplication(_ context.Context, roomID, applicantUID string, approve bool) (*livev1.LinkMicApplication, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room, ok := r.rooms[roomID]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	if room.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || !room.GetLinkmicEnabled() {
+		return nil, commonv1.ErrorErrorReasonForbidden("link mic is not enabled for this room")
+	}
+	now := time.Now().Unix()
+	apps := r.applications[roomID]
+	for i := len(apps) - 1; i >= 0; i-- {
+		app := apps[i]
+		if app.GetApplicantUid() != applicantUID {
+			continue
+		}
+		if app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING {
+			if approve {
+				app.Status = livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED
+			} else {
+				app.Status = livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_REJECTED
+			}
+			app.DecidedAtUnix = now
+			return proto.Clone(app).(*livev1.LinkMicApplication), nil
+		}
+		if approve && app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED {
+			return proto.Clone(app).(*livev1.LinkMicApplication), nil
+		}
+	}
+	return nil, commonv1.ErrorErrorReasonInvalidArgument("no pending link mic application for user %s", applicantUID)
+}
+
+func (r *MemoryLiveRepo) ApproveLinkMicGuests(_ context.Context, roomID string, guestUIDs []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room, ok := r.rooms[roomID]
+	if !ok {
+		return commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	now := time.Now().Unix()
+	for _, rawUID := range guestUIDs {
+		uid := strings.TrimSpace(rawUID)
+		if uid == "" || uid == room.GetAnchorUid() {
+			continue
+		}
+		if r.hasApprovedApplicationLocked(roomID, uid) {
+			continue
+		}
+		promoted := false
+		for i := len(r.applications[roomID]) - 1; i >= 0; i-- {
+			app := r.applications[roomID][i]
+			if app.GetApplicantUid() == uid && app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING {
+				app.Status = livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED
+				app.DecidedAtUnix = now
+				promoted = true
+				break
+			}
+		}
+		if !promoted {
+			r.applications[roomID] = append(r.applications[roomID], &livev1.LinkMicApplication{
+				ApplicationId: "app_" + memRandHex(8),
+				RoomId:        roomID,
+				ApplicantUid:  uid,
+				Status:        livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED,
+				CreatedAtUnix: now,
+				DecidedAtUnix: now,
+			})
+		}
+	}
+	return nil
+}
+
+func (r *MemoryLiveRepo) ExpireGuestApplication(_ context.Context, roomID, applicantUID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().Unix()
+	for _, app := range r.applications[roomID] {
+		if app.GetApplicantUid() == applicantUID &&
+			app.GetStatus() == livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED {
+			app.Status = livev1.LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_EXPIRED
+			app.DecidedAtUnix = now
+		}
+	}
+	return nil
+}
+
+func (r *MemoryLiveRepo) settleExpiredPkLocked(nowUnix int64) {
+	for _, s := range r.pkSessions {
+		if s.GetStatus() == livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE &&
+			s.GetEndsAtUnix() > 0 && nowUnix >= s.GetEndsAtUnix() {
+			s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_SETTLED
+		}
+	}
+}
+
+func (r *MemoryLiveRepo) CreatePkSession(_ context.Context, session *livev1.PkSession, nowUnix int64) (*livev1.PkSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.settleExpiredPkLocked(nowUnix)
+	for _, existing := range r.pkSessions {
+		if existing.GetStatus() != livev1.PkSessionStatus_PK_SESSION_STATUS_INVITED &&
+			existing.GetStatus() != livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE {
+			continue
+		}
+		if existing.GetHomeRoomId() == session.GetHomeRoomId() ||
+			existing.GetAwayRoomId() == session.GetHomeRoomId() ||
+			existing.GetHomeRoomId() == session.GetAwayRoomId() ||
+			existing.GetAwayRoomId() == session.GetAwayRoomId() {
+			return nil, commonv1.ErrorErrorReasonInvalidArgument("one of the rooms already has an active or invited PK session")
+		}
+	}
+	stored := proto.Clone(session).(*livev1.PkSession)
+	r.pkSessions[stored.GetPkId()] = stored
+	return proto.Clone(stored).(*livev1.PkSession), nil
+}
+
+func (r *MemoryLiveRepo) GetPkSession(_ context.Context, pkID string) (*livev1.PkSession, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s, ok := r.pkSessions[pkID]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("pk session %s not found", pkID)
+	}
+	return proto.Clone(s).(*livev1.PkSession), nil
+}
+
+func (r *MemoryLiveRepo) GetActivePkSession(_ context.Context, roomID string, nowUnix int64) (*livev1.PkSession, bool, error) {
+	r.mu.RLock()
+	var expiredID string
+	for _, s := range r.pkSessions {
+		if s.GetHomeRoomId() != roomID && s.GetAwayRoomId() != roomID {
+			continue
+		}
+		if s.GetStatus() == livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE {
+			if s.GetEndsAtUnix() > 0 && nowUnix >= s.GetEndsAtUnix() {
+				expiredID = s.GetPkId()
+				break
+			}
+			cloned := proto.Clone(s).(*livev1.PkSession)
+			r.mu.RUnlock()
+			return cloned, false, nil
+		}
+		if s.GetStatus() == livev1.PkSessionStatus_PK_SESSION_STATUS_INVITED {
+			cloned := proto.Clone(s).(*livev1.PkSession)
+			r.mu.RUnlock()
+			return cloned, false, nil
+		}
+	}
+	r.mu.RUnlock()
+	if expiredID == "" {
+		return nil, false, nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.pkSessions[expiredID]; ok &&
+		s.GetStatus() == livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE &&
+		s.GetEndsAtUnix() > 0 && nowUnix >= s.GetEndsAtUnix() {
+		s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_SETTLED
+		return proto.Clone(s).(*livev1.PkSession), true, nil
+	}
+	return nil, false, nil
+}
+
+func (r *MemoryLiveRepo) AcceptPkSession(_ context.Context, pkID, operatorUID string, nowUnix int64) (*livev1.PkSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.pkSessions[pkID]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("pk session %s not found", pkID)
+	}
+	if s.GetAwayAnchorUid() != operatorUID {
+		return nil, commonv1.ErrorErrorReasonForbidden("only away room anchor can accept PK battle")
+	}
+	if s.GetStatus() != livev1.PkSessionStatus_PK_SESSION_STATUS_INVITED {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("pk session %s is not in INVITED state", pkID)
+	}
+	s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE
+	s.StartedAtUnix = nowUnix
+	s.EndsAtUnix = nowUnix + int64(s.GetDurationSec())
+	return proto.Clone(s).(*livev1.PkSession), nil
+}
+
+func (r *MemoryLiveRepo) EndPkSession(_ context.Context, pkID, operatorUID string) (*livev1.PkSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.pkSessions[pkID]
+	if !ok {
+		return nil, commonv1.ErrorErrorReasonRoomNotFound("pk session %s not found", pkID)
+	}
+	if s.GetHomeAnchorUid() != operatorUID && s.GetAwayAnchorUid() != operatorUID {
+		return nil, commonv1.ErrorErrorReasonForbidden("only participating anchors can end PK battle")
+	}
+	switch s.GetStatus() {
+	case livev1.PkSessionStatus_PK_SESSION_STATUS_INVITED:
+		s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_CANCELLED
+	case livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE:
+		s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_SETTLED
+	}
+	return proto.Clone(s).(*livev1.PkSession), nil
+}
+
+func (r *MemoryLiveRepo) AddPkScore(_ context.Context, roomID string, deltaCents int64, nowUnix int64) (*livev1.PkSession, bool, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.pkSessions {
+		if s.GetStatus() != livev1.PkSessionStatus_PK_SESSION_STATUS_ACTIVE {
+			continue
+		}
+		if s.GetHomeRoomId() != roomID && s.GetAwayRoomId() != roomID {
+			continue
+		}
+		if s.GetEndsAtUnix() > 0 && nowUnix >= s.GetEndsAtUnix() {
+			s.Status = livev1.PkSessionStatus_PK_SESSION_STATUS_SETTLED
+			return proto.Clone(s).(*livev1.PkSession), false, true, nil
+		}
+		if s.GetHomeRoomId() == roomID {
+			s.HomeScoreCents += deltaCents
+		} else {
+			s.AwayScoreCents += deltaCents
+		}
+		return proto.Clone(s).(*livev1.PkSession), true, false, nil
+	}
+	return nil, false, false, nil
 }
 
 // ListLiveRooms returns all rooms currently in LIVE or LINK_MIC state.

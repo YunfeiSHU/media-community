@@ -98,7 +98,7 @@ func (r *PostgresLiveRepo) Close() {
 }
 
 const liveRoomColumns = `room_id, anchor_uid, title, stream_key, status, srs_app, srs_stream,
-	livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at, ended_at, created_at, updated_at, publish_id, stop_pending_until`
+	livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at, ended_at, created_at, updated_at, publish_id, stop_pending_until, linkmic_enabled, mix_srs_stream, linkmic_layout`
 
 func (r *PostgresLiveRepo) CreateRoom(ctx context.Context, room *livev1.LiveRoom) error {
 	return r.SaveRoom(ctx, room)
@@ -197,11 +197,16 @@ func (r *PostgresLiveRepo) SaveRoom(ctx context.Context, room *livev1.LiveRoom) 
 	if room.GetStartedAtUnix() > 0 {
 		startedAt = time.Unix(room.GetStartedAtUnix(), 0)
 	}
+	layout := strings.TrimSpace(room.GetLinkmicLayout())
+	if layout == "" {
+		layout = "grid"
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO live.rooms (
 			room_id, anchor_uid, title, stream_key, status, srs_app, srs_stream,
-			livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
+			livekit_room_name, egress_id, dvr_video_id, max_mic_slots, started_at,
+			linkmic_enabled, mix_srs_stream, linkmic_layout, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
 		ON CONFLICT (room_id) DO UPDATE SET
 			anchor_uid = EXCLUDED.anchor_uid,
 			title = EXCLUDED.title,
@@ -214,6 +219,9 @@ func (r *PostgresLiveRepo) SaveRoom(ctx context.Context, room *livev1.LiveRoom) 
 			dvr_video_id = EXCLUDED.dvr_video_id,
 			max_mic_slots = EXCLUDED.max_mic_slots,
 			started_at = COALESCE(EXCLUDED.started_at, live.rooms.started_at),
+			linkmic_enabled = EXCLUDED.linkmic_enabled,
+			mix_srs_stream = EXCLUDED.mix_srs_stream,
+			linkmic_layout = EXCLUDED.linkmic_layout,
 			updated_at = NOW()`,
 		room.GetRoomId(),
 		room.GetAnchorUid(),
@@ -227,6 +235,9 @@ func (r *PostgresLiveRepo) SaveRoom(ctx context.Context, room *livev1.LiveRoom) 
 		room.GetDvrVideoId(),
 		maxSlots,
 		startedAt,
+		room.GetLinkmicEnabled(),
+		room.GetMixSrsStream(),
+		layout,
 	)
 	if err != nil {
 		return fmt.Errorf("live: upsert room: %w", err)
@@ -336,7 +347,7 @@ func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID, expec
 		return false, nil
 	}
 	if tag, err := tx.Exec(ctx, `
-		UPDATE live.rooms SET status = $1, egress_id = '', active_client_id='', publish_id='', stop_pending_until=0, ended_at = NOW(), updated_at = NOW()
+		UPDATE live.rooms SET status = $1, egress_id = '', linkmic_enabled = FALSE, mix_srs_stream = '', active_client_id='', publish_id='', stop_pending_until=0, ended_at = NOW(), updated_at = NOW()
 		WHERE room_id = $2 AND active_client_id=$3`,
 		int16(livev1.RoomStatus_ROOM_STATUS_IDLE), roomID, expected,
 	); err != nil {
@@ -352,6 +363,14 @@ func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID, expec
 	); err != nil {
 		return false, fmt.Errorf("live: deactivate link mic sessions on idle: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.link_mic_applications
+		SET status = 'EXPIRED', decided_at = COALESCE(decided_at, NOW())
+		WHERE room_id = $1 AND status IN ('PENDING', 'APPROVED')`,
+		roomID,
+	); err != nil {
+		return false, fmt.Errorf("live: expire link mic applications on idle: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("live: commit transition idle: %w", err)
 	}
@@ -361,6 +380,12 @@ func (r *PostgresLiveRepo) TransitionRoomIdle(ctx context.Context, roomID, expec
 // SetRoomLinkMic atomically records link-mic room metadata without overwriting
 // concurrent active mic slot updates.
 func (r *PostgresLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error) {
+	return r.SetRoomLinkMicState(ctx, roomID, livekitRoomName, egressID, "", "")
+}
+
+// SetRoomLinkMicState atomically records link-mic room metadata, layout, and
+// mix stream name without overwriting concurrent active mic slot updates.
+func (r *PostgresLiveRepo) SetRoomLinkMicState(ctx context.Context, roomID, livekitRoomName, egressID, layout, mixStream string) (*livev1.LiveRoom, error) {
 	if r == nil || r.pool == nil {
 		return nil, errors.New("live: postgres pool is not configured")
 	}
@@ -383,17 +408,33 @@ func (r *PostgresLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRo
 	if status == livev1.RoomStatus_ROOM_STATUS_LINK_MIC && room.GetEgressId() != "" && room.GetEgressId() != egressID {
 		return room, nil
 	}
+	effectiveLayout := strings.TrimSpace(layout)
+	if effectiveLayout == "" {
+		effectiveLayout = strings.TrimSpace(room.GetLinkmicLayout())
+	}
+	if effectiveLayout == "" {
+		effectiveLayout = "grid"
+	}
+	effectiveMix := strings.TrimSpace(mixStream)
+	if effectiveMix == "" {
+		effectiveMix = room.GetMixSrsStream()
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE live.rooms
-		SET livekit_room_name = $1, egress_id = $2, status = $3, updated_at = NOW()
-		WHERE room_id = $4`,
-		livekitRoomName, egressID, int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC), roomID,
+		SET livekit_room_name = $1, egress_id = $2, status = $3,
+		    linkmic_enabled = TRUE, linkmic_layout = $4, mix_srs_stream = $5, updated_at = NOW()
+		WHERE room_id = $6`,
+		livekitRoomName, egressID, int16(livev1.RoomStatus_ROOM_STATUS_LINK_MIC),
+		effectiveLayout, effectiveMix, roomID,
 	); err != nil {
 		return nil, fmt.Errorf("live: update room link mic metadata: %w", err)
 	}
 	room.LivekitRoomName = livekitRoomName
 	room.EgressId = egressID
 	room.Status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
+	room.LinkmicEnabled = true
+	room.LinkmicLayout = effectiveLayout
+	room.MixSrsStream = effectiveMix
 	if err := loadActiveMicUIDsFrom(ctx, tx, room); err != nil {
 		return nil, err
 	}
@@ -401,6 +442,64 @@ func (r *PostgresLiveRepo) SetRoomLinkMic(ctx context.Context, roomID, livekitRo
 		return nil, fmt.Errorf("live: commit set room link mic: %w", err)
 	}
 	return room, nil
+}
+
+// StopRoomLinkMic atomically turns off link-mic, clears mic slots, and expires
+// pending/approved guest applications.
+func (r *PostgresLiveRepo) StopRoomLinkMic(ctx context.Context, roomID string) (*livev1.LiveRoom, string, error) {
+	if r == nil || r.pool == nil {
+		return nil, "", errors.New("live: postgres pool is not configured")
+	}
+	if strings.TrimSpace(roomID) == "" {
+		return nil, "", errors.New("live: room_id is required")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("live: begin stop room link mic tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	room, err := lockLiveRoomByID(ctx, tx, roomID)
+	if err != nil {
+		return nil, "", err
+	}
+	status := room.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, "", commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	stoppedEgress := room.GetEgressId()
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.rooms
+		SET status = $1, egress_id = '', linkmic_enabled = FALSE, mix_srs_stream = '', updated_at = NOW()
+		WHERE room_id = $2`,
+		int16(livev1.RoomStatus_ROOM_STATUS_LIVE), roomID,
+	); err != nil {
+		return nil, "", fmt.Errorf("live: stop room link mic: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.link_mic_sessions
+		SET active = FALSE, left_at = NOW()
+		WHERE room_id = $1 AND active = TRUE`,
+		roomID,
+	); err != nil {
+		return nil, "", fmt.Errorf("live: deactivate link mic sessions on stop: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.link_mic_applications
+		SET status = 'EXPIRED', decided_at = COALESCE(decided_at, NOW())
+		WHERE room_id = $1 AND status IN ('PENDING', 'APPROVED')`,
+		roomID,
+	); err != nil {
+		return nil, "", fmt.Errorf("live: expire link mic applications on stop: %w", err)
+	}
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+	room.EgressId = ""
+	room.LinkmicEnabled = false
+	room.MixSrsStream = ""
+	room.ActiveMicUids = nil
+	if err := tx.Commit(ctx); err != nil {
+		return nil, "", fmt.Errorf("live: commit stop room link mic: %w", err)
+	}
+	return room, stoppedEgress, nil
 }
 
 // BanRoom atomically marks a room BANNED and returns its latest active mic and
@@ -498,11 +597,19 @@ func (r *PostgresLiveRepo) CompleteLinkMicStopIfEmpty(ctx context.Context, roomI
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE live.rooms SET status = $1, egress_id = '', updated_at = NOW()
+		UPDATE live.rooms SET status = $1, egress_id = '', linkmic_enabled = FALSE, mix_srs_stream = '', updated_at = NOW()
 		WHERE room_id = $2`,
 		int16(livev1.RoomStatus_ROOM_STATUS_LIVE), roomID,
 	); err != nil {
 		return false, fmt.Errorf("live: update room after link mic stop: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE live.link_mic_applications
+		SET status = 'EXPIRED', decided_at = COALESCE(decided_at, NOW())
+		WHERE room_id = $1 AND status IN ('PENDING', 'APPROVED')`,
+		roomID,
+	); err != nil {
+		return false, fmt.Errorf("live: expire link mic applications after stop: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("live: commit complete link mic stop: %w", err)
@@ -664,6 +771,9 @@ func (r *PostgresLiveRepo) TryOccupyMicSlot(ctx context.Context, roomID, uid str
 	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		return "", false, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
 	}
+	if status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || !room.GetLinkmicEnabled() {
+		return "", false, commonv1.ErrorErrorReasonForbidden("link mic is not enabled for this room")
+	}
 	lkRoomName := room.GetLivekitRoomName()
 	lkRoomNameChanged := false
 	if lkRoomName == "" {
@@ -701,6 +811,20 @@ func (r *PostgresLiveRepo) TryOccupyMicSlot(ctx context.Context, roomID, uid str
 		}
 	}
 	if !alreadyActive {
+		if uid != room.GetAnchorUid() {
+			var approved bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM live.link_mic_applications
+					WHERE room_id = $1 AND applicant_uid = $2 AND status = 'APPROVED'
+				)`, roomID, uid,
+			).Scan(&approved); err != nil {
+				return "", false, fmt.Errorf("live: check link mic approval: %w", err)
+			}
+			if !approved {
+				return "", false, commonv1.ErrorErrorReasonForbidden("user %s is not approved for link mic", uid)
+			}
+		}
 		effectiveMax := effectiveMicSlotLimit(maxSlots, room.GetMaxMicSlots())
 		if len(active) >= effectiveMax {
 			return "", false, commonv1.ErrorErrorReasonMicSlotFull("mic slots are full")
@@ -788,11 +912,21 @@ func (r *PostgresLiveRepo) ReleaseMicSlot(ctx context.Context, roomID, uid strin
 		stoppedEgressID = room.GetEgressId()
 		room.EgressId = ""
 		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		room.LinkmicEnabled = false
+		room.MixSrsStream = ""
 		if _, err := tx.Exec(ctx, `
-			UPDATE live.rooms SET status = $1, egress_id = $2, updated_at = NOW() WHERE room_id = $3`,
+			UPDATE live.rooms SET status = $1, egress_id = $2, linkmic_enabled = FALSE, mix_srs_stream = '', updated_at = NOW() WHERE room_id = $3`,
 			int16(room.GetStatus()), room.GetEgressId(), roomID,
 		); err != nil {
 			return nil, "", fmt.Errorf("live: restore room status after mic release: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.link_mic_applications
+			SET status = 'EXPIRED', decided_at = COALESCE(decided_at, NOW())
+			WHERE room_id = $1 AND status IN ('PENDING', 'APPROVED')`,
+			roomID,
+		); err != nil {
+			return nil, "", fmt.Errorf("live: expire applications after mic release: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -836,6 +970,8 @@ func (r *PostgresLiveRepo) SyncEgressEnded(ctx context.Context, roomName, egress
 	room.EgressId = ""
 	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+		room.LinkmicEnabled = false
+		room.MixSrsStream = ""
 		if _, err := tx.Exec(ctx, `
 			UPDATE live.link_mic_sessions
 			SET active = FALSE, left_at = NOW()
@@ -844,9 +980,17 @@ func (r *PostgresLiveRepo) SyncEgressEnded(ctx context.Context, roomName, egress
 		); err != nil {
 			return false, fmt.Errorf("live: deactivate link mic sessions on egress end: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE live.link_mic_applications
+			SET status = 'EXPIRED', decided_at = COALESCE(decided_at, NOW())
+			WHERE room_id = $1 AND status IN ('PENDING', 'APPROVED')`,
+			room.GetRoomId(),
+		); err != nil {
+			return false, fmt.Errorf("live: expire link mic applications on egress end: %w", err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE live.rooms SET egress_id = '', status = $1, updated_at = NOW() WHERE room_id = $2`,
+		UPDATE live.rooms SET egress_id = '', status = $1, linkmic_enabled = FALSE, mix_srs_stream = '', updated_at = NOW() WHERE room_id = $2`,
 		int16(room.GetStatus()), room.GetRoomId(),
 	); err != nil {
 		return false, fmt.Errorf("live: clear egress on egress ended: %w", err)
@@ -908,6 +1052,7 @@ func scanLiveRoom(row liveRowScanner) (*livev1.LiveRoom, error) {
 		&createdAt,
 		&updatedAt,
 		&room.PublishId, &room.StopPendingUntil,
+		&room.LinkmicEnabled, &room.MixSrsStream, &room.LinkmicLayout,
 	)
 	if err != nil {
 		return nil, err

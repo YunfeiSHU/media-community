@@ -19,18 +19,27 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	LiveService_CreateRoom_FullMethodName       = "/live.v1.LiveService/CreateRoom"
-	LiveService_GetRoom_FullMethodName          = "/live.v1.LiveService/GetRoom"
-	LiveService_StartLinkMic_FullMethodName     = "/live.v1.LiveService/StartLinkMic"
-	LiveService_JoinLinkMic_FullMethodName      = "/live.v1.LiveService/JoinLinkMic"
-	LiveService_LeaveLinkMic_FullMethodName     = "/live.v1.LiveService/LeaveLinkMic"
-	LiveService_StopPublish_FullMethodName      = "/live.v1.LiveService/StopPublish"
-	LiveService_ForceCutoff_FullMethodName      = "/live.v1.LiveService/ForceCutoff"
-	LiveService_EnsureLiveABR_FullMethodName    = "/live.v1.LiveService/EnsureLiveABR"
-	LiveService_OnSrsPublish_FullMethodName     = "/live.v1.LiveService/OnSrsPublish"
-	LiveService_OnSrsUnpublish_FullMethodName   = "/live.v1.LiveService/OnSrsUnpublish"
-	LiveService_OnSrsDvr_FullMethodName         = "/live.v1.LiveService/OnSrsDvr"
-	LiveService_OnLiveKitWebhook_FullMethodName = "/live.v1.LiveService/OnLiveKitWebhook"
+	LiveService_CreateRoom_FullMethodName               = "/live.v1.LiveService/CreateRoom"
+	LiveService_GetRoom_FullMethodName                  = "/live.v1.LiveService/GetRoom"
+	LiveService_StartLinkMic_FullMethodName             = "/live.v1.LiveService/StartLinkMic"
+	LiveService_StopLinkMic_FullMethodName              = "/live.v1.LiveService/StopLinkMic"
+	LiveService_ApplyLinkMic_FullMethodName             = "/live.v1.LiveService/ApplyLinkMic"
+	LiveService_ListLinkMicApplications_FullMethodName  = "/live.v1.LiveService/ListLinkMicApplications"
+	LiveService_DecideLinkMicApplication_FullMethodName = "/live.v1.LiveService/DecideLinkMicApplication"
+	LiveService_JoinLinkMic_FullMethodName              = "/live.v1.LiveService/JoinLinkMic"
+	LiveService_LeaveLinkMic_FullMethodName             = "/live.v1.LiveService/LeaveLinkMic"
+	LiveService_StartPkBattle_FullMethodName            = "/live.v1.LiveService/StartPkBattle"
+	LiveService_AcceptPkBattle_FullMethodName           = "/live.v1.LiveService/AcceptPkBattle"
+	LiveService_EndPkBattle_FullMethodName              = "/live.v1.LiveService/EndPkBattle"
+	LiveService_GetActivePkSession_FullMethodName       = "/live.v1.LiveService/GetActivePkSession"
+	LiveService_AddPkScore_FullMethodName               = "/live.v1.LiveService/AddPkScore"
+	LiveService_StopPublish_FullMethodName              = "/live.v1.LiveService/StopPublish"
+	LiveService_ForceCutoff_FullMethodName              = "/live.v1.LiveService/ForceCutoff"
+	LiveService_EnsureLiveABR_FullMethodName            = "/live.v1.LiveService/EnsureLiveABR"
+	LiveService_OnSrsPublish_FullMethodName             = "/live.v1.LiveService/OnSrsPublish"
+	LiveService_OnSrsUnpublish_FullMethodName           = "/live.v1.LiveService/OnSrsUnpublish"
+	LiveService_OnSrsDvr_FullMethodName                 = "/live.v1.LiveService/OnSrsDvr"
+	LiveService_OnLiveKitWebhook_FullMethodName         = "/live.v1.LiveService/OnLiveKitWebhook"
 )
 
 // LiveServiceClient is the client API for LiveService service.
@@ -40,8 +49,17 @@ type LiveServiceClient interface {
 	CreateRoom(ctx context.Context, in *CreateRoomRequest, opts ...grpc.CallOption) (*CreateRoomResponse, error)
 	GetRoom(ctx context.Context, in *GetRoomRequest, opts ...grpc.CallOption) (*GetRoomResponse, error)
 	StartLinkMic(ctx context.Context, in *StartLinkMicRequest, opts ...grpc.CallOption) (*StartLinkMicResponse, error)
+	StopLinkMic(ctx context.Context, in *StopLinkMicRequest, opts ...grpc.CallOption) (*StopLinkMicResponse, error)
+	ApplyLinkMic(ctx context.Context, in *ApplyLinkMicRequest, opts ...grpc.CallOption) (*ApplyLinkMicResponse, error)
+	ListLinkMicApplications(ctx context.Context, in *ListLinkMicApplicationsRequest, opts ...grpc.CallOption) (*ListLinkMicApplicationsResponse, error)
+	DecideLinkMicApplication(ctx context.Context, in *DecideLinkMicApplicationRequest, opts ...grpc.CallOption) (*DecideLinkMicApplicationResponse, error)
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRequest, opts ...grpc.CallOption) (*LeaveLinkMicResponse, error)
+	StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error)
+	AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...grpc.CallOption) (*AcceptPkBattleResponse, error)
+	EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...grpc.CallOption) (*EndPkBattleResponse, error)
+	GetActivePkSession(ctx context.Context, in *GetActivePkSessionRequest, opts ...grpc.CallOption) (*GetActivePkSessionResponse, error)
+	AddPkScore(ctx context.Context, in *AddPkScoreRequest, opts ...grpc.CallOption) (*AddPkScoreResponse, error)
 	StopPublish(ctx context.Context, in *StopPublishRequest, opts ...grpc.CallOption) (*StopPublishResponse, error)
 	ForceCutoff(ctx context.Context, in *ForceCutoffRequest, opts ...grpc.CallOption) (*ForceCutoffResponse, error)
 	EnsureLiveABR(ctx context.Context, in *EnsureLiveABRRequest, opts ...grpc.CallOption) (*EnsureLiveABRResponse, error)
@@ -89,6 +107,46 @@ func (c *liveServiceClient) StartLinkMic(ctx context.Context, in *StartLinkMicRe
 	return out, nil
 }
 
+func (c *liveServiceClient) StopLinkMic(ctx context.Context, in *StopLinkMicRequest, opts ...grpc.CallOption) (*StopLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopLinkMicResponse)
+	err := c.cc.Invoke(ctx, LiveService_StopLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) ApplyLinkMic(ctx context.Context, in *ApplyLinkMicRequest, opts ...grpc.CallOption) (*ApplyLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyLinkMicResponse)
+	err := c.cc.Invoke(ctx, LiveService_ApplyLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) ListLinkMicApplications(ctx context.Context, in *ListLinkMicApplicationsRequest, opts ...grpc.CallOption) (*ListLinkMicApplicationsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListLinkMicApplicationsResponse)
+	err := c.cc.Invoke(ctx, LiveService_ListLinkMicApplications_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) DecideLinkMicApplication(ctx context.Context, in *DecideLinkMicApplicationRequest, opts ...grpc.CallOption) (*DecideLinkMicApplicationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DecideLinkMicApplicationResponse)
+	err := c.cc.Invoke(ctx, LiveService_DecideLinkMicApplication_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *liveServiceClient) JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(JoinLinkMicResponse)
@@ -103,6 +161,56 @@ func (c *liveServiceClient) LeaveLinkMic(ctx context.Context, in *LeaveLinkMicRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(LeaveLinkMicResponse)
 	err := c.cc.Invoke(ctx, LiveService_LeaveLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartPkBattleResponse)
+	err := c.cc.Invoke(ctx, LiveService_StartPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...grpc.CallOption) (*AcceptPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AcceptPkBattleResponse)
+	err := c.cc.Invoke(ctx, LiveService_AcceptPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...grpc.CallOption) (*EndPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndPkBattleResponse)
+	err := c.cc.Invoke(ctx, LiveService_EndPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) GetActivePkSession(ctx context.Context, in *GetActivePkSessionRequest, opts ...grpc.CallOption) (*GetActivePkSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetActivePkSessionResponse)
+	err := c.cc.Invoke(ctx, LiveService_GetActivePkSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *liveServiceClient) AddPkScore(ctx context.Context, in *AddPkScoreRequest, opts ...grpc.CallOption) (*AddPkScoreResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddPkScoreResponse)
+	err := c.cc.Invoke(ctx, LiveService_AddPkScore_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -186,8 +294,17 @@ type LiveServiceServer interface {
 	CreateRoom(context.Context, *CreateRoomRequest) (*CreateRoomResponse, error)
 	GetRoom(context.Context, *GetRoomRequest) (*GetRoomResponse, error)
 	StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error)
+	StopLinkMic(context.Context, *StopLinkMicRequest) (*StopLinkMicResponse, error)
+	ApplyLinkMic(context.Context, *ApplyLinkMicRequest) (*ApplyLinkMicResponse, error)
+	ListLinkMicApplications(context.Context, *ListLinkMicApplicationsRequest) (*ListLinkMicApplicationsResponse, error)
+	DecideLinkMicApplication(context.Context, *DecideLinkMicApplicationRequest) (*DecideLinkMicApplicationResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
 	LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error)
+	StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error)
+	AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error)
+	EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error)
+	GetActivePkSession(context.Context, *GetActivePkSessionRequest) (*GetActivePkSessionResponse, error)
+	AddPkScore(context.Context, *AddPkScoreRequest) (*AddPkScoreResponse, error)
 	StopPublish(context.Context, *StopPublishRequest) (*StopPublishResponse, error)
 	ForceCutoff(context.Context, *ForceCutoffRequest) (*ForceCutoffResponse, error)
 	EnsureLiveABR(context.Context, *EnsureLiveABRRequest) (*EnsureLiveABRResponse, error)
@@ -214,11 +331,38 @@ func (UnimplementedLiveServiceServer) GetRoom(context.Context, *GetRoomRequest) 
 func (UnimplementedLiveServiceServer) StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StartLinkMic not implemented")
 }
+func (UnimplementedLiveServiceServer) StopLinkMic(context.Context, *StopLinkMicRequest) (*StopLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StopLinkMic not implemented")
+}
+func (UnimplementedLiveServiceServer) ApplyLinkMic(context.Context, *ApplyLinkMicRequest) (*ApplyLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyLinkMic not implemented")
+}
+func (UnimplementedLiveServiceServer) ListLinkMicApplications(context.Context, *ListLinkMicApplicationsRequest) (*ListLinkMicApplicationsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListLinkMicApplications not implemented")
+}
+func (UnimplementedLiveServiceServer) DecideLinkMicApplication(context.Context, *DecideLinkMicApplicationRequest) (*DecideLinkMicApplicationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DecideLinkMicApplication not implemented")
+}
 func (UnimplementedLiveServiceServer) JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method JoinLinkMic not implemented")
 }
 func (UnimplementedLiveServiceServer) LeaveLinkMic(context.Context, *LeaveLinkMicRequest) (*LeaveLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LeaveLinkMic not implemented")
+}
+func (UnimplementedLiveServiceServer) StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartPkBattle not implemented")
+}
+func (UnimplementedLiveServiceServer) AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AcceptPkBattle not implemented")
+}
+func (UnimplementedLiveServiceServer) EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EndPkBattle not implemented")
+}
+func (UnimplementedLiveServiceServer) GetActivePkSession(context.Context, *GetActivePkSessionRequest) (*GetActivePkSessionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetActivePkSession not implemented")
+}
+func (UnimplementedLiveServiceServer) AddPkScore(context.Context, *AddPkScoreRequest) (*AddPkScoreResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AddPkScore not implemented")
 }
 func (UnimplementedLiveServiceServer) StopPublish(context.Context, *StopPublishRequest) (*StopPublishResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method StopPublish not implemented")
@@ -316,6 +460,78 @@ func _LiveService_StartLinkMic_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LiveService_StopLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).StopLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_StopLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).StopLinkMic(ctx, req.(*StopLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_ApplyLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).ApplyLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_ApplyLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).ApplyLinkMic(ctx, req.(*ApplyLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_ListLinkMicApplications_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListLinkMicApplicationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).ListLinkMicApplications(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_ListLinkMicApplications_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).ListLinkMicApplications(ctx, req.(*ListLinkMicApplicationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_DecideLinkMicApplication_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DecideLinkMicApplicationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).DecideLinkMicApplication(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_DecideLinkMicApplication_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).DecideLinkMicApplication(ctx, req.(*DecideLinkMicApplicationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _LiveService_JoinLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(JoinLinkMicRequest)
 	if err := dec(in); err != nil {
@@ -348,6 +564,96 @@ func _LiveService_LeaveLinkMic_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(LiveServiceServer).LeaveLinkMic(ctx, req.(*LeaveLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_StartPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).StartPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_StartPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).StartPkBattle(ctx, req.(*StartPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_AcceptPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AcceptPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).AcceptPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_AcceptPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).AcceptPkBattle(ctx, req.(*AcceptPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_EndPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).EndPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_EndPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).EndPkBattle(ctx, req.(*EndPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_GetActivePkSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetActivePkSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).GetActivePkSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_GetActivePkSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).GetActivePkSession(ctx, req.(*GetActivePkSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _LiveService_AddPkScore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddPkScoreRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LiveServiceServer).AddPkScore(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LiveService_AddPkScore_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LiveServiceServer).AddPkScore(ctx, req.(*AddPkScoreRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -498,12 +804,48 @@ var LiveService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _LiveService_StartLinkMic_Handler,
 		},
 		{
+			MethodName: "StopLinkMic",
+			Handler:    _LiveService_StopLinkMic_Handler,
+		},
+		{
+			MethodName: "ApplyLinkMic",
+			Handler:    _LiveService_ApplyLinkMic_Handler,
+		},
+		{
+			MethodName: "ListLinkMicApplications",
+			Handler:    _LiveService_ListLinkMicApplications_Handler,
+		},
+		{
+			MethodName: "DecideLinkMicApplication",
+			Handler:    _LiveService_DecideLinkMicApplication_Handler,
+		},
+		{
 			MethodName: "JoinLinkMic",
 			Handler:    _LiveService_JoinLinkMic_Handler,
 		},
 		{
 			MethodName: "LeaveLinkMic",
 			Handler:    _LiveService_LeaveLinkMic_Handler,
+		},
+		{
+			MethodName: "StartPkBattle",
+			Handler:    _LiveService_StartPkBattle_Handler,
+		},
+		{
+			MethodName: "AcceptPkBattle",
+			Handler:    _LiveService_AcceptPkBattle_Handler,
+		},
+		{
+			MethodName: "EndPkBattle",
+			Handler:    _LiveService_EndPkBattle_Handler,
+		},
+		{
+			MethodName: "GetActivePkSession",
+			Handler:    _LiveService_GetActivePkSession_Handler,
+		},
+		{
+			MethodName: "AddPkScore",
+			Handler:    _LiveService_AddPkScore_Handler,
 		},
 		{
 			MethodName: "StopPublish",

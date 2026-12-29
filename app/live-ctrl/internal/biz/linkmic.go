@@ -21,6 +21,36 @@ const (
 	forceCutoffTimeout  = 3 * time.Second
 )
 
+func normalizeLinkMicLayout(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "grid":
+		return "grid"
+	case "speaker":
+		return "speaker"
+	case "pk-split", "pk_split":
+		return "pk-split"
+	case "tile":
+		return "tile"
+	default:
+		return defaultEgressLayout
+	}
+}
+
+func (uc *LiveUsecase) notifyRoomEvent(ctx context.Context, roomID, eventType string, payload any) {
+	if uc.notifier == nil || strings.TrimSpace(roomID) == "" || strings.TrimSpace(eventType) == "" {
+		return
+	}
+	en, ok := uc.notifier.(RoomEventNotifier)
+	if !ok {
+		return
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := en.NotifyRoomEvent(notifyCtx, roomID, eventType, payload); err != nil {
+		log.Printf("live room_sys notify failed room=%s event=%s err=%v", roomID, eventType, err)
+	}
+}
+
 // StartLinkMic creates a LiveKit room, starts RTMP egress to SRS and issues the anchor token.
 func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMicRequest) (*livev1.StartLinkMicResponse, error) {
 	if req.GetRoomId() == "" || req.GetOperatorUid() == "" {
@@ -48,15 +78,12 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 	if err != nil {
 		return nil, err
 	}
+	layout := normalizeLinkMicLayout(req.GetLayout())
 	started := false
 	egressID := room.GetEgressId()
 	if status == livev1.RoomStatus_ROOM_STATUS_LIVE || egressID == "" {
 		if err := uc.rtc.CreateRoom(ctx, lkRoomName); err != nil {
 			return nil, err
-		}
-		layout := req.GetLayout()
-		if layout == "" {
-			layout = defaultEgressLayout
 		}
 		egressID, err = uc.rtc.StartRoomCompositeEgress(ctx, livekit.EgressRequest{
 			RoomName:  lkRoomName,
@@ -68,7 +95,7 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 		}
 		started = true
 	}
-	saved, err := uc.repo.SetRoomLinkMic(ctx, room.GetRoomId(), lkRoomName, egressID)
+	saved, err := uc.repo.SetRoomLinkMicState(ctx, room.GetRoomId(), lkRoomName, egressID, layout, room.GetMixSrsStream())
 	if started && (err != nil || saved.GetEgressId() != egressID) {
 		// A concurrent start already won or persistence failed. Retire only our job.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -80,12 +107,142 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 	if err != nil {
 		return nil, err
 	}
+	if len(req.GetGuestUids()) > 0 {
+		if err := uc.repo.ApproveLinkMicGuests(ctx, room.GetRoomId(), req.GetGuestUids()); err != nil {
+			return nil, err
+		}
+	}
 	egressID = saved.GetEgressId()
+	uc.notifyRoomEvent(ctx, room.GetRoomId(), "linkmic_started", map[string]any{
+		"room_id":           room.GetRoomId(),
+		"livekit_room_name": lkRoomName,
+		"egress_id":         egressID,
+		"layout":            saved.GetLinkmicLayout(),
+		"mix_srs_stream":    saved.GetMixSrsStream(),
+	})
 	return &livev1.StartLinkMicResponse{
 		LivekitRoomName: lkRoomName,
 		EgressId:        egressID,
 		AnchorRtcToken:  token,
+		MixSrsStream:    saved.GetMixSrsStream(),
 	}, nil
+}
+
+// StopLinkMic disables link-mic for a room, stops egress, removes active guests
+// and expires pending/approved applications.
+func (uc *LiveUsecase) StopLinkMic(ctx context.Context, req *livev1.StopLinkMicRequest) (*livev1.StopLinkMicResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetRoomId()) == "" || strings.TrimSpace(req.GetOperatorUid()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id and operator_uid are required")
+	}
+	room, err := uc.repo.GetRoom(ctx, req.GetRoomId())
+	if err != nil {
+		return nil, err
+	}
+	if room.GetAnchorUid() != req.GetOperatorUid() {
+		return nil, commonv1.ErrorErrorReasonForbidden("only anchor can stop link mic")
+	}
+	status := room.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	lkRoomName := room.GetLivekitRoomName()
+	if lkRoomName == "" {
+		lkRoomName = livekitRoomPrefix + room.GetRoomId()
+	}
+	if uc.rtc != nil {
+		if egressID := strings.TrimSpace(room.GetEgressId()); egressID != "" {
+			if err := uc.rtc.StopEgress(ctx, egressID); err != nil {
+				return nil, err
+			}
+		}
+		for _, uid := range room.GetActiveMicUids() {
+			if strings.TrimSpace(uid) == "" {
+				continue
+			}
+			if err := uc.rtc.RemoveParticipant(ctx, lkRoomName, uid); err != nil {
+				log.Printf("live stop linkmic remove participant failed room=%s uid=%s err=%v", room.GetRoomId(), uid, err)
+			}
+		}
+	}
+	updated, stoppedEgressID, err := uc.repo.StopRoomLinkMic(ctx, room.GetRoomId())
+	if err != nil {
+		return nil, err
+	}
+	uc.notifyRoomEvent(ctx, room.GetRoomId(), "linkmic_stopped", map[string]any{
+		"room_id":           room.GetRoomId(),
+		"stopped_egress_id": stoppedEgressID,
+	})
+	return &livev1.StopLinkMicResponse{
+		Status:          updated.GetStatus(),
+		StoppedEgressId: stoppedEgressID,
+	}, nil
+}
+
+// ApplyLinkMic creates (or returns idempotently) a pending guest application
+// once the anchor has enabled link-mic on the room.
+func (uc *LiveUsecase) ApplyLinkMic(ctx context.Context, req *livev1.ApplyLinkMicRequest) (*livev1.ApplyLinkMicResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetRoomId()) == "" || strings.TrimSpace(req.GetApplicantUid()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id and applicant_uid are required")
+	}
+	app, err := uc.repo.ApplyLinkMic(ctx, strings.TrimSpace(req.GetRoomId()), strings.TrimSpace(req.GetApplicantUid()))
+	if err != nil {
+		return nil, err
+	}
+	uc.notifyRoomEvent(ctx, app.GetRoomId(), "linkmic_application_created", map[string]any{
+		"application_id": app.GetApplicationId(),
+		"room_id":        app.GetRoomId(),
+		"applicant_uid":  app.GetApplicantUid(),
+		"status":         app.GetStatus().String(),
+		"created_at":     app.GetCreatedAtUnix(),
+	})
+	return &livev1.ApplyLinkMicResponse{Application: app}, nil
+}
+
+// ListLinkMicApplications lists link-mic applications for the anchor's room.
+func (uc *LiveUsecase) ListLinkMicApplications(ctx context.Context, req *livev1.ListLinkMicApplicationsRequest) (*livev1.ListLinkMicApplicationsResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetRoomId()) == "" || strings.TrimSpace(req.GetOperatorUid()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id and operator_uid are required")
+	}
+	room, err := uc.repo.GetRoom(ctx, strings.TrimSpace(req.GetRoomId()))
+	if err != nil {
+		return nil, err
+	}
+	if room.GetAnchorUid() != strings.TrimSpace(req.GetOperatorUid()) {
+		return nil, commonv1.ErrorErrorReasonForbidden("only anchor can list link mic applications")
+	}
+	apps, err := uc.repo.ListLinkMicApplications(ctx, room.GetRoomId())
+	if err != nil {
+		return nil, err
+	}
+	return &livev1.ListLinkMicApplicationsResponse{Applications: apps}, nil
+}
+
+// DecideLinkMicApplication allows the anchor to approve or reject a pending
+// link-mic application.
+func (uc *LiveUsecase) DecideLinkMicApplication(ctx context.Context, req *livev1.DecideLinkMicApplicationRequest) (*livev1.DecideLinkMicApplicationResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetRoomId()) == "" || strings.TrimSpace(req.GetOperatorUid()) == "" || strings.TrimSpace(req.GetApplicantUid()) == "" {
+		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id, operator_uid and applicant_uid are required")
+	}
+	room, err := uc.repo.GetRoom(ctx, strings.TrimSpace(req.GetRoomId()))
+	if err != nil {
+		return nil, err
+	}
+	if room.GetAnchorUid() != strings.TrimSpace(req.GetOperatorUid()) {
+		return nil, commonv1.ErrorErrorReasonForbidden("only anchor can decide link mic applications")
+	}
+	app, err := uc.repo.DecideLinkMicApplication(ctx, room.GetRoomId(), strings.TrimSpace(req.GetApplicantUid()), req.GetApprove())
+	if err != nil {
+		return nil, err
+	}
+	uc.notifyRoomEvent(ctx, app.GetRoomId(), "linkmic_application_decided", map[string]any{
+		"application_id": app.GetApplicationId(),
+		"room_id":        app.GetRoomId(),
+		"applicant_uid":  app.GetApplicantUid(),
+		"status":         app.GetStatus().String(),
+		"approved":       req.GetApprove(),
+		"decided_at":     app.GetDecidedAtUnix(),
+	})
+	return &livev1.DecideLinkMicApplicationResponse{Application: app}, nil
 }
 
 // JoinLinkMic occupies a mic slot idempotently and issues an RTC token for the guest.
@@ -157,6 +314,7 @@ func (uc *LiveUsecase) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMi
 	if err != nil {
 		return nil, err
 	}
+	_ = uc.repo.ExpireGuestApplication(ctx, req.GetRoomId(), target)
 	if len(updated.GetActiveMicUids()) == 0 &&
 		updated.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		egressID := updated.GetEgressId()
@@ -172,6 +330,12 @@ func (uc *LiveUsecase) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMi
 		if completed {
 			updated.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
 			updated.EgressId = ""
+			updated.LinkmicEnabled = false
+			updated.MixSrsStream = ""
+			uc.notifyRoomEvent(ctx, req.GetRoomId(), "linkmic_stopped", map[string]any{
+				"room_id":           req.GetRoomId(),
+				"stopped_egress_id": egressID,
+			})
 		} else if latest, getErr := uc.repo.GetRoom(ctx, req.GetRoomId()); getErr == nil {
 			updated = latest
 		}
@@ -200,6 +364,7 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 		if err != nil {
 			return nil, err
 		}
+		_ = uc.repo.ExpireGuestApplication(ctx, room.GetRoomId(), req.GetParticipantIdentity())
 		if len(updated.GetActiveMicUids()) == 0 &&
 			updated.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC &&
 			updated.GetEgressId() != "" && uc.rtc != nil {
@@ -207,8 +372,15 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 			if err := uc.rtc.StopEgress(ctx, egressID); err != nil {
 				return nil, err
 			}
-			if _, err := uc.repo.CompleteLinkMicStopIfEmpty(ctx, room.GetRoomId(), egressID); err != nil {
+			completed, err := uc.repo.CompleteLinkMicStopIfEmpty(ctx, room.GetRoomId(), egressID)
+			if err != nil {
 				return nil, err
+			}
+			if completed {
+				uc.notifyRoomEvent(ctx, room.GetRoomId(), "linkmic_stopped", map[string]any{
+					"room_id":           room.GetRoomId(),
+					"stopped_egress_id": egressID,
+				})
 			}
 		}
 		return &livev1.OnLiveKitWebhookResponse{Accepted: true}, nil

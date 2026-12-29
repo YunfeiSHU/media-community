@@ -20,47 +20,67 @@ var _ = binding.EncodeURL
 const _ = http.SupportPackageIsVersion1
 
 const OperationBffWebServiceAbortVodUpload = "/bff.web.v1.BffWebService/AbortVodUpload"
+const OperationBffWebServiceAcceptPkBattle = "/bff.web.v1.BffWebService/AcceptPkBattle"
+const OperationBffWebServiceApplyLinkMic = "/bff.web.v1.BffWebService/ApplyLinkMic"
+const OperationBffWebServiceApproveLinkMic = "/bff.web.v1.BffWebService/ApproveLinkMic"
 const OperationBffWebServiceClearVodWatchHistory = "/bff.web.v1.BffWebService/ClearVodWatchHistory"
 const OperationBffWebServiceCompleteVodUpload = "/bff.web.v1.BffWebService/CompleteVodUpload"
 const OperationBffWebServiceCreateLiveRoom = "/bff.web.v1.BffWebService/CreateLiveRoom"
 const OperationBffWebServiceCreateVodUpload = "/bff.web.v1.BffWebService/CreateVodUpload"
 const OperationBffWebServiceDeleteVodWatchHistory = "/bff.web.v1.BffWebService/DeleteVodWatchHistory"
+const OperationBffWebServiceEndPkBattle = "/bff.web.v1.BffWebService/EndPkBattle"
 const OperationBffWebServiceEnterLiveRoom = "/bff.web.v1.BffWebService/EnterLiveRoom"
+const OperationBffWebServiceGetActivePkSession = "/bff.web.v1.BffWebService/GetActivePkSession"
 const OperationBffWebServiceGetRoomContributions = "/bff.web.v1.BffWebService/GetRoomContributions"
 const OperationBffWebServiceGetVodPlayback = "/bff.web.v1.BffWebService/GetVodPlayback"
 const OperationBffWebServiceGetWalletBalance = "/bff.web.v1.BffWebService/GetWalletBalance"
 const OperationBffWebServiceJoinLinkMic = "/bff.web.v1.BffWebService/JoinLinkMic"
+const OperationBffWebServiceListLinkMicApplications = "/bff.web.v1.BffWebService/ListLinkMicApplications"
 const OperationBffWebServiceListVodUploadParts = "/bff.web.v1.BffWebService/ListVodUploadParts"
 const OperationBffWebServiceListVodVideos = "/bff.web.v1.BffWebService/ListVodVideos"
 const OperationBffWebServiceListVodWatchHistory = "/bff.web.v1.BffWebService/ListVodWatchHistory"
 const OperationBffWebServiceRechargeWallet = "/bff.web.v1.BffWebService/RechargeWallet"
 const OperationBffWebServiceRecordVodWatchHistory = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
+const OperationBffWebServiceRejectLinkMic = "/bff.web.v1.BffWebService/RejectLinkMic"
 const OperationBffWebServiceSendDanmaku = "/bff.web.v1.BffWebService/SendDanmaku"
 const OperationBffWebServiceSendGift = "/bff.web.v1.BffWebService/SendGift"
 const OperationBffWebServiceSendLike = "/bff.web.v1.BffWebService/SendLike"
 const OperationBffWebServiceSignVodUploadParts = "/bff.web.v1.BffWebService/SignVodUploadParts"
+const OperationBffWebServiceStartLinkMic = "/bff.web.v1.BffWebService/StartLinkMic"
+const OperationBffWebServiceStartPkBattle = "/bff.web.v1.BffWebService/StartPkBattle"
+const OperationBffWebServiceStopLinkMic = "/bff.web.v1.BffWebService/StopLinkMic"
 
 type BffWebServiceHTTPServer interface {
 	AbortVodUpload(context.Context, *AbortVodUploadRequest) (*AbortVodUploadResponse, error)
+	AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error)
+	ApplyLinkMic(context.Context, *ApplyLinkMicRequest) (*ApplyLinkMicResponse, error)
+	ApproveLinkMic(context.Context, *ApproveLinkMicRequest) (*ApproveLinkMicResponse, error)
 	ClearVodWatchHistory(context.Context, *ClearVodWatchHistoryRequest) (*ClearVodWatchHistoryResponse, error)
 	CompleteVodUpload(context.Context, *CompleteVodUploadRequest) (*CompleteVodUploadResponse, error)
 	CreateLiveRoom(context.Context, *CreateLiveRoomRequest) (*CreateLiveRoomResponse, error)
 	CreateVodUpload(context.Context, *CreateVodUploadRequest) (*CreateVodUploadResponse, error)
 	DeleteVodWatchHistory(context.Context, *DeleteVodWatchHistoryRequest) (*DeleteVodWatchHistoryResponse, error)
+	EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error)
 	EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error)
+	GetActivePkSession(context.Context, *GetActivePkSessionRequest) (*GetActivePkSessionResponse, error)
 	GetRoomContributions(context.Context, *GetRoomContributionsRequest) (*GetRoomContributionsResponse, error)
 	GetVodPlayback(context.Context, *GetVodPlaybackRequest) (*GetVodPlaybackResponse, error)
 	GetWalletBalance(context.Context, *GetWalletBalanceRequest) (*GetWalletBalanceResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
+	ListLinkMicApplications(context.Context, *ListLinkMicApplicationsRequest) (*ListLinkMicApplicationsResponse, error)
 	ListVodUploadParts(context.Context, *ListVodUploadPartsRequest) (*ListVodUploadPartsResponse, error)
 	ListVodVideos(context.Context, *ListVodVideosRequest) (*ListVodVideosResponse, error)
 	ListVodWatchHistory(context.Context, *ListVodWatchHistoryRequest) (*ListVodWatchHistoryResponse, error)
 	RechargeWallet(context.Context, *RechargeWalletRequest) (*RechargeWalletResponse, error)
 	RecordVodWatchHistory(context.Context, *RecordVodWatchHistoryRequest) (*RecordVodWatchHistoryResponse, error)
+	RejectLinkMic(context.Context, *RejectLinkMicRequest) (*RejectLinkMicResponse, error)
 	SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
 	SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error)
 	SignVodUploadParts(context.Context, *SignVodUploadPartsRequest) (*SignVodUploadPartsResponse, error)
+	StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error)
+	StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error)
+	StopLinkMic(context.Context, *StopLinkMicRequest) (*StopLinkMicResponse, error)
 }
 
 func RegisterBffWebServiceHTTPServer(s *http.Server, srv BffWebServiceHTTPServer) {
@@ -78,7 +98,17 @@ func RegisterBffWebServiceHTTPServer(s *http.Server, srv BffWebServiceHTTPServer
 	r.DELETE("/api/v1/vod/history", _BffWebService_ClearVodWatchHistory0_HTTP_Handler(srv))
 	r.POST("/api/v1/live/rooms", _BffWebService_CreateLiveRoom0_HTTP_Handler(srv))
 	r.GET("/api/v1/live/rooms/{room_id}/enter", _BffWebService_EnterLiveRoom0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/link-mic/start", _BffWebService_StartLinkMic0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/link-mic/stop", _BffWebService_StopLinkMic0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/link-mic/apply", _BffWebService_ApplyLinkMic0_HTTP_Handler(srv))
+	r.GET("/api/v1/live/rooms/{room_id}/link-mic/applications", _BffWebService_ListLinkMicApplications0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/link-mic/approve", _BffWebService_ApproveLinkMic0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/link-mic/reject", _BffWebService_RejectLinkMic0_HTTP_Handler(srv))
 	r.POST("/api/v1/live/rooms/{room_id}/link-mic/join", _BffWebService_JoinLinkMic0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/rooms/{room_id}/pk/start", _BffWebService_StartPkBattle0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/pk/{pk_id}/accept", _BffWebService_AcceptPkBattle0_HTTP_Handler(srv))
+	r.POST("/api/v1/live/pk/{pk_id}/end", _BffWebService_EndPkBattle0_HTTP_Handler(srv))
+	r.GET("/api/v1/live/rooms/{room_id}/pk", _BffWebService_GetActivePkSession0_HTTP_Handler(srv))
 	r.POST("/api/v1/interact/rooms/{room_id}/danmaku", _BffWebService_SendDanmaku0_HTTP_Handler(srv))
 	r.POST("/api/v1/interact/rooms/{room_id}/gifts", _BffWebService_SendGift0_HTTP_Handler(srv))
 	r.POST("/api/v1/interact/rooms/{room_id}/likes", _BffWebService_SendLike0_HTTP_Handler(srv))
@@ -376,6 +406,153 @@ func _BffWebService_EnterLiveRoom0_HTTP_Handler(srv BffWebServiceHTTPServer) fun
 	}
 }
 
+func _BffWebService_StartLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in StartLinkMicRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceStartLinkMic)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.StartLinkMic(ctx, req.(*StartLinkMicRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*StartLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_StopLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in StopLinkMicRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceStopLinkMic)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.StopLinkMic(ctx, req.(*StopLinkMicRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*StopLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_ApplyLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in ApplyLinkMicRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceApplyLinkMic)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.ApplyLinkMic(ctx, req.(*ApplyLinkMicRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*ApplyLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_ListLinkMicApplications0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in ListLinkMicApplicationsRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceListLinkMicApplications)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.ListLinkMicApplications(ctx, req.(*ListLinkMicApplicationsRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*ListLinkMicApplicationsResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_ApproveLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in ApproveLinkMicRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceApproveLinkMic)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.ApproveLinkMic(ctx, req.(*ApproveLinkMicRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*ApproveLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_RejectLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in RejectLinkMicRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceRejectLinkMic)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.RejectLinkMic(ctx, req.(*RejectLinkMicRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*RejectLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
 func _BffWebService_JoinLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
 	return func(ctx http.Context) error {
 		var in JoinLinkMicRequest
@@ -397,6 +574,103 @@ func _BffWebService_JoinLinkMic0_HTTP_Handler(srv BffWebServiceHTTPServer) func(
 			return err
 		}
 		reply := out.(*JoinLinkMicResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_StartPkBattle0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in StartPkBattleRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceStartPkBattle)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.StartPkBattle(ctx, req.(*StartPkBattleRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*StartPkBattleResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_AcceptPkBattle0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in AcceptPkBattleRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceAcceptPkBattle)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.AcceptPkBattle(ctx, req.(*AcceptPkBattleRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*AcceptPkBattleResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_EndPkBattle0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in EndPkBattleRequest
+		if err := ctx.Bind(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceEndPkBattle)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.EndPkBattle(ctx, req.(*EndPkBattleRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*EndPkBattleResponse)
+		return ctx.Result(200, reply)
+	}
+}
+
+func _BffWebService_GetActivePkSession0_HTTP_Handler(srv BffWebServiceHTTPServer) func(ctx http.Context) error {
+	return func(ctx http.Context) error {
+		var in GetActivePkSessionRequest
+		if err := ctx.BindQuery(&in); err != nil {
+			return err
+		}
+		if err := ctx.BindVars(&in); err != nil {
+			return err
+		}
+		http.SetOperation(ctx, OperationBffWebServiceGetActivePkSession)
+		h := ctx.Middleware(func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.GetActivePkSession(ctx, req.(*GetActivePkSessionRequest))
+		})
+		out, err := h(ctx, &in)
+		if err != nil {
+			return err
+		}
+		reply := out.(*GetActivePkSessionResponse)
 		return ctx.Result(200, reply)
 	}
 }
@@ -541,25 +815,35 @@ func _BffWebService_GetRoomContributions0_HTTP_Handler(srv BffWebServiceHTTPServ
 
 type BffWebServiceHTTPClient interface {
 	AbortVodUpload(ctx context.Context, req *AbortVodUploadRequest, opts ...http.CallOption) (rsp *AbortVodUploadResponse, err error)
+	AcceptPkBattle(ctx context.Context, req *AcceptPkBattleRequest, opts ...http.CallOption) (rsp *AcceptPkBattleResponse, err error)
+	ApplyLinkMic(ctx context.Context, req *ApplyLinkMicRequest, opts ...http.CallOption) (rsp *ApplyLinkMicResponse, err error)
+	ApproveLinkMic(ctx context.Context, req *ApproveLinkMicRequest, opts ...http.CallOption) (rsp *ApproveLinkMicResponse, err error)
 	ClearVodWatchHistory(ctx context.Context, req *ClearVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ClearVodWatchHistoryResponse, err error)
 	CompleteVodUpload(ctx context.Context, req *CompleteVodUploadRequest, opts ...http.CallOption) (rsp *CompleteVodUploadResponse, err error)
 	CreateLiveRoom(ctx context.Context, req *CreateLiveRoomRequest, opts ...http.CallOption) (rsp *CreateLiveRoomResponse, err error)
 	CreateVodUpload(ctx context.Context, req *CreateVodUploadRequest, opts ...http.CallOption) (rsp *CreateVodUploadResponse, err error)
 	DeleteVodWatchHistory(ctx context.Context, req *DeleteVodWatchHistoryRequest, opts ...http.CallOption) (rsp *DeleteVodWatchHistoryResponse, err error)
+	EndPkBattle(ctx context.Context, req *EndPkBattleRequest, opts ...http.CallOption) (rsp *EndPkBattleResponse, err error)
 	EnterLiveRoom(ctx context.Context, req *EnterLiveRoomRequest, opts ...http.CallOption) (rsp *EnterLiveRoomResponse, err error)
+	GetActivePkSession(ctx context.Context, req *GetActivePkSessionRequest, opts ...http.CallOption) (rsp *GetActivePkSessionResponse, err error)
 	GetRoomContributions(ctx context.Context, req *GetRoomContributionsRequest, opts ...http.CallOption) (rsp *GetRoomContributionsResponse, err error)
 	GetVodPlayback(ctx context.Context, req *GetVodPlaybackRequest, opts ...http.CallOption) (rsp *GetVodPlaybackResponse, err error)
 	GetWalletBalance(ctx context.Context, req *GetWalletBalanceRequest, opts ...http.CallOption) (rsp *GetWalletBalanceResponse, err error)
 	JoinLinkMic(ctx context.Context, req *JoinLinkMicRequest, opts ...http.CallOption) (rsp *JoinLinkMicResponse, err error)
+	ListLinkMicApplications(ctx context.Context, req *ListLinkMicApplicationsRequest, opts ...http.CallOption) (rsp *ListLinkMicApplicationsResponse, err error)
 	ListVodUploadParts(ctx context.Context, req *ListVodUploadPartsRequest, opts ...http.CallOption) (rsp *ListVodUploadPartsResponse, err error)
 	ListVodVideos(ctx context.Context, req *ListVodVideosRequest, opts ...http.CallOption) (rsp *ListVodVideosResponse, err error)
 	ListVodWatchHistory(ctx context.Context, req *ListVodWatchHistoryRequest, opts ...http.CallOption) (rsp *ListVodWatchHistoryResponse, err error)
 	RechargeWallet(ctx context.Context, req *RechargeWalletRequest, opts ...http.CallOption) (rsp *RechargeWalletResponse, err error)
 	RecordVodWatchHistory(ctx context.Context, req *RecordVodWatchHistoryRequest, opts ...http.CallOption) (rsp *RecordVodWatchHistoryResponse, err error)
+	RejectLinkMic(ctx context.Context, req *RejectLinkMicRequest, opts ...http.CallOption) (rsp *RejectLinkMicResponse, err error)
 	SendDanmaku(ctx context.Context, req *SendDanmakuRequest, opts ...http.CallOption) (rsp *SendDanmakuResponse, err error)
 	SendGift(ctx context.Context, req *SendGiftRequest, opts ...http.CallOption) (rsp *SendGiftResponse, err error)
 	SendLike(ctx context.Context, req *SendLikeRequest, opts ...http.CallOption) (rsp *SendLikeResponse, err error)
 	SignVodUploadParts(ctx context.Context, req *SignVodUploadPartsRequest, opts ...http.CallOption) (rsp *SignVodUploadPartsResponse, err error)
+	StartLinkMic(ctx context.Context, req *StartLinkMicRequest, opts ...http.CallOption) (rsp *StartLinkMicResponse, err error)
+	StartPkBattle(ctx context.Context, req *StartPkBattleRequest, opts ...http.CallOption) (rsp *StartPkBattleResponse, err error)
+	StopLinkMic(ctx context.Context, req *StopLinkMicRequest, opts ...http.CallOption) (rsp *StopLinkMicResponse, err error)
 }
 
 type BffWebServiceHTTPClientImpl struct {
@@ -575,6 +859,45 @@ func (c *BffWebServiceHTTPClientImpl) AbortVodUpload(ctx context.Context, in *Ab
 	pattern := "/api/v1/vod/uploads/{video_id}/abort"
 	path := binding.EncodeURL(pattern, in, false)
 	opts = append(opts, http.Operation(OperationBffWebServiceAbortVodUpload))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...http.CallOption) (*AcceptPkBattleResponse, error) {
+	var out AcceptPkBattleResponse
+	pattern := "/api/v1/live/pk/{pk_id}/accept"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceAcceptPkBattle))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) ApplyLinkMic(ctx context.Context, in *ApplyLinkMicRequest, opts ...http.CallOption) (*ApplyLinkMicResponse, error) {
+	var out ApplyLinkMicResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/apply"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceApplyLinkMic))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) ApproveLinkMic(ctx context.Context, in *ApproveLinkMicRequest, opts ...http.CallOption) (*ApproveLinkMicResponse, error) {
+	var out ApproveLinkMicResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/approve"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceApproveLinkMic))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
 	if err != nil {
@@ -648,11 +971,37 @@ func (c *BffWebServiceHTTPClientImpl) DeleteVodWatchHistory(ctx context.Context,
 	return &out, nil
 }
 
+func (c *BffWebServiceHTTPClientImpl) EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...http.CallOption) (*EndPkBattleResponse, error) {
+	var out EndPkBattleResponse
+	pattern := "/api/v1/live/pk/{pk_id}/end"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceEndPkBattle))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *BffWebServiceHTTPClientImpl) EnterLiveRoom(ctx context.Context, in *EnterLiveRoomRequest, opts ...http.CallOption) (*EnterLiveRoomResponse, error) {
 	var out EnterLiveRoomResponse
 	pattern := "/api/v1/live/rooms/{room_id}/enter"
 	path := binding.EncodeURL(pattern, in, true)
 	opts = append(opts, http.Operation(OperationBffWebServiceEnterLiveRoom))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) GetActivePkSession(ctx context.Context, in *GetActivePkSessionRequest, opts ...http.CallOption) (*GetActivePkSessionResponse, error) {
+	var out GetActivePkSessionResponse
+	pattern := "/api/v1/live/rooms/{room_id}/pk"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationBffWebServiceGetActivePkSession))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
 	if err != nil {
@@ -707,6 +1056,19 @@ func (c *BffWebServiceHTTPClientImpl) JoinLinkMic(ctx context.Context, in *JoinL
 	opts = append(opts, http.Operation(OperationBffWebServiceJoinLinkMic))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) ListLinkMicApplications(ctx context.Context, in *ListLinkMicApplicationsRequest, opts ...http.CallOption) (*ListLinkMicApplicationsResponse, error) {
+	var out ListLinkMicApplicationsResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/applications"
+	path := binding.EncodeURL(pattern, in, true)
+	opts = append(opts, http.Operation(OperationBffWebServiceListLinkMicApplications))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "GET", path, nil, &out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -778,6 +1140,19 @@ func (c *BffWebServiceHTTPClientImpl) RecordVodWatchHistory(ctx context.Context,
 	return &out, nil
 }
 
+func (c *BffWebServiceHTTPClientImpl) RejectLinkMic(ctx context.Context, in *RejectLinkMicRequest, opts ...http.CallOption) (*RejectLinkMicResponse, error) {
+	var out RejectLinkMicResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/reject"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceRejectLinkMic))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *BffWebServiceHTTPClientImpl) SendDanmaku(ctx context.Context, in *SendDanmakuRequest, opts ...http.CallOption) (*SendDanmakuResponse, error) {
 	var out SendDanmakuResponse
 	pattern := "/api/v1/interact/rooms/{room_id}/danmaku"
@@ -822,6 +1197,45 @@ func (c *BffWebServiceHTTPClientImpl) SignVodUploadParts(ctx context.Context, in
 	pattern := "/api/v1/vod/uploads/{video_id}/parts/sign"
 	path := binding.EncodeURL(pattern, in, false)
 	opts = append(opts, http.Operation(OperationBffWebServiceSignVodUploadParts))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) StartLinkMic(ctx context.Context, in *StartLinkMicRequest, opts ...http.CallOption) (*StartLinkMicResponse, error) {
+	var out StartLinkMicResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/start"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceStartLinkMic))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...http.CallOption) (*StartPkBattleResponse, error) {
+	var out StartPkBattleResponse
+	pattern := "/api/v1/live/rooms/{room_id}/pk/start"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceStartPkBattle))
+	opts = append(opts, http.PathTemplate(pattern))
+	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *BffWebServiceHTTPClientImpl) StopLinkMic(ctx context.Context, in *StopLinkMicRequest, opts ...http.CallOption) (*StopLinkMicResponse, error) {
+	var out StopLinkMicResponse
+	pattern := "/api/v1/live/rooms/{room_id}/link-mic/stop"
+	path := binding.EncodeURL(pattern, in, false)
+	opts = append(opts, http.Operation(OperationBffWebServiceStopLinkMic))
 	opts = append(opts, http.PathTemplate(pattern))
 	err := c.cc.Invoke(ctx, "POST", path, in, &out, opts...)
 	if err != nil {

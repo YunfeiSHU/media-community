@@ -19,26 +19,36 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BffWebService_CreateVodUpload_FullMethodName       = "/bff.web.v1.BffWebService/CreateVodUpload"
-	BffWebService_CompleteVodUpload_FullMethodName     = "/bff.web.v1.BffWebService/CompleteVodUpload"
-	BffWebService_SignVodUploadParts_FullMethodName    = "/bff.web.v1.BffWebService/SignVodUploadParts"
-	BffWebService_ListVodUploadParts_FullMethodName    = "/bff.web.v1.BffWebService/ListVodUploadParts"
-	BffWebService_AbortVodUpload_FullMethodName        = "/bff.web.v1.BffWebService/AbortVodUpload"
-	BffWebService_GetVodPlayback_FullMethodName        = "/bff.web.v1.BffWebService/GetVodPlayback"
-	BffWebService_ListVodVideos_FullMethodName         = "/bff.web.v1.BffWebService/ListVodVideos"
-	BffWebService_RecordVodWatchHistory_FullMethodName = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
-	BffWebService_ListVodWatchHistory_FullMethodName   = "/bff.web.v1.BffWebService/ListVodWatchHistory"
-	BffWebService_DeleteVodWatchHistory_FullMethodName = "/bff.web.v1.BffWebService/DeleteVodWatchHistory"
-	BffWebService_ClearVodWatchHistory_FullMethodName  = "/bff.web.v1.BffWebService/ClearVodWatchHistory"
-	BffWebService_CreateLiveRoom_FullMethodName        = "/bff.web.v1.BffWebService/CreateLiveRoom"
-	BffWebService_EnterLiveRoom_FullMethodName         = "/bff.web.v1.BffWebService/EnterLiveRoom"
-	BffWebService_JoinLinkMic_FullMethodName           = "/bff.web.v1.BffWebService/JoinLinkMic"
-	BffWebService_SendDanmaku_FullMethodName           = "/bff.web.v1.BffWebService/SendDanmaku"
-	BffWebService_SendGift_FullMethodName              = "/bff.web.v1.BffWebService/SendGift"
-	BffWebService_SendLike_FullMethodName              = "/bff.web.v1.BffWebService/SendLike"
-	BffWebService_GetWalletBalance_FullMethodName      = "/bff.web.v1.BffWebService/GetWalletBalance"
-	BffWebService_RechargeWallet_FullMethodName        = "/bff.web.v1.BffWebService/RechargeWallet"
-	BffWebService_GetRoomContributions_FullMethodName  = "/bff.web.v1.BffWebService/GetRoomContributions"
+	BffWebService_CreateVodUpload_FullMethodName         = "/bff.web.v1.BffWebService/CreateVodUpload"
+	BffWebService_CompleteVodUpload_FullMethodName       = "/bff.web.v1.BffWebService/CompleteVodUpload"
+	BffWebService_SignVodUploadParts_FullMethodName      = "/bff.web.v1.BffWebService/SignVodUploadParts"
+	BffWebService_ListVodUploadParts_FullMethodName      = "/bff.web.v1.BffWebService/ListVodUploadParts"
+	BffWebService_AbortVodUpload_FullMethodName          = "/bff.web.v1.BffWebService/AbortVodUpload"
+	BffWebService_GetVodPlayback_FullMethodName          = "/bff.web.v1.BffWebService/GetVodPlayback"
+	BffWebService_ListVodVideos_FullMethodName           = "/bff.web.v1.BffWebService/ListVodVideos"
+	BffWebService_RecordVodWatchHistory_FullMethodName   = "/bff.web.v1.BffWebService/RecordVodWatchHistory"
+	BffWebService_ListVodWatchHistory_FullMethodName     = "/bff.web.v1.BffWebService/ListVodWatchHistory"
+	BffWebService_DeleteVodWatchHistory_FullMethodName   = "/bff.web.v1.BffWebService/DeleteVodWatchHistory"
+	BffWebService_ClearVodWatchHistory_FullMethodName    = "/bff.web.v1.BffWebService/ClearVodWatchHistory"
+	BffWebService_CreateLiveRoom_FullMethodName          = "/bff.web.v1.BffWebService/CreateLiveRoom"
+	BffWebService_EnterLiveRoom_FullMethodName           = "/bff.web.v1.BffWebService/EnterLiveRoom"
+	BffWebService_StartLinkMic_FullMethodName            = "/bff.web.v1.BffWebService/StartLinkMic"
+	BffWebService_StopLinkMic_FullMethodName             = "/bff.web.v1.BffWebService/StopLinkMic"
+	BffWebService_ApplyLinkMic_FullMethodName            = "/bff.web.v1.BffWebService/ApplyLinkMic"
+	BffWebService_ListLinkMicApplications_FullMethodName = "/bff.web.v1.BffWebService/ListLinkMicApplications"
+	BffWebService_ApproveLinkMic_FullMethodName          = "/bff.web.v1.BffWebService/ApproveLinkMic"
+	BffWebService_RejectLinkMic_FullMethodName           = "/bff.web.v1.BffWebService/RejectLinkMic"
+	BffWebService_JoinLinkMic_FullMethodName             = "/bff.web.v1.BffWebService/JoinLinkMic"
+	BffWebService_StartPkBattle_FullMethodName           = "/bff.web.v1.BffWebService/StartPkBattle"
+	BffWebService_AcceptPkBattle_FullMethodName          = "/bff.web.v1.BffWebService/AcceptPkBattle"
+	BffWebService_EndPkBattle_FullMethodName             = "/bff.web.v1.BffWebService/EndPkBattle"
+	BffWebService_GetActivePkSession_FullMethodName      = "/bff.web.v1.BffWebService/GetActivePkSession"
+	BffWebService_SendDanmaku_FullMethodName             = "/bff.web.v1.BffWebService/SendDanmaku"
+	BffWebService_SendGift_FullMethodName                = "/bff.web.v1.BffWebService/SendGift"
+	BffWebService_SendLike_FullMethodName                = "/bff.web.v1.BffWebService/SendLike"
+	BffWebService_GetWalletBalance_FullMethodName        = "/bff.web.v1.BffWebService/GetWalletBalance"
+	BffWebService_RechargeWallet_FullMethodName          = "/bff.web.v1.BffWebService/RechargeWallet"
+	BffWebService_GetRoomContributions_FullMethodName    = "/bff.web.v1.BffWebService/GetRoomContributions"
 )
 
 // BffWebServiceClient is the client API for BffWebService service.
@@ -58,7 +68,17 @@ type BffWebServiceClient interface {
 	ClearVodWatchHistory(ctx context.Context, in *ClearVodWatchHistoryRequest, opts ...grpc.CallOption) (*ClearVodWatchHistoryResponse, error)
 	CreateLiveRoom(ctx context.Context, in *CreateLiveRoomRequest, opts ...grpc.CallOption) (*CreateLiveRoomResponse, error)
 	EnterLiveRoom(ctx context.Context, in *EnterLiveRoomRequest, opts ...grpc.CallOption) (*EnterLiveRoomResponse, error)
+	StartLinkMic(ctx context.Context, in *StartLinkMicRequest, opts ...grpc.CallOption) (*StartLinkMicResponse, error)
+	StopLinkMic(ctx context.Context, in *StopLinkMicRequest, opts ...grpc.CallOption) (*StopLinkMicResponse, error)
+	ApplyLinkMic(ctx context.Context, in *ApplyLinkMicRequest, opts ...grpc.CallOption) (*ApplyLinkMicResponse, error)
+	ListLinkMicApplications(ctx context.Context, in *ListLinkMicApplicationsRequest, opts ...grpc.CallOption) (*ListLinkMicApplicationsResponse, error)
+	ApproveLinkMic(ctx context.Context, in *ApproveLinkMicRequest, opts ...grpc.CallOption) (*ApproveLinkMicResponse, error)
+	RejectLinkMic(ctx context.Context, in *RejectLinkMicRequest, opts ...grpc.CallOption) (*RejectLinkMicResponse, error)
 	JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error)
+	StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error)
+	AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...grpc.CallOption) (*AcceptPkBattleResponse, error)
+	EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...grpc.CallOption) (*EndPkBattleResponse, error)
+	GetActivePkSession(ctx context.Context, in *GetActivePkSessionRequest, opts ...grpc.CallOption) (*GetActivePkSessionResponse, error)
 	SendDanmaku(ctx context.Context, in *SendDanmakuRequest, opts ...grpc.CallOption) (*SendDanmakuResponse, error)
 	SendGift(ctx context.Context, in *SendGiftRequest, opts ...grpc.CallOption) (*SendGiftResponse, error)
 	SendLike(ctx context.Context, in *SendLikeRequest, opts ...grpc.CallOption) (*SendLikeResponse, error)
@@ -205,10 +225,110 @@ func (c *bffWebServiceClient) EnterLiveRoom(ctx context.Context, in *EnterLiveRo
 	return out, nil
 }
 
+func (c *bffWebServiceClient) StartLinkMic(ctx context.Context, in *StartLinkMicRequest, opts ...grpc.CallOption) (*StartLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_StartLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) StopLinkMic(ctx context.Context, in *StopLinkMicRequest, opts ...grpc.CallOption) (*StopLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StopLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_StopLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ApplyLinkMic(ctx context.Context, in *ApplyLinkMicRequest, opts ...grpc.CallOption) (*ApplyLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplyLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ApplyLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ListLinkMicApplications(ctx context.Context, in *ListLinkMicApplicationsRequest, opts ...grpc.CallOption) (*ListLinkMicApplicationsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListLinkMicApplicationsResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ListLinkMicApplications_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) ApproveLinkMic(ctx context.Context, in *ApproveLinkMicRequest, opts ...grpc.CallOption) (*ApproveLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApproveLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_ApproveLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) RejectLinkMic(ctx context.Context, in *RejectLinkMicRequest, opts ...grpc.CallOption) (*RejectLinkMicResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RejectLinkMicResponse)
+	err := c.cc.Invoke(ctx, BffWebService_RejectLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *bffWebServiceClient) JoinLinkMic(ctx context.Context, in *JoinLinkMicRequest, opts ...grpc.CallOption) (*JoinLinkMicResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(JoinLinkMicResponse)
 	err := c.cc.Invoke(ctx, BffWebService_JoinLinkMic_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) StartPkBattle(ctx context.Context, in *StartPkBattleRequest, opts ...grpc.CallOption) (*StartPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartPkBattleResponse)
+	err := c.cc.Invoke(ctx, BffWebService_StartPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) AcceptPkBattle(ctx context.Context, in *AcceptPkBattleRequest, opts ...grpc.CallOption) (*AcceptPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AcceptPkBattleResponse)
+	err := c.cc.Invoke(ctx, BffWebService_AcceptPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) EndPkBattle(ctx context.Context, in *EndPkBattleRequest, opts ...grpc.CallOption) (*EndPkBattleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndPkBattleResponse)
+	err := c.cc.Invoke(ctx, BffWebService_EndPkBattle_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *bffWebServiceClient) GetActivePkSession(ctx context.Context, in *GetActivePkSessionRequest, opts ...grpc.CallOption) (*GetActivePkSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetActivePkSessionResponse)
+	err := c.cc.Invoke(ctx, BffWebService_GetActivePkSession_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +412,17 @@ type BffWebServiceServer interface {
 	ClearVodWatchHistory(context.Context, *ClearVodWatchHistoryRequest) (*ClearVodWatchHistoryResponse, error)
 	CreateLiveRoom(context.Context, *CreateLiveRoomRequest) (*CreateLiveRoomResponse, error)
 	EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error)
+	StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error)
+	StopLinkMic(context.Context, *StopLinkMicRequest) (*StopLinkMicResponse, error)
+	ApplyLinkMic(context.Context, *ApplyLinkMicRequest) (*ApplyLinkMicResponse, error)
+	ListLinkMicApplications(context.Context, *ListLinkMicApplicationsRequest) (*ListLinkMicApplicationsResponse, error)
+	ApproveLinkMic(context.Context, *ApproveLinkMicRequest) (*ApproveLinkMicResponse, error)
+	RejectLinkMic(context.Context, *RejectLinkMicRequest) (*RejectLinkMicResponse, error)
 	JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error)
+	StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error)
+	AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error)
+	EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error)
+	GetActivePkSession(context.Context, *GetActivePkSessionRequest) (*GetActivePkSessionResponse, error)
 	SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error)
 	SendGift(context.Context, *SendGiftRequest) (*SendGiftResponse, error)
 	SendLike(context.Context, *SendLikeRequest) (*SendLikeResponse, error)
@@ -348,8 +478,38 @@ func (UnimplementedBffWebServiceServer) CreateLiveRoom(context.Context, *CreateL
 func (UnimplementedBffWebServiceServer) EnterLiveRoom(context.Context, *EnterLiveRoomRequest) (*EnterLiveRoomResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method EnterLiveRoom not implemented")
 }
+func (UnimplementedBffWebServiceServer) StartLinkMic(context.Context, *StartLinkMicRequest) (*StartLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) StopLinkMic(context.Context, *StopLinkMicRequest) (*StopLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StopLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) ApplyLinkMic(context.Context, *ApplyLinkMicRequest) (*ApplyLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApplyLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) ListLinkMicApplications(context.Context, *ListLinkMicApplicationsRequest) (*ListLinkMicApplicationsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListLinkMicApplications not implemented")
+}
+func (UnimplementedBffWebServiceServer) ApproveLinkMic(context.Context, *ApproveLinkMicRequest) (*ApproveLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ApproveLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) RejectLinkMic(context.Context, *RejectLinkMicRequest) (*RejectLinkMicResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RejectLinkMic not implemented")
+}
 func (UnimplementedBffWebServiceServer) JoinLinkMic(context.Context, *JoinLinkMicRequest) (*JoinLinkMicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method JoinLinkMic not implemented")
+}
+func (UnimplementedBffWebServiceServer) StartPkBattle(context.Context, *StartPkBattleRequest) (*StartPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartPkBattle not implemented")
+}
+func (UnimplementedBffWebServiceServer) AcceptPkBattle(context.Context, *AcceptPkBattleRequest) (*AcceptPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AcceptPkBattle not implemented")
+}
+func (UnimplementedBffWebServiceServer) EndPkBattle(context.Context, *EndPkBattleRequest) (*EndPkBattleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method EndPkBattle not implemented")
+}
+func (UnimplementedBffWebServiceServer) GetActivePkSession(context.Context, *GetActivePkSessionRequest) (*GetActivePkSessionResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetActivePkSession not implemented")
 }
 func (UnimplementedBffWebServiceServer) SendDanmaku(context.Context, *SendDanmakuRequest) (*SendDanmakuResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SendDanmaku not implemented")
@@ -624,6 +784,114 @@ func _BffWebService_EnterLiveRoom_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BffWebService_StartLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).StartLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_StartLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).StartLinkMic(ctx, req.(*StartLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_StopLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).StopLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_StopLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).StopLinkMic(ctx, req.(*StopLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ApplyLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplyLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ApplyLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ApplyLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ApplyLinkMic(ctx, req.(*ApplyLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ListLinkMicApplications_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListLinkMicApplicationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ListLinkMicApplications(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ListLinkMicApplications_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ListLinkMicApplications(ctx, req.(*ListLinkMicApplicationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_ApproveLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApproveLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).ApproveLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_ApproveLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).ApproveLinkMic(ctx, req.(*ApproveLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_RejectLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RejectLinkMicRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).RejectLinkMic(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_RejectLinkMic_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).RejectLinkMic(ctx, req.(*RejectLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _BffWebService_JoinLinkMic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(JoinLinkMicRequest)
 	if err := dec(in); err != nil {
@@ -638,6 +906,78 @@ func _BffWebService_JoinLinkMic_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(BffWebServiceServer).JoinLinkMic(ctx, req.(*JoinLinkMicRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_StartPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).StartPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_StartPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).StartPkBattle(ctx, req.(*StartPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_AcceptPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AcceptPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).AcceptPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_AcceptPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).AcceptPkBattle(ctx, req.(*AcceptPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_EndPkBattle_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndPkBattleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).EndPkBattle(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_EndPkBattle_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).EndPkBattle(ctx, req.(*EndPkBattleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BffWebService_GetActivePkSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetActivePkSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BffWebServiceServer).GetActivePkSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BffWebService_GetActivePkSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BffWebServiceServer).GetActivePkSession(ctx, req.(*GetActivePkSessionRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -810,8 +1150,48 @@ var BffWebService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _BffWebService_EnterLiveRoom_Handler,
 		},
 		{
+			MethodName: "StartLinkMic",
+			Handler:    _BffWebService_StartLinkMic_Handler,
+		},
+		{
+			MethodName: "StopLinkMic",
+			Handler:    _BffWebService_StopLinkMic_Handler,
+		},
+		{
+			MethodName: "ApplyLinkMic",
+			Handler:    _BffWebService_ApplyLinkMic_Handler,
+		},
+		{
+			MethodName: "ListLinkMicApplications",
+			Handler:    _BffWebService_ListLinkMicApplications_Handler,
+		},
+		{
+			MethodName: "ApproveLinkMic",
+			Handler:    _BffWebService_ApproveLinkMic_Handler,
+		},
+		{
+			MethodName: "RejectLinkMic",
+			Handler:    _BffWebService_RejectLinkMic_Handler,
+		},
+		{
 			MethodName: "JoinLinkMic",
 			Handler:    _BffWebService_JoinLinkMic_Handler,
+		},
+		{
+			MethodName: "StartPkBattle",
+			Handler:    _BffWebService_StartPkBattle_Handler,
+		},
+		{
+			MethodName: "AcceptPkBattle",
+			Handler:    _BffWebService_AcceptPkBattle_Handler,
+		},
+		{
+			MethodName: "EndPkBattle",
+			Handler:    _BffWebService_EndPkBattle_Handler,
+		},
+		{
+			MethodName: "GetActivePkSession",
+			Handler:    _BffWebService_GetActivePkSession_Handler,
 		},
 		{
 			MethodName: "SendDanmaku",

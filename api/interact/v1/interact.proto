@@ -58,6 +58,7 @@ message SendGiftResponse {
   string ledger_id = 1;
   int64 remaining_balance_cents = 2;
   bool deduplicated = 3;
+  int64 total_cents = 4;
 }
 
 message BroadcastSystemEventRequest {

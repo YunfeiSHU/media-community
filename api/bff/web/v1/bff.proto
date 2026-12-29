@@ -171,6 +171,97 @@ message EnterLiveRoomResponse {
   string abr_master_hls_url = 6;
   repeated common.v1.MediaProfile abr_profiles = 7;
   string abr_mode = 8;
+  live.v1.PkSession active_pk = 9;
+}
+
+message StartLinkMicRequest {
+  string room_id = 1;
+  repeated string guest_uids = 2;
+  string layout = 3;
+}
+
+message StartLinkMicResponse {
+  string livekit_room_name = 1;
+  string egress_id = 2;
+  string anchor_rtc_token = 3;
+  string mix_srs_stream = 4;
+}
+
+message StopLinkMicRequest {
+  string room_id = 1;
+}
+
+message StopLinkMicResponse {
+  live.v1.RoomStatus status = 1;
+  string stopped_egress_id = 2;
+}
+
+message ApplyLinkMicRequest {
+  string room_id = 1;
+}
+
+message ApplyLinkMicResponse {
+  live.v1.LinkMicApplication application = 1;
+}
+
+message ListLinkMicApplicationsRequest {
+  string room_id = 1;
+}
+
+message ListLinkMicApplicationsResponse {
+  repeated live.v1.LinkMicApplication applications = 1;
+}
+
+message ApproveLinkMicRequest {
+  string room_id = 1;
+  string applicant_uid = 2;
+}
+
+message ApproveLinkMicResponse {
+  live.v1.LinkMicApplication application = 1;
+}
+
+message RejectLinkMicRequest {
+  string room_id = 1;
+  string applicant_uid = 2;
+}
+
+message RejectLinkMicResponse {
+  live.v1.LinkMicApplication application = 1;
+}
+
+message StartPkBattleRequest {
+  string room_id = 1;
+  string away_room_id = 2;
+  int32 duration_sec = 3;
+}
+
+message StartPkBattleResponse {
+  live.v1.PkSession session = 1;
+}
+
+message AcceptPkBattleRequest {
+  string pk_id = 1;
+}
+
+message AcceptPkBattleResponse {
+  live.v1.PkSession session = 1;
+}
+
+message EndPkBattleRequest {
+  string pk_id = 1;
+}
+
+message EndPkBattleResponse {
+  live.v1.PkSession session = 1;
+}
+
+message GetActivePkSessionRequest {
+  string room_id = 1;
+}
+
+message GetActivePkSessionResponse {
+  live.v1.PkSession session = 1;
 }
 
 message JoinLinkMicRequest {
@@ -211,6 +302,7 @@ message SendGiftResponse {
   string ledger_id = 1;
   int64 remaining_balance_cents = 2;
   bool deduplicated = 3;
+  int64 total_cents = 4;
 }
 
 message SendLikeRequest {
@@ -332,10 +424,78 @@ service BffWebService {
     };
   }
 
+  rpc StartLinkMic(StartLinkMicRequest) returns (StartLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/start"
+      body: "*"
+    };
+  }
+
+  rpc StopLinkMic(StopLinkMicRequest) returns (StopLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/stop"
+      body: "*"
+    };
+  }
+
+  rpc ApplyLinkMic(ApplyLinkMicRequest) returns (ApplyLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/apply"
+      body: "*"
+    };
+  }
+
+  rpc ListLinkMicApplications(ListLinkMicApplicationsRequest) returns (ListLinkMicApplicationsResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/live/rooms/{room_id}/link-mic/applications"
+    };
+  }
+
+  rpc ApproveLinkMic(ApproveLinkMicRequest) returns (ApproveLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/approve"
+      body: "*"
+    };
+  }
+
+  rpc RejectLinkMic(RejectLinkMicRequest) returns (RejectLinkMicResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/link-mic/reject"
+      body: "*"
+    };
+  }
+
   rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse) {
     option (google.api.http) = {
       post: "/api/v1/live/rooms/{room_id}/link-mic/join"
       body: "*"
+    };
+  }
+
+  rpc StartPkBattle(StartPkBattleRequest) returns (StartPkBattleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/rooms/{room_id}/pk/start"
+      body: "*"
+    };
+  }
+
+  rpc AcceptPkBattle(AcceptPkBattleRequest) returns (AcceptPkBattleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/pk/{pk_id}/accept"
+      body: "*"
+    };
+  }
+
+  rpc EndPkBattle(EndPkBattleRequest) returns (EndPkBattleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/live/pk/{pk_id}/end"
+      body: "*"
+    };
+  }
+
+  rpc GetActivePkSession(GetActivePkSessionRequest) returns (GetActivePkSessionResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/live/rooms/{room_id}/pk"
     };
   }
 

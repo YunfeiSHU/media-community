@@ -32,6 +32,9 @@ message LiveRoom {
   // Opaque publication version. Changes on reconnect, never contains an SRS ID.
   string publish_id = 14;
   int64 stop_pending_until = 15;
+  bool linkmic_enabled = 16;
+  string mix_srs_stream = 17;
+  string linkmic_layout = 18;
 }
 
 message CreateRoomRequest {
@@ -64,6 +67,7 @@ message StartLinkMicResponse {
   string livekit_room_name = 1;
   string egress_id = 2;
   string anchor_rtc_token = 3;
+  string mix_srs_stream = 4;
 }
 
 message JoinLinkMicRequest {
@@ -86,6 +90,133 @@ message LeaveLinkMicRequest {
 message LeaveLinkMicResponse {
   RoomStatus status = 1;
   repeated string active_mic_uids = 2;
+}
+
+enum LinkMicApplicationStatus {
+  LINK_MIC_APPLICATION_STATUS_UNSPECIFIED = 0;
+  LINK_MIC_APPLICATION_STATUS_PENDING = 1;
+  LINK_MIC_APPLICATION_STATUS_APPROVED = 2;
+  LINK_MIC_APPLICATION_STATUS_REJECTED = 3;
+  LINK_MIC_APPLICATION_STATUS_CANCELLED = 4;
+  LINK_MIC_APPLICATION_STATUS_EXPIRED = 5;
+}
+
+message LinkMicApplication {
+  string application_id = 1;
+  string room_id = 2;
+  string applicant_uid = 3;
+  LinkMicApplicationStatus status = 4;
+  int64 created_at_unix = 5;
+  int64 decided_at_unix = 6;
+}
+
+message StopLinkMicRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+}
+
+message StopLinkMicResponse {
+  RoomStatus status = 1;
+  string stopped_egress_id = 2;
+}
+
+message ApplyLinkMicRequest {
+  string room_id = 1;
+  string applicant_uid = 2;
+}
+
+message ApplyLinkMicResponse {
+  LinkMicApplication application = 1;
+}
+
+message ListLinkMicApplicationsRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+}
+
+message ListLinkMicApplicationsResponse {
+  repeated LinkMicApplication applications = 1;
+}
+
+message DecideLinkMicApplicationRequest {
+  string room_id = 1;
+  string operator_uid = 2;
+  string applicant_uid = 3;
+  bool approve = 4;
+}
+
+message DecideLinkMicApplicationResponse {
+  LinkMicApplication application = 1;
+}
+
+enum PkSessionStatus {
+  PK_SESSION_STATUS_UNSPECIFIED = 0;
+  PK_SESSION_STATUS_INVITED = 1;
+  PK_SESSION_STATUS_ACTIVE = 2;
+  PK_SESSION_STATUS_SETTLED = 3;
+  PK_SESSION_STATUS_CANCELLED = 4;
+}
+
+message PkSession {
+  string pk_id = 1;
+  string home_room_id = 2;
+  string away_room_id = 3;
+  string home_anchor_uid = 4;
+  string away_anchor_uid = 5;
+  PkSessionStatus status = 6;
+  int32 duration_sec = 7;
+  int64 started_at_unix = 8;
+  int64 ends_at_unix = 9;
+  int64 home_score_cents = 10;
+  int64 away_score_cents = 11;
+}
+
+message StartPkBattleRequest {
+  string home_room_id = 1;
+  string away_room_id = 2;
+  string operator_uid = 3;
+  int32 duration_sec = 4;
+}
+
+message StartPkBattleResponse {
+  PkSession session = 1;
+}
+
+message AcceptPkBattleRequest {
+  string pk_id = 1;
+  string operator_uid = 2;
+}
+
+message AcceptPkBattleResponse {
+  PkSession session = 1;
+}
+
+message EndPkBattleRequest {
+  string pk_id = 1;
+  string operator_uid = 2;
+}
+
+message EndPkBattleResponse {
+  PkSession session = 1;
+}
+
+message GetActivePkSessionRequest {
+  string room_id = 1;
+}
+
+message GetActivePkSessionResponse {
+  PkSession session = 1;
+}
+
+message AddPkScoreRequest {
+  string room_id = 1;
+  string receiver_uid = 2;
+  int64 delta_cents = 3;
+}
+
+message AddPkScoreResponse {
+  PkSession session = 1;
+  bool updated = 2;
 }
 
 message StopPublishRequest {
@@ -186,8 +317,17 @@ service LiveService {
   rpc CreateRoom(CreateRoomRequest) returns (CreateRoomResponse);
   rpc GetRoom(GetRoomRequest) returns (GetRoomResponse);
   rpc StartLinkMic(StartLinkMicRequest) returns (StartLinkMicResponse);
+  rpc StopLinkMic(StopLinkMicRequest) returns (StopLinkMicResponse);
+  rpc ApplyLinkMic(ApplyLinkMicRequest) returns (ApplyLinkMicResponse);
+  rpc ListLinkMicApplications(ListLinkMicApplicationsRequest) returns (ListLinkMicApplicationsResponse);
+  rpc DecideLinkMicApplication(DecideLinkMicApplicationRequest) returns (DecideLinkMicApplicationResponse);
   rpc JoinLinkMic(JoinLinkMicRequest) returns (JoinLinkMicResponse);
   rpc LeaveLinkMic(LeaveLinkMicRequest) returns (LeaveLinkMicResponse);
+  rpc StartPkBattle(StartPkBattleRequest) returns (StartPkBattleResponse);
+  rpc AcceptPkBattle(AcceptPkBattleRequest) returns (AcceptPkBattleResponse);
+  rpc EndPkBattle(EndPkBattleRequest) returns (EndPkBattleResponse);
+  rpc GetActivePkSession(GetActivePkSessionRequest) returns (GetActivePkSessionResponse);
+  rpc AddPkScore(AddPkScoreRequest) returns (AddPkScoreResponse);
   rpc StopPublish(StopPublishRequest) returns (StopPublishResponse);
   rpc ForceCutoff(ForceCutoffRequest) returns (ForceCutoffResponse);
   rpc EnsureLiveABR(EnsureLiveABRRequest) returns (EnsureLiveABRResponse);

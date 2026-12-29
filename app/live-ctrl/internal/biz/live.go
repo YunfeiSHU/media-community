@@ -37,6 +37,19 @@ type LiveRepo interface {
 	TransitionRoomLive(ctx context.Context, roomID string, startedAtUnix int64, clientID string) (*livev1.LiveRoom, error)
 	TransitionRoomIdle(ctx context.Context, roomID string, expected string) (bool, error)
 	SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error)
+	SetRoomLinkMicState(ctx context.Context, roomID, livekitRoomName, egressID, layout, mixStream string) (*livev1.LiveRoom, error)
+	StopRoomLinkMic(ctx context.Context, roomID string) (room *livev1.LiveRoom, stoppedEgressID string, err error)
+	ApplyLinkMic(ctx context.Context, roomID, applicantUID string) (*livev1.LinkMicApplication, error)
+	ListLinkMicApplications(ctx context.Context, roomID string) ([]*livev1.LinkMicApplication, error)
+	DecideLinkMicApplication(ctx context.Context, roomID, applicantUID string, approve bool) (*livev1.LinkMicApplication, error)
+	ApproveLinkMicGuests(ctx context.Context, roomID string, guestUIDs []string) error
+	ExpireGuestApplication(ctx context.Context, roomID, applicantUID string) error
+	CreatePkSession(ctx context.Context, session *livev1.PkSession, nowUnix int64) (*livev1.PkSession, error)
+	GetPkSession(ctx context.Context, pkID string) (*livev1.PkSession, error)
+	GetActivePkSession(ctx context.Context, roomID string, nowUnix int64) (session *livev1.PkSession, autoSettled bool, err error)
+	AcceptPkSession(ctx context.Context, pkID, operatorUID string, nowUnix int64) (*livev1.PkSession, error)
+	EndPkSession(ctx context.Context, pkID, operatorUID string) (*livev1.PkSession, error)
+	AddPkScore(ctx context.Context, roomID string, deltaCents int64, nowUnix int64) (session *livev1.PkSession, updated bool, autoSettled bool, err error)
 	ClaimStop(ctx context.Context, req *livev1.StopPublishRequest, now int64) (StopTarget, error)
 	BanRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error)
 	SetRoomDVRVideo(ctx context.Context, roomID, vodVideoID string) error
@@ -58,6 +71,12 @@ type StreamController interface {
 // SystemNotifier notifies the room_sys channel that a room has been banned.
 type SystemNotifier interface {
 	NotifyRoomBanned(ctx context.Context, roomID, reason string) error
+}
+
+// RoomEventNotifier is an optional extension of SystemNotifier for broadcasting
+// structured link-mic, stream-route, and PK lifecycle events to room_sys:<room_id>.
+type RoomEventNotifier interface {
+	NotifyRoomEvent(ctx context.Context, roomID, eventType string, payload any) error
 }
 
 // LiveUsecase encapsulates live streaming and hook orchestration.

@@ -78,6 +78,119 @@ func (RoomStatus) EnumDescriptor() ([]byte, []int) {
 	return file_live_v1_live_proto_rawDescGZIP(), []int{0}
 }
 
+type LinkMicApplicationStatus int32
+
+const (
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_UNSPECIFIED LinkMicApplicationStatus = 0
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_PENDING     LinkMicApplicationStatus = 1
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_APPROVED    LinkMicApplicationStatus = 2
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_REJECTED    LinkMicApplicationStatus = 3
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_CANCELLED   LinkMicApplicationStatus = 4
+	LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_EXPIRED     LinkMicApplicationStatus = 5
+)
+
+// Enum value maps for LinkMicApplicationStatus.
+var (
+	LinkMicApplicationStatus_name = map[int32]string{
+		0: "LINK_MIC_APPLICATION_STATUS_UNSPECIFIED",
+		1: "LINK_MIC_APPLICATION_STATUS_PENDING",
+		2: "LINK_MIC_APPLICATION_STATUS_APPROVED",
+		3: "LINK_MIC_APPLICATION_STATUS_REJECTED",
+		4: "LINK_MIC_APPLICATION_STATUS_CANCELLED",
+		5: "LINK_MIC_APPLICATION_STATUS_EXPIRED",
+	}
+	LinkMicApplicationStatus_value = map[string]int32{
+		"LINK_MIC_APPLICATION_STATUS_UNSPECIFIED": 0,
+		"LINK_MIC_APPLICATION_STATUS_PENDING":     1,
+		"LINK_MIC_APPLICATION_STATUS_APPROVED":    2,
+		"LINK_MIC_APPLICATION_STATUS_REJECTED":    3,
+		"LINK_MIC_APPLICATION_STATUS_CANCELLED":   4,
+		"LINK_MIC_APPLICATION_STATUS_EXPIRED":     5,
+	}
+)
+
+func (x LinkMicApplicationStatus) Enum() *LinkMicApplicationStatus {
+	p := new(LinkMicApplicationStatus)
+	*p = x
+	return p
+}
+
+func (x LinkMicApplicationStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (LinkMicApplicationStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_live_v1_live_proto_enumTypes[1].Descriptor()
+}
+
+func (LinkMicApplicationStatus) Type() protoreflect.EnumType {
+	return &file_live_v1_live_proto_enumTypes[1]
+}
+
+func (x LinkMicApplicationStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use LinkMicApplicationStatus.Descriptor instead.
+func (LinkMicApplicationStatus) EnumDescriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{1}
+}
+
+type PkSessionStatus int32
+
+const (
+	PkSessionStatus_PK_SESSION_STATUS_UNSPECIFIED PkSessionStatus = 0
+	PkSessionStatus_PK_SESSION_STATUS_INVITED     PkSessionStatus = 1
+	PkSessionStatus_PK_SESSION_STATUS_ACTIVE      PkSessionStatus = 2
+	PkSessionStatus_PK_SESSION_STATUS_SETTLED     PkSessionStatus = 3
+	PkSessionStatus_PK_SESSION_STATUS_CANCELLED   PkSessionStatus = 4
+)
+
+// Enum value maps for PkSessionStatus.
+var (
+	PkSessionStatus_name = map[int32]string{
+		0: "PK_SESSION_STATUS_UNSPECIFIED",
+		1: "PK_SESSION_STATUS_INVITED",
+		2: "PK_SESSION_STATUS_ACTIVE",
+		3: "PK_SESSION_STATUS_SETTLED",
+		4: "PK_SESSION_STATUS_CANCELLED",
+	}
+	PkSessionStatus_value = map[string]int32{
+		"PK_SESSION_STATUS_UNSPECIFIED": 0,
+		"PK_SESSION_STATUS_INVITED":     1,
+		"PK_SESSION_STATUS_ACTIVE":      2,
+		"PK_SESSION_STATUS_SETTLED":     3,
+		"PK_SESSION_STATUS_CANCELLED":   4,
+	}
+)
+
+func (x PkSessionStatus) Enum() *PkSessionStatus {
+	p := new(PkSessionStatus)
+	*p = x
+	return p
+}
+
+func (x PkSessionStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PkSessionStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_live_v1_live_proto_enumTypes[2].Descriptor()
+}
+
+func (PkSessionStatus) Type() protoreflect.EnumType {
+	return &file_live_v1_live_proto_enumTypes[2]
+}
+
+func (x PkSessionStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PkSessionStatus.Descriptor instead.
+func (PkSessionStatus) EnumDescriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{2}
+}
+
 type LiveRoom struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	RoomId          string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
@@ -96,6 +209,9 @@ type LiveRoom struct {
 	// Opaque publication version. Changes on reconnect, never contains an SRS ID.
 	PublishId        string `protobuf:"bytes,14,opt,name=publish_id,json=publishId,proto3" json:"publish_id,omitempty"`
 	StopPendingUntil int64  `protobuf:"varint,15,opt,name=stop_pending_until,json=stopPendingUntil,proto3" json:"stop_pending_until,omitempty"`
+	LinkmicEnabled   bool   `protobuf:"varint,16,opt,name=linkmic_enabled,json=linkmicEnabled,proto3" json:"linkmic_enabled,omitempty"`
+	MixSrsStream     string `protobuf:"bytes,17,opt,name=mix_srs_stream,json=mixSrsStream,proto3" json:"mix_srs_stream,omitempty"`
+	LinkmicLayout    string `protobuf:"bytes,18,opt,name=linkmic_layout,json=linkmicLayout,proto3" json:"linkmic_layout,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -233,6 +349,27 @@ func (x *LiveRoom) GetStopPendingUntil() int64 {
 		return x.StopPendingUntil
 	}
 	return 0
+}
+
+func (x *LiveRoom) GetLinkmicEnabled() bool {
+	if x != nil {
+		return x.LinkmicEnabled
+	}
+	return false
+}
+
+func (x *LiveRoom) GetMixSrsStream() string {
+	if x != nil {
+		return x.MixSrsStream
+	}
+	return ""
+}
+
+func (x *LiveRoom) GetLinkmicLayout() string {
+	if x != nil {
+		return x.LinkmicLayout
+	}
+	return ""
 }
 
 type CreateRoomRequest struct {
@@ -508,6 +645,7 @@ type StartLinkMicResponse struct {
 	LivekitRoomName string                 `protobuf:"bytes,1,opt,name=livekit_room_name,json=livekitRoomName,proto3" json:"livekit_room_name,omitempty"`
 	EgressId        string                 `protobuf:"bytes,2,opt,name=egress_id,json=egressId,proto3" json:"egress_id,omitempty"`
 	AnchorRtcToken  string                 `protobuf:"bytes,3,opt,name=anchor_rtc_token,json=anchorRtcToken,proto3" json:"anchor_rtc_token,omitempty"`
+	MixSrsStream    string                 `protobuf:"bytes,4,opt,name=mix_srs_stream,json=mixSrsStream,proto3" json:"mix_srs_stream,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -559,6 +697,13 @@ func (x *StartLinkMicResponse) GetEgressId() string {
 func (x *StartLinkMicResponse) GetAnchorRtcToken() string {
 	if x != nil {
 		return x.AnchorRtcToken
+	}
+	return ""
+}
+
+func (x *StartLinkMicResponse) GetMixSrsStream() string {
+	if x != nil {
+		return x.MixSrsStream
 	}
 	return ""
 }
@@ -787,6 +932,1126 @@ func (x *LeaveLinkMicResponse) GetActiveMicUids() []string {
 	return nil
 }
 
+type LinkMicApplication struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	ApplicationId string                   `protobuf:"bytes,1,opt,name=application_id,json=applicationId,proto3" json:"application_id,omitempty"`
+	RoomId        string                   `protobuf:"bytes,2,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	ApplicantUid  string                   `protobuf:"bytes,3,opt,name=applicant_uid,json=applicantUid,proto3" json:"applicant_uid,omitempty"`
+	Status        LinkMicApplicationStatus `protobuf:"varint,4,opt,name=status,proto3,enum=live.v1.LinkMicApplicationStatus" json:"status,omitempty"`
+	CreatedAtUnix int64                    `protobuf:"varint,5,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	DecidedAtUnix int64                    `protobuf:"varint,6,opt,name=decided_at_unix,json=decidedAtUnix,proto3" json:"decided_at_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkMicApplication) Reset() {
+	*x = LinkMicApplication{}
+	mi := &file_live_v1_live_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkMicApplication) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkMicApplication) ProtoMessage() {}
+
+func (x *LinkMicApplication) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkMicApplication.ProtoReflect.Descriptor instead.
+func (*LinkMicApplication) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *LinkMicApplication) GetApplicationId() string {
+	if x != nil {
+		return x.ApplicationId
+	}
+	return ""
+}
+
+func (x *LinkMicApplication) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *LinkMicApplication) GetApplicantUid() string {
+	if x != nil {
+		return x.ApplicantUid
+	}
+	return ""
+}
+
+func (x *LinkMicApplication) GetStatus() LinkMicApplicationStatus {
+	if x != nil {
+		return x.Status
+	}
+	return LinkMicApplicationStatus_LINK_MIC_APPLICATION_STATUS_UNSPECIFIED
+}
+
+func (x *LinkMicApplication) GetCreatedAtUnix() int64 {
+	if x != nil {
+		return x.CreatedAtUnix
+	}
+	return 0
+}
+
+func (x *LinkMicApplication) GetDecidedAtUnix() int64 {
+	if x != nil {
+		return x.DecidedAtUnix
+	}
+	return 0
+}
+
+type StopLinkMicRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StopLinkMicRequest) Reset() {
+	*x = StopLinkMicRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopLinkMicRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopLinkMicRequest) ProtoMessage() {}
+
+func (x *StopLinkMicRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopLinkMicRequest.ProtoReflect.Descriptor instead.
+func (*StopLinkMicRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *StopLinkMicRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *StopLinkMicRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+type StopLinkMicResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Status          RoomStatus             `protobuf:"varint,1,opt,name=status,proto3,enum=live.v1.RoomStatus" json:"status,omitempty"`
+	StoppedEgressId string                 `protobuf:"bytes,2,opt,name=stopped_egress_id,json=stoppedEgressId,proto3" json:"stopped_egress_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *StopLinkMicResponse) Reset() {
+	*x = StopLinkMicResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StopLinkMicResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StopLinkMicResponse) ProtoMessage() {}
+
+func (x *StopLinkMicResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StopLinkMicResponse.ProtoReflect.Descriptor instead.
+func (*StopLinkMicResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *StopLinkMicResponse) GetStatus() RoomStatus {
+	if x != nil {
+		return x.Status
+	}
+	return RoomStatus_ROOM_STATUS_UNSPECIFIED
+}
+
+func (x *StopLinkMicResponse) GetStoppedEgressId() string {
+	if x != nil {
+		return x.StoppedEgressId
+	}
+	return ""
+}
+
+type ApplyLinkMicRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	ApplicantUid  string                 `protobuf:"bytes,2,opt,name=applicant_uid,json=applicantUid,proto3" json:"applicant_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyLinkMicRequest) Reset() {
+	*x = ApplyLinkMicRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyLinkMicRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyLinkMicRequest) ProtoMessage() {}
+
+func (x *ApplyLinkMicRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyLinkMicRequest.ProtoReflect.Descriptor instead.
+func (*ApplyLinkMicRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ApplyLinkMicRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *ApplyLinkMicRequest) GetApplicantUid() string {
+	if x != nil {
+		return x.ApplicantUid
+	}
+	return ""
+}
+
+type ApplyLinkMicResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Application   *LinkMicApplication    `protobuf:"bytes,1,opt,name=application,proto3" json:"application,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApplyLinkMicResponse) Reset() {
+	*x = ApplyLinkMicResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApplyLinkMicResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApplyLinkMicResponse) ProtoMessage() {}
+
+func (x *ApplyLinkMicResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApplyLinkMicResponse.ProtoReflect.Descriptor instead.
+func (*ApplyLinkMicResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ApplyLinkMicResponse) GetApplication() *LinkMicApplication {
+	if x != nil {
+		return x.Application
+	}
+	return nil
+}
+
+type ListLinkMicApplicationsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListLinkMicApplicationsRequest) Reset() {
+	*x = ListLinkMicApplicationsRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListLinkMicApplicationsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListLinkMicApplicationsRequest) ProtoMessage() {}
+
+func (x *ListLinkMicApplicationsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListLinkMicApplicationsRequest.ProtoReflect.Descriptor instead.
+func (*ListLinkMicApplicationsRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ListLinkMicApplicationsRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *ListLinkMicApplicationsRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+type ListLinkMicApplicationsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Applications  []*LinkMicApplication  `protobuf:"bytes,1,rep,name=applications,proto3" json:"applications,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListLinkMicApplicationsResponse) Reset() {
+	*x = ListLinkMicApplicationsResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListLinkMicApplicationsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListLinkMicApplicationsResponse) ProtoMessage() {}
+
+func (x *ListLinkMicApplicationsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListLinkMicApplicationsResponse.ProtoReflect.Descriptor instead.
+func (*ListLinkMicApplicationsResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListLinkMicApplicationsResponse) GetApplications() []*LinkMicApplication {
+	if x != nil {
+		return x.Applications
+	}
+	return nil
+}
+
+type DecideLinkMicApplicationRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	ApplicantUid  string                 `protobuf:"bytes,3,opt,name=applicant_uid,json=applicantUid,proto3" json:"applicant_uid,omitempty"`
+	Approve       bool                   `protobuf:"varint,4,opt,name=approve,proto3" json:"approve,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DecideLinkMicApplicationRequest) Reset() {
+	*x = DecideLinkMicApplicationRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideLinkMicApplicationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideLinkMicApplicationRequest) ProtoMessage() {}
+
+func (x *DecideLinkMicApplicationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideLinkMicApplicationRequest.ProtoReflect.Descriptor instead.
+func (*DecideLinkMicApplicationRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DecideLinkMicApplicationRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *DecideLinkMicApplicationRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+func (x *DecideLinkMicApplicationRequest) GetApplicantUid() string {
+	if x != nil {
+		return x.ApplicantUid
+	}
+	return ""
+}
+
+func (x *DecideLinkMicApplicationRequest) GetApprove() bool {
+	if x != nil {
+		return x.Approve
+	}
+	return false
+}
+
+type DecideLinkMicApplicationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Application   *LinkMicApplication    `protobuf:"bytes,1,opt,name=application,proto3" json:"application,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DecideLinkMicApplicationResponse) Reset() {
+	*x = DecideLinkMicApplicationResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideLinkMicApplicationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideLinkMicApplicationResponse) ProtoMessage() {}
+
+func (x *DecideLinkMicApplicationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideLinkMicApplicationResponse.ProtoReflect.Descriptor instead.
+func (*DecideLinkMicApplicationResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DecideLinkMicApplicationResponse) GetApplication() *LinkMicApplication {
+	if x != nil {
+		return x.Application
+	}
+	return nil
+}
+
+type PkSession struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	PkId           string                 `protobuf:"bytes,1,opt,name=pk_id,json=pkId,proto3" json:"pk_id,omitempty"`
+	HomeRoomId     string                 `protobuf:"bytes,2,opt,name=home_room_id,json=homeRoomId,proto3" json:"home_room_id,omitempty"`
+	AwayRoomId     string                 `protobuf:"bytes,3,opt,name=away_room_id,json=awayRoomId,proto3" json:"away_room_id,omitempty"`
+	HomeAnchorUid  string                 `protobuf:"bytes,4,opt,name=home_anchor_uid,json=homeAnchorUid,proto3" json:"home_anchor_uid,omitempty"`
+	AwayAnchorUid  string                 `protobuf:"bytes,5,opt,name=away_anchor_uid,json=awayAnchorUid,proto3" json:"away_anchor_uid,omitempty"`
+	Status         PkSessionStatus        `protobuf:"varint,6,opt,name=status,proto3,enum=live.v1.PkSessionStatus" json:"status,omitempty"`
+	DurationSec    int32                  `protobuf:"varint,7,opt,name=duration_sec,json=durationSec,proto3" json:"duration_sec,omitempty"`
+	StartedAtUnix  int64                  `protobuf:"varint,8,opt,name=started_at_unix,json=startedAtUnix,proto3" json:"started_at_unix,omitempty"`
+	EndsAtUnix     int64                  `protobuf:"varint,9,opt,name=ends_at_unix,json=endsAtUnix,proto3" json:"ends_at_unix,omitempty"`
+	HomeScoreCents int64                  `protobuf:"varint,10,opt,name=home_score_cents,json=homeScoreCents,proto3" json:"home_score_cents,omitempty"`
+	AwayScoreCents int64                  `protobuf:"varint,11,opt,name=away_score_cents,json=awayScoreCents,proto3" json:"away_score_cents,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *PkSession) Reset() {
+	*x = PkSession{}
+	mi := &file_live_v1_live_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PkSession) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PkSession) ProtoMessage() {}
+
+func (x *PkSession) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PkSession.ProtoReflect.Descriptor instead.
+func (*PkSession) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *PkSession) GetPkId() string {
+	if x != nil {
+		return x.PkId
+	}
+	return ""
+}
+
+func (x *PkSession) GetHomeRoomId() string {
+	if x != nil {
+		return x.HomeRoomId
+	}
+	return ""
+}
+
+func (x *PkSession) GetAwayRoomId() string {
+	if x != nil {
+		return x.AwayRoomId
+	}
+	return ""
+}
+
+func (x *PkSession) GetHomeAnchorUid() string {
+	if x != nil {
+		return x.HomeAnchorUid
+	}
+	return ""
+}
+
+func (x *PkSession) GetAwayAnchorUid() string {
+	if x != nil {
+		return x.AwayAnchorUid
+	}
+	return ""
+}
+
+func (x *PkSession) GetStatus() PkSessionStatus {
+	if x != nil {
+		return x.Status
+	}
+	return PkSessionStatus_PK_SESSION_STATUS_UNSPECIFIED
+}
+
+func (x *PkSession) GetDurationSec() int32 {
+	if x != nil {
+		return x.DurationSec
+	}
+	return 0
+}
+
+func (x *PkSession) GetStartedAtUnix() int64 {
+	if x != nil {
+		return x.StartedAtUnix
+	}
+	return 0
+}
+
+func (x *PkSession) GetEndsAtUnix() int64 {
+	if x != nil {
+		return x.EndsAtUnix
+	}
+	return 0
+}
+
+func (x *PkSession) GetHomeScoreCents() int64 {
+	if x != nil {
+		return x.HomeScoreCents
+	}
+	return 0
+}
+
+func (x *PkSession) GetAwayScoreCents() int64 {
+	if x != nil {
+		return x.AwayScoreCents
+	}
+	return 0
+}
+
+type StartPkBattleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	HomeRoomId    string                 `protobuf:"bytes,1,opt,name=home_room_id,json=homeRoomId,proto3" json:"home_room_id,omitempty"`
+	AwayRoomId    string                 `protobuf:"bytes,2,opt,name=away_room_id,json=awayRoomId,proto3" json:"away_room_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,3,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	DurationSec   int32                  `protobuf:"varint,4,opt,name=duration_sec,json=durationSec,proto3" json:"duration_sec,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartPkBattleRequest) Reset() {
+	*x = StartPkBattleRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartPkBattleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartPkBattleRequest) ProtoMessage() {}
+
+func (x *StartPkBattleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartPkBattleRequest.ProtoReflect.Descriptor instead.
+func (*StartPkBattleRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *StartPkBattleRequest) GetHomeRoomId() string {
+	if x != nil {
+		return x.HomeRoomId
+	}
+	return ""
+}
+
+func (x *StartPkBattleRequest) GetAwayRoomId() string {
+	if x != nil {
+		return x.AwayRoomId
+	}
+	return ""
+}
+
+func (x *StartPkBattleRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+func (x *StartPkBattleRequest) GetDurationSec() int32 {
+	if x != nil {
+		return x.DurationSec
+	}
+	return 0
+}
+
+type StartPkBattleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *PkSession             `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartPkBattleResponse) Reset() {
+	*x = StartPkBattleResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartPkBattleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartPkBattleResponse) ProtoMessage() {}
+
+func (x *StartPkBattleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartPkBattleResponse.ProtoReflect.Descriptor instead.
+func (*StartPkBattleResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *StartPkBattleResponse) GetSession() *PkSession {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+type AcceptPkBattleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PkId          string                 `protobuf:"bytes,1,opt,name=pk_id,json=pkId,proto3" json:"pk_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcceptPkBattleRequest) Reset() {
+	*x = AcceptPkBattleRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcceptPkBattleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcceptPkBattleRequest) ProtoMessage() {}
+
+func (x *AcceptPkBattleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcceptPkBattleRequest.ProtoReflect.Descriptor instead.
+func (*AcceptPkBattleRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *AcceptPkBattleRequest) GetPkId() string {
+	if x != nil {
+		return x.PkId
+	}
+	return ""
+}
+
+func (x *AcceptPkBattleRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+type AcceptPkBattleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *PkSession             `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AcceptPkBattleResponse) Reset() {
+	*x = AcceptPkBattleResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AcceptPkBattleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AcceptPkBattleResponse) ProtoMessage() {}
+
+func (x *AcceptPkBattleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AcceptPkBattleResponse.ProtoReflect.Descriptor instead.
+func (*AcceptPkBattleResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *AcceptPkBattleResponse) GetSession() *PkSession {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+type EndPkBattleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PkId          string                 `protobuf:"bytes,1,opt,name=pk_id,json=pkId,proto3" json:"pk_id,omitempty"`
+	OperatorUid   string                 `protobuf:"bytes,2,opt,name=operator_uid,json=operatorUid,proto3" json:"operator_uid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndPkBattleRequest) Reset() {
+	*x = EndPkBattleRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndPkBattleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndPkBattleRequest) ProtoMessage() {}
+
+func (x *EndPkBattleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndPkBattleRequest.ProtoReflect.Descriptor instead.
+func (*EndPkBattleRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *EndPkBattleRequest) GetPkId() string {
+	if x != nil {
+		return x.PkId
+	}
+	return ""
+}
+
+func (x *EndPkBattleRequest) GetOperatorUid() string {
+	if x != nil {
+		return x.OperatorUid
+	}
+	return ""
+}
+
+type EndPkBattleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *PkSession             `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndPkBattleResponse) Reset() {
+	*x = EndPkBattleResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndPkBattleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndPkBattleResponse) ProtoMessage() {}
+
+func (x *EndPkBattleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndPkBattleResponse.ProtoReflect.Descriptor instead.
+func (*EndPkBattleResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *EndPkBattleResponse) GetSession() *PkSession {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+type GetActivePkSessionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetActivePkSessionRequest) Reset() {
+	*x = GetActivePkSessionRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetActivePkSessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetActivePkSessionRequest) ProtoMessage() {}
+
+func (x *GetActivePkSessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetActivePkSessionRequest.ProtoReflect.Descriptor instead.
+func (*GetActivePkSessionRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *GetActivePkSessionRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+type GetActivePkSessionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *PkSession             `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetActivePkSessionResponse) Reset() {
+	*x = GetActivePkSessionResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetActivePkSessionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetActivePkSessionResponse) ProtoMessage() {}
+
+func (x *GetActivePkSessionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetActivePkSessionResponse.ProtoReflect.Descriptor instead.
+func (*GetActivePkSessionResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *GetActivePkSessionResponse) GetSession() *PkSession {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+type AddPkScoreRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
+	ReceiverUid   string                 `protobuf:"bytes,2,opt,name=receiver_uid,json=receiverUid,proto3" json:"receiver_uid,omitempty"`
+	DeltaCents    int64                  `protobuf:"varint,3,opt,name=delta_cents,json=deltaCents,proto3" json:"delta_cents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddPkScoreRequest) Reset() {
+	*x = AddPkScoreRequest{}
+	mi := &file_live_v1_live_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddPkScoreRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddPkScoreRequest) ProtoMessage() {}
+
+func (x *AddPkScoreRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddPkScoreRequest.ProtoReflect.Descriptor instead.
+func (*AddPkScoreRequest) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *AddPkScoreRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *AddPkScoreRequest) GetReceiverUid() string {
+	if x != nil {
+		return x.ReceiverUid
+	}
+	return ""
+}
+
+func (x *AddPkScoreRequest) GetDeltaCents() int64 {
+	if x != nil {
+		return x.DeltaCents
+	}
+	return 0
+}
+
+type AddPkScoreResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       *PkSession             `protobuf:"bytes,1,opt,name=session,proto3" json:"session,omitempty"`
+	Updated       bool                   `protobuf:"varint,2,opt,name=updated,proto3" json:"updated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddPkScoreResponse) Reset() {
+	*x = AddPkScoreResponse{}
+	mi := &file_live_v1_live_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddPkScoreResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddPkScoreResponse) ProtoMessage() {}
+
+func (x *AddPkScoreResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_live_v1_live_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddPkScoreResponse.ProtoReflect.Descriptor instead.
+func (*AddPkScoreResponse) Descriptor() ([]byte, []int) {
+	return file_live_v1_live_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *AddPkScoreResponse) GetSession() *PkSession {
+	if x != nil {
+		return x.Session
+	}
+	return nil
+}
+
+func (x *AddPkScoreResponse) GetUpdated() bool {
+	if x != nil {
+		return x.Updated
+	}
+	return false
+}
+
 type StopPublishRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
@@ -798,7 +2063,7 @@ type StopPublishRequest struct {
 
 func (x *StopPublishRequest) Reset() {
 	*x = StopPublishRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[11]
+	mi := &file_live_v1_live_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -810,7 +2075,7 @@ func (x *StopPublishRequest) String() string {
 func (*StopPublishRequest) ProtoMessage() {}
 
 func (x *StopPublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[11]
+	mi := &file_live_v1_live_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -823,7 +2088,7 @@ func (x *StopPublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopPublishRequest.ProtoReflect.Descriptor instead.
 func (*StopPublishRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{11}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *StopPublishRequest) GetRoomId() string {
@@ -857,7 +2122,7 @@ type StopPublishResponse struct {
 
 func (x *StopPublishResponse) Reset() {
 	*x = StopPublishResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[12]
+	mi := &file_live_v1_live_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -869,7 +2134,7 @@ func (x *StopPublishResponse) String() string {
 func (*StopPublishResponse) ProtoMessage() {}
 
 func (x *StopPublishResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[12]
+	mi := &file_live_v1_live_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -882,7 +2147,7 @@ func (x *StopPublishResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopPublishResponse.ProtoReflect.Descriptor instead.
 func (*StopPublishResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{12}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StopPublishResponse) GetStale() bool {
@@ -910,7 +2175,7 @@ type ForceCutoffRequest struct {
 
 func (x *ForceCutoffRequest) Reset() {
 	*x = ForceCutoffRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[13]
+	mi := &file_live_v1_live_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -922,7 +2187,7 @@ func (x *ForceCutoffRequest) String() string {
 func (*ForceCutoffRequest) ProtoMessage() {}
 
 func (x *ForceCutoffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[13]
+	mi := &file_live_v1_live_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -935,7 +2200,7 @@ func (x *ForceCutoffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceCutoffRequest.ProtoReflect.Descriptor instead.
 func (*ForceCutoffRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{13}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ForceCutoffRequest) GetRoomId() string {
@@ -969,7 +2234,7 @@ type ForceCutoffResponse struct {
 
 func (x *ForceCutoffResponse) Reset() {
 	*x = ForceCutoffResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[14]
+	mi := &file_live_v1_live_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -981,7 +2246,7 @@ func (x *ForceCutoffResponse) String() string {
 func (*ForceCutoffResponse) ProtoMessage() {}
 
 func (x *ForceCutoffResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[14]
+	mi := &file_live_v1_live_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -994,7 +2259,7 @@ func (x *ForceCutoffResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceCutoffResponse.ProtoReflect.Descriptor instead.
 func (*ForceCutoffResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{14}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ForceCutoffResponse) GetDisconnected() bool {
@@ -1027,7 +2292,7 @@ type OnSrsPublishRequest struct {
 
 func (x *OnSrsPublishRequest) Reset() {
 	*x = OnSrsPublishRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[15]
+	mi := &file_live_v1_live_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1039,7 +2304,7 @@ func (x *OnSrsPublishRequest) String() string {
 func (*OnSrsPublishRequest) ProtoMessage() {}
 
 func (x *OnSrsPublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[15]
+	mi := &file_live_v1_live_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1052,7 +2317,7 @@ func (x *OnSrsPublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsPublishRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsPublishRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{15}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *OnSrsPublishRequest) GetAction() string {
@@ -1121,7 +2386,7 @@ type OnSrsPublishResponse struct {
 
 func (x *OnSrsPublishResponse) Reset() {
 	*x = OnSrsPublishResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[16]
+	mi := &file_live_v1_live_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1133,7 +2398,7 @@ func (x *OnSrsPublishResponse) String() string {
 func (*OnSrsPublishResponse) ProtoMessage() {}
 
 func (x *OnSrsPublishResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[16]
+	mi := &file_live_v1_live_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1146,7 +2411,7 @@ func (x *OnSrsPublishResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsPublishResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsPublishResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{16}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *OnSrsPublishResponse) GetCode() int32 {
@@ -1179,7 +2444,7 @@ type OnSrsUnpublishRequest struct {
 
 func (x *OnSrsUnpublishRequest) Reset() {
 	*x = OnSrsUnpublishRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[17]
+	mi := &file_live_v1_live_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1191,7 +2456,7 @@ func (x *OnSrsUnpublishRequest) String() string {
 func (*OnSrsUnpublishRequest) ProtoMessage() {}
 
 func (x *OnSrsUnpublishRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[17]
+	mi := &file_live_v1_live_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1204,7 +2469,7 @@ func (x *OnSrsUnpublishRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsUnpublishRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsUnpublishRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{17}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *OnSrsUnpublishRequest) GetAction() string {
@@ -1273,7 +2538,7 @@ type OnSrsUnpublishResponse struct {
 
 func (x *OnSrsUnpublishResponse) Reset() {
 	*x = OnSrsUnpublishResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[18]
+	mi := &file_live_v1_live_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1285,7 +2550,7 @@ func (x *OnSrsUnpublishResponse) String() string {
 func (*OnSrsUnpublishResponse) ProtoMessage() {}
 
 func (x *OnSrsUnpublishResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[18]
+	mi := &file_live_v1_live_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1298,7 +2563,7 @@ func (x *OnSrsUnpublishResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsUnpublishResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsUnpublishResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{18}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *OnSrsUnpublishResponse) GetCode() int32 {
@@ -1331,7 +2596,7 @@ type OnSrsDvrRequest struct {
 
 func (x *OnSrsDvrRequest) Reset() {
 	*x = OnSrsDvrRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[19]
+	mi := &file_live_v1_live_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1343,7 +2608,7 @@ func (x *OnSrsDvrRequest) String() string {
 func (*OnSrsDvrRequest) ProtoMessage() {}
 
 func (x *OnSrsDvrRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[19]
+	mi := &file_live_v1_live_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1356,7 +2621,7 @@ func (x *OnSrsDvrRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsDvrRequest.ProtoReflect.Descriptor instead.
 func (*OnSrsDvrRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{19}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *OnSrsDvrRequest) GetAction() string {
@@ -1425,7 +2690,7 @@ type OnSrsDvrResponse struct {
 
 func (x *OnSrsDvrResponse) Reset() {
 	*x = OnSrsDvrResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[20]
+	mi := &file_live_v1_live_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1437,7 +2702,7 @@ func (x *OnSrsDvrResponse) String() string {
 func (*OnSrsDvrResponse) ProtoMessage() {}
 
 func (x *OnSrsDvrResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[20]
+	mi := &file_live_v1_live_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1450,7 +2715,7 @@ func (x *OnSrsDvrResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnSrsDvrResponse.ProtoReflect.Descriptor instead.
 func (*OnSrsDvrResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{20}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *OnSrsDvrResponse) GetCode() int32 {
@@ -1479,7 +2744,7 @@ type OnLiveKitWebhookRequest struct {
 
 func (x *OnLiveKitWebhookRequest) Reset() {
 	*x = OnLiveKitWebhookRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[21]
+	mi := &file_live_v1_live_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1491,7 +2756,7 @@ func (x *OnLiveKitWebhookRequest) String() string {
 func (*OnLiveKitWebhookRequest) ProtoMessage() {}
 
 func (x *OnLiveKitWebhookRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[21]
+	mi := &file_live_v1_live_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1504,7 +2769,7 @@ func (x *OnLiveKitWebhookRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnLiveKitWebhookRequest.ProtoReflect.Descriptor instead.
 func (*OnLiveKitWebhookRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{21}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *OnLiveKitWebhookRequest) GetEvent() string {
@@ -1544,7 +2809,7 @@ type OnLiveKitWebhookResponse struct {
 
 func (x *OnLiveKitWebhookResponse) Reset() {
 	*x = OnLiveKitWebhookResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[22]
+	mi := &file_live_v1_live_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1556,7 +2821,7 @@ func (x *OnLiveKitWebhookResponse) String() string {
 func (*OnLiveKitWebhookResponse) ProtoMessage() {}
 
 func (x *OnLiveKitWebhookResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[22]
+	mi := &file_live_v1_live_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1569,7 +2834,7 @@ func (x *OnLiveKitWebhookResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OnLiveKitWebhookResponse.ProtoReflect.Descriptor instead.
 func (*OnLiveKitWebhookResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{22}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *OnLiveKitWebhookResponse) GetAccepted() bool {
@@ -1589,7 +2854,7 @@ type EnsureLiveABRRequest struct {
 
 func (x *EnsureLiveABRRequest) Reset() {
 	*x = EnsureLiveABRRequest{}
-	mi := &file_live_v1_live_proto_msgTypes[23]
+	mi := &file_live_v1_live_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1601,7 +2866,7 @@ func (x *EnsureLiveABRRequest) String() string {
 func (*EnsureLiveABRRequest) ProtoMessage() {}
 
 func (x *EnsureLiveABRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[23]
+	mi := &file_live_v1_live_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1614,7 +2879,7 @@ func (x *EnsureLiveABRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureLiveABRRequest.ProtoReflect.Descriptor instead.
 func (*EnsureLiveABRRequest) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{23}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *EnsureLiveABRRequest) GetRoomId() string {
@@ -1644,7 +2909,7 @@ type EnsureLiveABRResponse struct {
 
 func (x *EnsureLiveABRResponse) Reset() {
 	*x = EnsureLiveABRResponse{}
-	mi := &file_live_v1_live_proto_msgTypes[24]
+	mi := &file_live_v1_live_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1656,7 +2921,7 @@ func (x *EnsureLiveABRResponse) String() string {
 func (*EnsureLiveABRResponse) ProtoMessage() {}
 
 func (x *EnsureLiveABRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_live_v1_live_proto_msgTypes[24]
+	mi := &file_live_v1_live_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1669,7 +2934,7 @@ func (x *EnsureLiveABRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureLiveABRResponse.ProtoReflect.Descriptor instead.
 func (*EnsureLiveABRResponse) Descriptor() ([]byte, []int) {
-	return file_live_v1_live_proto_rawDescGZIP(), []int{24}
+	return file_live_v1_live_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *EnsureLiveABRResponse) GetMode() string {
@@ -1711,7 +2976,7 @@ var File_live_v1_live_proto protoreflect.FileDescriptor
 
 const file_live_v1_live_proto_rawDesc = "" +
 	"\n" +
-	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x16common/v1/common.proto\"\x88\x04\n" +
+	"\x12live/v1/live.proto\x12\alive.v1\x1a\x1cgoogle/api/annotations.proto\x1a\x16common/v1/common.proto\"\xfe\x04\n" +
 	"\bLiveRoom\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1d\n" +
 	"\n" +
@@ -1733,7 +2998,10 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\x0fstarted_at_unix\x18\r \x01(\x03R\rstartedAtUnix\x12\x1d\n" +
 	"\n" +
 	"publish_id\x18\x0e \x01(\tR\tpublishId\x12,\n" +
-	"\x12stop_pending_until\x18\x0f \x01(\x03R\x10stopPendingUntil\"l\n" +
+	"\x12stop_pending_until\x18\x0f \x01(\x03R\x10stopPendingUntil\x12'\n" +
+	"\x0flinkmic_enabled\x18\x10 \x01(\bR\x0elinkmicEnabled\x12$\n" +
+	"\x0emix_srs_stream\x18\x11 \x01(\tR\fmixSrsStream\x12%\n" +
+	"\x0elinkmic_layout\x18\x12 \x01(\tR\rlinkmicLayout\"l\n" +
 	"\x11CreateRoomRequest\x12\x1d\n" +
 	"\n" +
 	"anchor_uid\x18\x01 \x01(\tR\tanchorUid\x12\x14\n" +
@@ -1751,11 +3019,12 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\x12\x1d\n" +
 	"\n" +
 	"guest_uids\x18\x03 \x03(\tR\tguestUids\x12\x16\n" +
-	"\x06layout\x18\x04 \x01(\tR\x06layout\"\x89\x01\n" +
+	"\x06layout\x18\x04 \x01(\tR\x06layout\"\xaf\x01\n" +
 	"\x14StartLinkMicResponse\x12*\n" +
 	"\x11livekit_room_name\x18\x01 \x01(\tR\x0flivekitRoomName\x12\x1b\n" +
 	"\tegress_id\x18\x02 \x01(\tR\begressId\x12(\n" +
-	"\x10anchor_rtc_token\x18\x03 \x01(\tR\x0eanchorRtcToken\"H\n" +
+	"\x10anchor_rtc_token\x18\x03 \x01(\tR\x0eanchorRtcToken\x12$\n" +
+	"\x0emix_srs_stream\x18\x04 \x01(\tR\fmixSrsStream\"H\n" +
 	"\x12JoinLinkMicRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\buser_uid\x18\x02 \x01(\tR\auserUid\"^\n" +
@@ -1770,7 +3039,84 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\tmute_only\x18\x04 \x01(\bR\bmuteOnly\"k\n" +
 	"\x14LeaveLinkMicResponse\x12+\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x13.live.v1.RoomStatusR\x06status\x12&\n" +
-	"\x0factive_mic_uids\x18\x02 \x03(\tR\ractiveMicUids\"o\n" +
+	"\x0factive_mic_uids\x18\x02 \x03(\tR\ractiveMicUids\"\x84\x02\n" +
+	"\x12LinkMicApplication\x12%\n" +
+	"\x0eapplication_id\x18\x01 \x01(\tR\rapplicationId\x12\x17\n" +
+	"\aroom_id\x18\x02 \x01(\tR\x06roomId\x12#\n" +
+	"\rapplicant_uid\x18\x03 \x01(\tR\fapplicantUid\x129\n" +
+	"\x06status\x18\x04 \x01(\x0e2!.live.v1.LinkMicApplicationStatusR\x06status\x12&\n" +
+	"\x0fcreated_at_unix\x18\x05 \x01(\x03R\rcreatedAtUnix\x12&\n" +
+	"\x0fdecided_at_unix\x18\x06 \x01(\x03R\rdecidedAtUnix\"P\n" +
+	"\x12StopLinkMicRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\"n\n" +
+	"\x13StopLinkMicResponse\x12+\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x13.live.v1.RoomStatusR\x06status\x12*\n" +
+	"\x11stopped_egress_id\x18\x02 \x01(\tR\x0fstoppedEgressId\"S\n" +
+	"\x13ApplyLinkMicRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12#\n" +
+	"\rapplicant_uid\x18\x02 \x01(\tR\fapplicantUid\"U\n" +
+	"\x14ApplyLinkMicResponse\x12=\n" +
+	"\vapplication\x18\x01 \x01(\v2\x1b.live.v1.LinkMicApplicationR\vapplication\"\\\n" +
+	"\x1eListLinkMicApplicationsRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\"b\n" +
+	"\x1fListLinkMicApplicationsResponse\x12?\n" +
+	"\fapplications\x18\x01 \x03(\v2\x1b.live.v1.LinkMicApplicationR\fapplications\"\x9c\x01\n" +
+	"\x1fDecideLinkMicApplicationRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\x12#\n" +
+	"\rapplicant_uid\x18\x03 \x01(\tR\fapplicantUid\x12\x18\n" +
+	"\aapprove\x18\x04 \x01(\bR\aapprove\"a\n" +
+	" DecideLinkMicApplicationResponse\x12=\n" +
+	"\vapplication\x18\x01 \x01(\v2\x1b.live.v1.LinkMicApplicationR\vapplication\"\xa7\x03\n" +
+	"\tPkSession\x12\x13\n" +
+	"\x05pk_id\x18\x01 \x01(\tR\x04pkId\x12 \n" +
+	"\fhome_room_id\x18\x02 \x01(\tR\n" +
+	"homeRoomId\x12 \n" +
+	"\faway_room_id\x18\x03 \x01(\tR\n" +
+	"awayRoomId\x12&\n" +
+	"\x0fhome_anchor_uid\x18\x04 \x01(\tR\rhomeAnchorUid\x12&\n" +
+	"\x0faway_anchor_uid\x18\x05 \x01(\tR\rawayAnchorUid\x120\n" +
+	"\x06status\x18\x06 \x01(\x0e2\x18.live.v1.PkSessionStatusR\x06status\x12!\n" +
+	"\fduration_sec\x18\a \x01(\x05R\vdurationSec\x12&\n" +
+	"\x0fstarted_at_unix\x18\b \x01(\x03R\rstartedAtUnix\x12 \n" +
+	"\fends_at_unix\x18\t \x01(\x03R\n" +
+	"endsAtUnix\x12(\n" +
+	"\x10home_score_cents\x18\n" +
+	" \x01(\x03R\x0ehomeScoreCents\x12(\n" +
+	"\x10away_score_cents\x18\v \x01(\x03R\x0eawayScoreCents\"\xa0\x01\n" +
+	"\x14StartPkBattleRequest\x12 \n" +
+	"\fhome_room_id\x18\x01 \x01(\tR\n" +
+	"homeRoomId\x12 \n" +
+	"\faway_room_id\x18\x02 \x01(\tR\n" +
+	"awayRoomId\x12!\n" +
+	"\foperator_uid\x18\x03 \x01(\tR\voperatorUid\x12!\n" +
+	"\fduration_sec\x18\x04 \x01(\x05R\vdurationSec\"E\n" +
+	"\x15StartPkBattleResponse\x12,\n" +
+	"\asession\x18\x01 \x01(\v2\x12.live.v1.PkSessionR\asession\"O\n" +
+	"\x15AcceptPkBattleRequest\x12\x13\n" +
+	"\x05pk_id\x18\x01 \x01(\tR\x04pkId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\"F\n" +
+	"\x16AcceptPkBattleResponse\x12,\n" +
+	"\asession\x18\x01 \x01(\v2\x12.live.v1.PkSessionR\asession\"L\n" +
+	"\x12EndPkBattleRequest\x12\x13\n" +
+	"\x05pk_id\x18\x01 \x01(\tR\x04pkId\x12!\n" +
+	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\"C\n" +
+	"\x13EndPkBattleResponse\x12,\n" +
+	"\asession\x18\x01 \x01(\v2\x12.live.v1.PkSessionR\asession\"4\n" +
+	"\x19GetActivePkSessionRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\"J\n" +
+	"\x1aGetActivePkSessionResponse\x12,\n" +
+	"\asession\x18\x01 \x01(\v2\x12.live.v1.PkSessionR\asession\"p\n" +
+	"\x11AddPkScoreRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
+	"\freceiver_uid\x18\x02 \x01(\tR\vreceiverUid\x12\x1f\n" +
+	"\vdelta_cents\x18\x03 \x01(\x03R\n" +
+	"deltaCents\"\\\n" +
+	"\x12AddPkScoreResponse\x12,\n" +
+	"\asession\x18\x01 \x01(\v2\x12.live.v1.PkSessionR\asession\x12\x18\n" +
+	"\aupdated\x18\x02 \x01(\bR\aupdated\"o\n" +
 	"\x12StopPublishRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12!\n" +
 	"\foperator_uid\x18\x02 \x01(\tR\voperatorUid\x12\x1d\n" +
@@ -1846,14 +3192,37 @@ const file_live_v1_live_proto_rawDesc = "" +
 	"\x10ROOM_STATUS_IDLE\x10\x01\x12\x14\n" +
 	"\x10ROOM_STATUS_LIVE\x10\x02\x12\x18\n" +
 	"\x14ROOM_STATUS_LINK_MIC\x10\x03\x12\x16\n" +
-	"\x12ROOM_STATUS_BANNED\x10\x042\x96\b\n" +
+	"\x12ROOM_STATUS_BANNED\x10\x04*\x98\x02\n" +
+	"\x18LinkMicApplicationStatus\x12+\n" +
+	"'LINK_MIC_APPLICATION_STATUS_UNSPECIFIED\x10\x00\x12'\n" +
+	"#LINK_MIC_APPLICATION_STATUS_PENDING\x10\x01\x12(\n" +
+	"$LINK_MIC_APPLICATION_STATUS_APPROVED\x10\x02\x12(\n" +
+	"$LINK_MIC_APPLICATION_STATUS_REJECTED\x10\x03\x12)\n" +
+	"%LINK_MIC_APPLICATION_STATUS_CANCELLED\x10\x04\x12'\n" +
+	"#LINK_MIC_APPLICATION_STATUS_EXPIRED\x10\x05*\xb1\x01\n" +
+	"\x0fPkSessionStatus\x12!\n" +
+	"\x1dPK_SESSION_STATUS_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19PK_SESSION_STATUS_INVITED\x10\x01\x12\x1c\n" +
+	"\x18PK_SESSION_STATUS_ACTIVE\x10\x02\x12\x1d\n" +
+	"\x19PK_SESSION_STATUS_SETTLED\x10\x03\x12\x1f\n" +
+	"\x1bPK_SESSION_STATUS_CANCELLED\x10\x042\x9f\x0e\n" +
 	"\vLiveService\x12E\n" +
 	"\n" +
 	"CreateRoom\x12\x1a.live.v1.CreateRoomRequest\x1a\x1b.live.v1.CreateRoomResponse\x12<\n" +
 	"\aGetRoom\x12\x17.live.v1.GetRoomRequest\x1a\x18.live.v1.GetRoomResponse\x12K\n" +
 	"\fStartLinkMic\x12\x1c.live.v1.StartLinkMicRequest\x1a\x1d.live.v1.StartLinkMicResponse\x12H\n" +
+	"\vStopLinkMic\x12\x1b.live.v1.StopLinkMicRequest\x1a\x1c.live.v1.StopLinkMicResponse\x12K\n" +
+	"\fApplyLinkMic\x12\x1c.live.v1.ApplyLinkMicRequest\x1a\x1d.live.v1.ApplyLinkMicResponse\x12l\n" +
+	"\x17ListLinkMicApplications\x12'.live.v1.ListLinkMicApplicationsRequest\x1a(.live.v1.ListLinkMicApplicationsResponse\x12o\n" +
+	"\x18DecideLinkMicApplication\x12(.live.v1.DecideLinkMicApplicationRequest\x1a).live.v1.DecideLinkMicApplicationResponse\x12H\n" +
 	"\vJoinLinkMic\x12\x1b.live.v1.JoinLinkMicRequest\x1a\x1c.live.v1.JoinLinkMicResponse\x12K\n" +
-	"\fLeaveLinkMic\x12\x1c.live.v1.LeaveLinkMicRequest\x1a\x1d.live.v1.LeaveLinkMicResponse\x12H\n" +
+	"\fLeaveLinkMic\x12\x1c.live.v1.LeaveLinkMicRequest\x1a\x1d.live.v1.LeaveLinkMicResponse\x12N\n" +
+	"\rStartPkBattle\x12\x1d.live.v1.StartPkBattleRequest\x1a\x1e.live.v1.StartPkBattleResponse\x12Q\n" +
+	"\x0eAcceptPkBattle\x12\x1e.live.v1.AcceptPkBattleRequest\x1a\x1f.live.v1.AcceptPkBattleResponse\x12H\n" +
+	"\vEndPkBattle\x12\x1b.live.v1.EndPkBattleRequest\x1a\x1c.live.v1.EndPkBattleResponse\x12]\n" +
+	"\x12GetActivePkSession\x12\".live.v1.GetActivePkSessionRequest\x1a#.live.v1.GetActivePkSessionResponse\x12E\n" +
+	"\n" +
+	"AddPkScore\x12\x1a.live.v1.AddPkScoreRequest\x1a\x1b.live.v1.AddPkScoreResponse\x12H\n" +
 	"\vStopPublish\x12\x1b.live.v1.StopPublishRequest\x1a\x1c.live.v1.StopPublishResponse\x12H\n" +
 	"\vForceCutoff\x12\x1b.live.v1.ForceCutoffRequest\x1a\x1c.live.v1.ForceCutoffResponse\x12N\n" +
 	"\rEnsureLiveABR\x12\x1d.live.v1.EnsureLiveABRRequest\x1a\x1e.live.v1.EnsureLiveABRResponse\x12m\n" +
@@ -1875,72 +3244,123 @@ func file_live_v1_live_proto_rawDescGZIP() []byte {
 	return file_live_v1_live_proto_rawDescData
 }
 
-var file_live_v1_live_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_live_v1_live_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_live_v1_live_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_live_v1_live_proto_goTypes = []any{
-	(RoomStatus)(0),                  // 0: live.v1.RoomStatus
-	(*LiveRoom)(nil),                 // 1: live.v1.LiveRoom
-	(*CreateRoomRequest)(nil),        // 2: live.v1.CreateRoomRequest
-	(*CreateRoomResponse)(nil),       // 3: live.v1.CreateRoomResponse
-	(*GetRoomRequest)(nil),           // 4: live.v1.GetRoomRequest
-	(*GetRoomResponse)(nil),          // 5: live.v1.GetRoomResponse
-	(*StartLinkMicRequest)(nil),      // 6: live.v1.StartLinkMicRequest
-	(*StartLinkMicResponse)(nil),     // 7: live.v1.StartLinkMicResponse
-	(*JoinLinkMicRequest)(nil),       // 8: live.v1.JoinLinkMicRequest
-	(*JoinLinkMicResponse)(nil),      // 9: live.v1.JoinLinkMicResponse
-	(*LeaveLinkMicRequest)(nil),      // 10: live.v1.LeaveLinkMicRequest
-	(*LeaveLinkMicResponse)(nil),     // 11: live.v1.LeaveLinkMicResponse
-	(*StopPublishRequest)(nil),       // 12: live.v1.StopPublishRequest
-	(*StopPublishResponse)(nil),      // 13: live.v1.StopPublishResponse
-	(*ForceCutoffRequest)(nil),       // 14: live.v1.ForceCutoffRequest
-	(*ForceCutoffResponse)(nil),      // 15: live.v1.ForceCutoffResponse
-	(*OnSrsPublishRequest)(nil),      // 16: live.v1.OnSrsPublishRequest
-	(*OnSrsPublishResponse)(nil),     // 17: live.v1.OnSrsPublishResponse
-	(*OnSrsUnpublishRequest)(nil),    // 18: live.v1.OnSrsUnpublishRequest
-	(*OnSrsUnpublishResponse)(nil),   // 19: live.v1.OnSrsUnpublishResponse
-	(*OnSrsDvrRequest)(nil),          // 20: live.v1.OnSrsDvrRequest
-	(*OnSrsDvrResponse)(nil),         // 21: live.v1.OnSrsDvrResponse
-	(*OnLiveKitWebhookRequest)(nil),  // 22: live.v1.OnLiveKitWebhookRequest
-	(*OnLiveKitWebhookResponse)(nil), // 23: live.v1.OnLiveKitWebhookResponse
-	(*EnsureLiveABRRequest)(nil),     // 24: live.v1.EnsureLiveABRRequest
-	(*EnsureLiveABRResponse)(nil),    // 25: live.v1.EnsureLiveABRResponse
-	(*v1.MediaProfile)(nil),          // 26: common.v1.MediaProfile
+	(RoomStatus)(0),                          // 0: live.v1.RoomStatus
+	(LinkMicApplicationStatus)(0),            // 1: live.v1.LinkMicApplicationStatus
+	(PkSessionStatus)(0),                     // 2: live.v1.PkSessionStatus
+	(*LiveRoom)(nil),                         // 3: live.v1.LiveRoom
+	(*CreateRoomRequest)(nil),                // 4: live.v1.CreateRoomRequest
+	(*CreateRoomResponse)(nil),               // 5: live.v1.CreateRoomResponse
+	(*GetRoomRequest)(nil),                   // 6: live.v1.GetRoomRequest
+	(*GetRoomResponse)(nil),                  // 7: live.v1.GetRoomResponse
+	(*StartLinkMicRequest)(nil),              // 8: live.v1.StartLinkMicRequest
+	(*StartLinkMicResponse)(nil),             // 9: live.v1.StartLinkMicResponse
+	(*JoinLinkMicRequest)(nil),               // 10: live.v1.JoinLinkMicRequest
+	(*JoinLinkMicResponse)(nil),              // 11: live.v1.JoinLinkMicResponse
+	(*LeaveLinkMicRequest)(nil),              // 12: live.v1.LeaveLinkMicRequest
+	(*LeaveLinkMicResponse)(nil),             // 13: live.v1.LeaveLinkMicResponse
+	(*LinkMicApplication)(nil),               // 14: live.v1.LinkMicApplication
+	(*StopLinkMicRequest)(nil),               // 15: live.v1.StopLinkMicRequest
+	(*StopLinkMicResponse)(nil),              // 16: live.v1.StopLinkMicResponse
+	(*ApplyLinkMicRequest)(nil),              // 17: live.v1.ApplyLinkMicRequest
+	(*ApplyLinkMicResponse)(nil),             // 18: live.v1.ApplyLinkMicResponse
+	(*ListLinkMicApplicationsRequest)(nil),   // 19: live.v1.ListLinkMicApplicationsRequest
+	(*ListLinkMicApplicationsResponse)(nil),  // 20: live.v1.ListLinkMicApplicationsResponse
+	(*DecideLinkMicApplicationRequest)(nil),  // 21: live.v1.DecideLinkMicApplicationRequest
+	(*DecideLinkMicApplicationResponse)(nil), // 22: live.v1.DecideLinkMicApplicationResponse
+	(*PkSession)(nil),                        // 23: live.v1.PkSession
+	(*StartPkBattleRequest)(nil),             // 24: live.v1.StartPkBattleRequest
+	(*StartPkBattleResponse)(nil),            // 25: live.v1.StartPkBattleResponse
+	(*AcceptPkBattleRequest)(nil),            // 26: live.v1.AcceptPkBattleRequest
+	(*AcceptPkBattleResponse)(nil),           // 27: live.v1.AcceptPkBattleResponse
+	(*EndPkBattleRequest)(nil),               // 28: live.v1.EndPkBattleRequest
+	(*EndPkBattleResponse)(nil),              // 29: live.v1.EndPkBattleResponse
+	(*GetActivePkSessionRequest)(nil),        // 30: live.v1.GetActivePkSessionRequest
+	(*GetActivePkSessionResponse)(nil),       // 31: live.v1.GetActivePkSessionResponse
+	(*AddPkScoreRequest)(nil),                // 32: live.v1.AddPkScoreRequest
+	(*AddPkScoreResponse)(nil),               // 33: live.v1.AddPkScoreResponse
+	(*StopPublishRequest)(nil),               // 34: live.v1.StopPublishRequest
+	(*StopPublishResponse)(nil),              // 35: live.v1.StopPublishResponse
+	(*ForceCutoffRequest)(nil),               // 36: live.v1.ForceCutoffRequest
+	(*ForceCutoffResponse)(nil),              // 37: live.v1.ForceCutoffResponse
+	(*OnSrsPublishRequest)(nil),              // 38: live.v1.OnSrsPublishRequest
+	(*OnSrsPublishResponse)(nil),             // 39: live.v1.OnSrsPublishResponse
+	(*OnSrsUnpublishRequest)(nil),            // 40: live.v1.OnSrsUnpublishRequest
+	(*OnSrsUnpublishResponse)(nil),           // 41: live.v1.OnSrsUnpublishResponse
+	(*OnSrsDvrRequest)(nil),                  // 42: live.v1.OnSrsDvrRequest
+	(*OnSrsDvrResponse)(nil),                 // 43: live.v1.OnSrsDvrResponse
+	(*OnLiveKitWebhookRequest)(nil),          // 44: live.v1.OnLiveKitWebhookRequest
+	(*OnLiveKitWebhookResponse)(nil),         // 45: live.v1.OnLiveKitWebhookResponse
+	(*EnsureLiveABRRequest)(nil),             // 46: live.v1.EnsureLiveABRRequest
+	(*EnsureLiveABRResponse)(nil),            // 47: live.v1.EnsureLiveABRResponse
+	(*v1.MediaProfile)(nil),                  // 48: common.v1.MediaProfile
 }
 var file_live_v1_live_proto_depIdxs = []int32{
 	0,  // 0: live.v1.LiveRoom.status:type_name -> live.v1.RoomStatus
-	1,  // 1: live.v1.CreateRoomResponse.room:type_name -> live.v1.LiveRoom
-	1,  // 2: live.v1.GetRoomResponse.room:type_name -> live.v1.LiveRoom
+	3,  // 1: live.v1.CreateRoomResponse.room:type_name -> live.v1.LiveRoom
+	3,  // 2: live.v1.GetRoomResponse.room:type_name -> live.v1.LiveRoom
 	0,  // 3: live.v1.LeaveLinkMicResponse.status:type_name -> live.v1.RoomStatus
-	26, // 4: live.v1.EnsureLiveABRResponse.profiles:type_name -> common.v1.MediaProfile
-	2,  // 5: live.v1.LiveService.CreateRoom:input_type -> live.v1.CreateRoomRequest
-	4,  // 6: live.v1.LiveService.GetRoom:input_type -> live.v1.GetRoomRequest
-	6,  // 7: live.v1.LiveService.StartLinkMic:input_type -> live.v1.StartLinkMicRequest
-	8,  // 8: live.v1.LiveService.JoinLinkMic:input_type -> live.v1.JoinLinkMicRequest
-	10, // 9: live.v1.LiveService.LeaveLinkMic:input_type -> live.v1.LeaveLinkMicRequest
-	12, // 10: live.v1.LiveService.StopPublish:input_type -> live.v1.StopPublishRequest
-	14, // 11: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
-	24, // 12: live.v1.LiveService.EnsureLiveABR:input_type -> live.v1.EnsureLiveABRRequest
-	16, // 13: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
-	18, // 14: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
-	20, // 15: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
-	22, // 16: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
-	3,  // 17: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
-	5,  // 18: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
-	7,  // 19: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
-	9,  // 20: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
-	11, // 21: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
-	13, // 22: live.v1.LiveService.StopPublish:output_type -> live.v1.StopPublishResponse
-	15, // 23: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
-	25, // 24: live.v1.LiveService.EnsureLiveABR:output_type -> live.v1.EnsureLiveABRResponse
-	17, // 25: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
-	19, // 26: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
-	21, // 27: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
-	23, // 28: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
-	17, // [17:29] is the sub-list for method output_type
-	5,  // [5:17] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	1,  // 4: live.v1.LinkMicApplication.status:type_name -> live.v1.LinkMicApplicationStatus
+	0,  // 5: live.v1.StopLinkMicResponse.status:type_name -> live.v1.RoomStatus
+	14, // 6: live.v1.ApplyLinkMicResponse.application:type_name -> live.v1.LinkMicApplication
+	14, // 7: live.v1.ListLinkMicApplicationsResponse.applications:type_name -> live.v1.LinkMicApplication
+	14, // 8: live.v1.DecideLinkMicApplicationResponse.application:type_name -> live.v1.LinkMicApplication
+	2,  // 9: live.v1.PkSession.status:type_name -> live.v1.PkSessionStatus
+	23, // 10: live.v1.StartPkBattleResponse.session:type_name -> live.v1.PkSession
+	23, // 11: live.v1.AcceptPkBattleResponse.session:type_name -> live.v1.PkSession
+	23, // 12: live.v1.EndPkBattleResponse.session:type_name -> live.v1.PkSession
+	23, // 13: live.v1.GetActivePkSessionResponse.session:type_name -> live.v1.PkSession
+	23, // 14: live.v1.AddPkScoreResponse.session:type_name -> live.v1.PkSession
+	48, // 15: live.v1.EnsureLiveABRResponse.profiles:type_name -> common.v1.MediaProfile
+	4,  // 16: live.v1.LiveService.CreateRoom:input_type -> live.v1.CreateRoomRequest
+	6,  // 17: live.v1.LiveService.GetRoom:input_type -> live.v1.GetRoomRequest
+	8,  // 18: live.v1.LiveService.StartLinkMic:input_type -> live.v1.StartLinkMicRequest
+	15, // 19: live.v1.LiveService.StopLinkMic:input_type -> live.v1.StopLinkMicRequest
+	17, // 20: live.v1.LiveService.ApplyLinkMic:input_type -> live.v1.ApplyLinkMicRequest
+	19, // 21: live.v1.LiveService.ListLinkMicApplications:input_type -> live.v1.ListLinkMicApplicationsRequest
+	21, // 22: live.v1.LiveService.DecideLinkMicApplication:input_type -> live.v1.DecideLinkMicApplicationRequest
+	10, // 23: live.v1.LiveService.JoinLinkMic:input_type -> live.v1.JoinLinkMicRequest
+	12, // 24: live.v1.LiveService.LeaveLinkMic:input_type -> live.v1.LeaveLinkMicRequest
+	24, // 25: live.v1.LiveService.StartPkBattle:input_type -> live.v1.StartPkBattleRequest
+	26, // 26: live.v1.LiveService.AcceptPkBattle:input_type -> live.v1.AcceptPkBattleRequest
+	28, // 27: live.v1.LiveService.EndPkBattle:input_type -> live.v1.EndPkBattleRequest
+	30, // 28: live.v1.LiveService.GetActivePkSession:input_type -> live.v1.GetActivePkSessionRequest
+	32, // 29: live.v1.LiveService.AddPkScore:input_type -> live.v1.AddPkScoreRequest
+	34, // 30: live.v1.LiveService.StopPublish:input_type -> live.v1.StopPublishRequest
+	36, // 31: live.v1.LiveService.ForceCutoff:input_type -> live.v1.ForceCutoffRequest
+	46, // 32: live.v1.LiveService.EnsureLiveABR:input_type -> live.v1.EnsureLiveABRRequest
+	38, // 33: live.v1.LiveService.OnSrsPublish:input_type -> live.v1.OnSrsPublishRequest
+	40, // 34: live.v1.LiveService.OnSrsUnpublish:input_type -> live.v1.OnSrsUnpublishRequest
+	42, // 35: live.v1.LiveService.OnSrsDvr:input_type -> live.v1.OnSrsDvrRequest
+	44, // 36: live.v1.LiveService.OnLiveKitWebhook:input_type -> live.v1.OnLiveKitWebhookRequest
+	5,  // 37: live.v1.LiveService.CreateRoom:output_type -> live.v1.CreateRoomResponse
+	7,  // 38: live.v1.LiveService.GetRoom:output_type -> live.v1.GetRoomResponse
+	9,  // 39: live.v1.LiveService.StartLinkMic:output_type -> live.v1.StartLinkMicResponse
+	16, // 40: live.v1.LiveService.StopLinkMic:output_type -> live.v1.StopLinkMicResponse
+	18, // 41: live.v1.LiveService.ApplyLinkMic:output_type -> live.v1.ApplyLinkMicResponse
+	20, // 42: live.v1.LiveService.ListLinkMicApplications:output_type -> live.v1.ListLinkMicApplicationsResponse
+	22, // 43: live.v1.LiveService.DecideLinkMicApplication:output_type -> live.v1.DecideLinkMicApplicationResponse
+	11, // 44: live.v1.LiveService.JoinLinkMic:output_type -> live.v1.JoinLinkMicResponse
+	13, // 45: live.v1.LiveService.LeaveLinkMic:output_type -> live.v1.LeaveLinkMicResponse
+	25, // 46: live.v1.LiveService.StartPkBattle:output_type -> live.v1.StartPkBattleResponse
+	27, // 47: live.v1.LiveService.AcceptPkBattle:output_type -> live.v1.AcceptPkBattleResponse
+	29, // 48: live.v1.LiveService.EndPkBattle:output_type -> live.v1.EndPkBattleResponse
+	31, // 49: live.v1.LiveService.GetActivePkSession:output_type -> live.v1.GetActivePkSessionResponse
+	33, // 50: live.v1.LiveService.AddPkScore:output_type -> live.v1.AddPkScoreResponse
+	35, // 51: live.v1.LiveService.StopPublish:output_type -> live.v1.StopPublishResponse
+	37, // 52: live.v1.LiveService.ForceCutoff:output_type -> live.v1.ForceCutoffResponse
+	47, // 53: live.v1.LiveService.EnsureLiveABR:output_type -> live.v1.EnsureLiveABRResponse
+	39, // 54: live.v1.LiveService.OnSrsPublish:output_type -> live.v1.OnSrsPublishResponse
+	41, // 55: live.v1.LiveService.OnSrsUnpublish:output_type -> live.v1.OnSrsUnpublishResponse
+	43, // 56: live.v1.LiveService.OnSrsDvr:output_type -> live.v1.OnSrsDvrResponse
+	45, // 57: live.v1.LiveService.OnLiveKitWebhook:output_type -> live.v1.OnLiveKitWebhookResponse
+	37, // [37:58] is the sub-list for method output_type
+	16, // [16:37] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_live_v1_live_proto_init() }
@@ -1953,8 +3373,8 @@ func file_live_v1_live_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_live_v1_live_proto_rawDesc), len(file_live_v1_live_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   25,
+			NumEnums:      3,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

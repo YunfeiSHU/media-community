@@ -279,6 +279,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 			LedgerId:              result.LedgerID,
 			RemainingBalanceCents: result.BalanceCents,
 			Deduplicated:          true,
+			TotalCents:            totalCents,
 		}, nil
 	case DeductStatusSuccess:
 		// Continue to the side-effect pipeline below.
@@ -322,6 +323,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 			LedgerId:              result.LedgerID,
 			RemainingBalanceCents: result.BalanceCents,
 			Deduplicated:          false,
+			TotalCents:            totalCents,
 		}, nil
 	}
 
@@ -333,6 +335,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		LedgerId:              result.LedgerID,
 		RemainingBalanceCents: result.BalanceCents,
 		Deduplicated:          false,
+		TotalCents:            totalCents,
 	}, nil
 }
 

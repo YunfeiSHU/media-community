@@ -114,7 +114,7 @@
 | **阶段 10** | **REQ-10.2** | 服务端礼物价目表权威化与计价安全收口（BUG-004） | ✅ 已验收 | [REQ-10.2](phase-10/REQ-10.2-server-gift-catalog.md) | `GiftCatalog` 热配置权威计价，阻断 1 分刷高价礼物 |
 | **阶段 10** | **REQ-10.3** | 生产认证、DRM 与启动配置 Fail-Fast 闸门 | ✅ 已验收 | [REQ-10.3](phase-10/REQ-10.3-auth-drm-failfast-gates.md) | `bff-web` 强鉴权、`drm-license` ClearKey/KMS 闸门与 VIP 数据化 |
 | **阶段 10** | **REQ-10.4** | 礼物账务 Redis Outbox 补偿与双钱包对账（DT-013/014） | ✅ 已验收 | [REQ-10.4](phase-10/REQ-10.4-gift-outbox-reconcile.md) | Lua 原子 `XADD` Outbox、PG 死信隔离与钱包对账器 |
-| **阶段 11** | **REQ-11.1** | 连麦审批流、PK 状态机与 `StartLinkMic` 控制面闭环 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-111连麦审批流pk-状态机与-startlinkmic-控制面闭环) | `000014` 迁移、审批前置、BFF 暴露 `StartLinkMic`/PK 契约 |
+| **阶段 11** | **REQ-11.1** | 连麦审批流、PK 状态机与 `StartLinkMic` 控制面闭环 | ✅ 已验收 | [REQ-11.1](phase-11/REQ-11.1-linkmic-approval-and-pk-ctrl.md) | `000014` 迁移、审批前置、BFF 暴露 `StartLinkMic`/PK 契约 |
 | **阶段 11** | **REQ-11.2** | LiveKit Egress 无冲突混流旁路、本地编排与公网入口 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-112livekit-egress-无冲突混流旁路本地编排与公网入口打通) | `<roomId>_mix` 独立流、补 `livekit-egress` 容器与 APISIX WSS 7880 |
 | **阶段 11** | **REQ-11.3** | Web 端音视频连麦、PK 对战视图与 CDN ↔ RTC `< 1s` 切麦 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-113web-端音视频连麦pk-对战视图与-cdn--rtc--1s-平滑切麦) | 摄像头视频轨、直播间无感切麦与实时 PK 能量条 |
 | **阶段 12** | **REQ-12.1** | CI 门禁升级与 Proto ↔ TS 契约一致性校验（DT-001） | ✅ 已验收 | [REQ-12.1](phase-12/REQ-12.1-ci-hardening-and-contract-check.md) | CI 升 Go 1.26、去 `\|\| true`、纳管 Portal/`vod-edge` 与契约脚本 |

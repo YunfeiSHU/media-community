@@ -19,6 +19,18 @@ func TestMemoryLiveRepo_AtomicMicSlotAndEgressOps(t *testing.T) {
 	if err := repo.CreateRoom(ctx, roomLive); err != nil {
 		t.Fatalf("CreateRoom failed: %v", err)
 	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, roomLive.GetRoomId(), "guest-1", 0); !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("occupy before linkmic enabled = %v, want Forbidden", err)
+	}
+	if _, err := repo.SetRoomLinkMic(ctx, roomLive.GetRoomId(), "lk_room_atomic", "EG_atomic"); err != nil {
+		t.Fatalf("SetRoomLinkMic failed: %v", err)
+	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, roomLive.GetRoomId(), "guest-1", 0); !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("occupy unapproved guest = %v, want Forbidden", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, roomLive.GetRoomId(), []string{"guest-1", "guest-2", "guest-3"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests failed: %v", err)
+	}
 
 	lkName, already, err := repo.TryOccupyMicSlot(ctx, roomLive.GetRoomId(), "guest-1", 0)
 	if err != nil || already || lkName != "lk_room_atomic" {
@@ -53,11 +65,14 @@ func TestMemoryLiveRepo_AtomicMicSlotAndEgressOps(t *testing.T) {
 	// LINK_MIC release with stopEgressOnEmpty transitions room back to LIVE.
 	roomLink := &livev1.LiveRoom{
 		RoomId: "room_link", AnchorUid: "anchor-1", Title: "link", StreamKey: "sk_link",
-		Status: livev1.RoomStatus_ROOM_STATUS_LINK_MIC, SrsApp: "live", SrsStream: "room_link",
+		Status: livev1.RoomStatus_ROOM_STATUS_LINK_MIC, LinkmicEnabled: true, SrsApp: "live", SrsStream: "room_link",
 		LivekitRoomName: "lk_room_link", EgressId: "EG_link", MaxMicSlots: 1,
 	}
 	if err := repo.CreateRoom(ctx, roomLink); err != nil {
 		t.Fatalf("CreateRoom link failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, roomLink.GetRoomId(), []string{"guest-link"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests link failed: %v", err)
 	}
 	if _, _, err := repo.TryOccupyMicSlot(ctx, roomLink.GetRoomId(), "guest-link", 0); err != nil {
 		t.Fatalf("occupy link room failed: %v", err)

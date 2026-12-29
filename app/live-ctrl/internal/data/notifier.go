@@ -40,31 +40,39 @@ type roomBannedPayload struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-type roomBannedEvent struct {
-	Type        string            `json:"type"`
-	EventType   string            `json:"event_type"`
-	RoomID      string            `json:"room_id"`
-	Payload     roomBannedPayload `json:"payload"`
-	TimestampMs int64             `json:"timestamp_ms"`
+type roomSystemEvent struct {
+	Type        string `json:"type"`
+	EventType   string `json:"event_type"`
+	RoomID      string `json:"room_id"`
+	Payload     any    `json:"payload"`
+	TimestampMs int64  `json:"timestamp_ms"`
+}
+
+// NotifyRoomEvent publishes a structured system event to room_sys:<room_id>.
+func (n *CentrifugoSystemNotifier) NotifyRoomEvent(ctx context.Context, roomID, eventType string, payload any) error {
+	if n == nil || n.publisher == nil {
+		return fmt.Errorf("live-ctrl: centrifugo publisher is not configured")
+	}
+	if roomID == "" || eventType == "" {
+		return fmt.Errorf("live-ctrl: room_id and event_type are required")
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	raw, err := json.Marshal(roomSystemEvent{
+		Type:        "system_event",
+		EventType:   eventType,
+		RoomID:      roomID,
+		Payload:     payload,
+		TimestampMs: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return fmt.Errorf("live-ctrl: marshal %s event: %w", eventType, err)
+	}
+	return n.publisher.Publish(ctx, centrifugo.SystemChannel(roomID), string(raw))
 }
 
 // NotifyRoomBanned publishes a room_banned system event to room_sys:<room_id>.
 func (n *CentrifugoSystemNotifier) NotifyRoomBanned(ctx context.Context, roomID, reason string) error {
-	if n == nil || n.publisher == nil {
-		return fmt.Errorf("live-ctrl: centrifugo publisher is not configured")
-	}
-	if roomID == "" {
-		return fmt.Errorf("live-ctrl: room_id is required")
-	}
-	payload, err := json.Marshal(roomBannedEvent{
-		Type:        "system_event",
-		EventType:   "room_banned",
-		RoomID:      roomID,
-		Payload:     roomBannedPayload{Reason: reason},
-		TimestampMs: time.Now().UnixMilli(),
-	})
-	if err != nil {
-		return fmt.Errorf("live-ctrl: marshal room_banned event: %w", err)
-	}
-	return n.publisher.Publish(ctx, centrifugo.SystemChannel(roomID), string(payload))
+	return n.NotifyRoomEvent(ctx, roomID, "room_banned", roomBannedPayload{Reason: reason})
 }

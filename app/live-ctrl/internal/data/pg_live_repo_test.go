@@ -32,6 +32,8 @@ func (f fakeLiveRowScanner) Scan(dest ...any) error {
 			*p = int16(f.values[i].(int))
 		case *int32:
 			*p = int32(f.values[i].(int))
+		case *bool:
+			*p = f.values[i].(bool)
 		case *pgtype.Timestamptz:
 			*p = f.values[i].(pgtype.Timestamptz)
 		}
@@ -45,6 +47,7 @@ func TestScanLiveRoom_MapsStatusAndStartedAt(t *testing.T) {
 	row := fakeLiveRowScanner{values: []any{
 		"room_1", "anchor_1", "Live", "sk_1", 2, "live", "room_1",
 		"lk_room_1", "eg_1", "vid_dvr", 8, started, empty, started, started, "pub_ver", int64(1700000015),
+		true, "room_1_mix", "pk-split",
 	}}
 	room, err := scanLiveRoom(row)
 	if err != nil {
@@ -58,6 +61,9 @@ func TestScanLiveRoom_MapsStatusAndStartedAt(t *testing.T) {
 	}
 	if room.PublishId != "pub_ver" || room.StopPendingUntil != 1700000015 {
 		t.Fatal("missing publication fields")
+	}
+	if !room.GetLinkmicEnabled() || room.GetMixSrsStream() != "room_1_mix" || room.GetLinkmicLayout() != "pk-split" {
+		t.Fatalf("missing link-mic metadata fields: %+v", room)
 	}
 	if room.GetStartedAtUnix() != 1_700_000_000 {
 		t.Fatalf("started_at_unix = %d", room.GetStartedAtUnix())
@@ -206,21 +212,34 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 		_, _ = repo.pool.Exec(context.Background(), `DELETE FROM live.rooms WHERE room_id = $1`, micRoomID)
 	}()
 	micRoom := &livev1.LiveRoom{
-		RoomId:      micRoomID,
-		AnchorUid:   "anchor_it",
-		Title:       "integration mic",
-		StreamKey:   "sk_" + micRoomID,
-		Status:      livev1.RoomStatus_ROOM_STATUS_LIVE,
-		SrsApp:      "live",
-		SrsStream:   micRoomID,
-		MaxMicSlots: 1,
+		RoomId:         micRoomID,
+		AnchorUid:      "anchor_it",
+		Title:          "integration mic",
+		StreamKey:      "sk_" + micRoomID,
+		Status:         livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+		LinkmicEnabled: true,
+		SrsApp:         "live",
+		SrsStream:      micRoomID,
+		MaxMicSlots:    1,
 	}
 	if err := repo.CreateRoom(ctx, micRoom); err != nil {
 		t.Fatalf("CreateRoom mic room failed: %v", err)
 	}
 
-	// TryOccupyMicSlot: 20 concurrent guests competing for 1 slot.
+	// Unapproved guest must be rejected with FORBIDDEN.
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_unapproved", 0); !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("expected FORBIDDEN for unapproved guest, got %v", err)
+	}
+
+	// TryOccupyMicSlot: 20 concurrent approved guests competing for 1 slot.
 	const micGuests = 20
+	guestList := make([]string, micGuests)
+	for i := 0; i < micGuests; i++ {
+		guestList[i] = "guest_it_" + strconv.Itoa(i)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, micRoomID, guestList); err != nil {
+		t.Fatalf("ApproveLinkMicGuests failed: %v", err)
+	}
 	release := make(chan struct{})
 	occupyErrs := make([]error, micGuests)
 	var wg sync.WaitGroup
@@ -260,14 +279,17 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 		t.Fatalf("active mics = %v, want [%s]", got, winner)
 	}
 
-	// ReleaseMicSlot without stopping egress keeps LIVE status.
+	// ReleaseMicSlot without stopping egress keeps LINK_MIC status.
 	released, stopped, err := repo.ReleaseMicSlot(ctx, micRoomID, winner, false)
 	if err != nil || stopped != "" || len(released.GetActiveMicUids()) != 0 ||
-		released.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LIVE {
+		released.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
 		t.Fatalf("ReleaseMicSlot(false) = room=%+v stopped=%q err=%v", released, stopped, err)
 	}
 
 	// SetRoomLinkMic persists link-mic metadata without overwriting mic slots.
+	if err := repo.ApproveLinkMicGuests(ctx, micRoomID, []string{"guest_link_it"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests for link mic failed: %v", err)
+	}
 	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_link_it", 0); err != nil {
 		t.Fatalf("TryOccupyMicSlot for link mic failed: %v", err)
 	}
@@ -324,11 +346,14 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 
 	// SyncEgressEnded stale/empty guard/matching behavior.
-	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_sync_it", 0); err != nil {
-		t.Fatalf("TryOccupyMicSlot for egress sync failed: %v", err)
-	}
 	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_sync_it"); err != nil {
 		t.Fatalf("SetRoomLinkMic for egress sync failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, micRoomID, []string{"guest_sync_it"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests for egress sync failed: %v", err)
+	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_sync_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for egress sync failed: %v", err)
 	}
 	accepted, err := repo.SyncEgressEnded(ctx, "lk_"+micRoomID, "EG_stale")
 	if err != nil || !accepted {
@@ -359,11 +384,14 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 
 	// CompleteLinkMicStopIfEmpty rejects mismatched egress and non-empty mics,
 	// then restores LIVE once the last mic is released and egress matches.
-	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_complete_it", 0); err != nil {
-		t.Fatalf("TryOccupyMicSlot for complete failed: %v", err)
-	}
 	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_complete_it"); err != nil {
 		t.Fatalf("SetRoomLinkMic for complete failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, micRoomID, []string{"guest_complete_it"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests for complete failed: %v", err)
+	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_complete_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for complete failed: %v", err)
 	}
 	completed, err := repo.CompleteLinkMicStopIfEmpty(ctx, micRoomID, "EG_wrong")
 	if err != nil || completed {
@@ -399,11 +427,14 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 
 	// ReleaseMicSlot(stopEgressOnEmpty=true) restores LIVE and returns egress.
-	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_release_it", 0); err != nil {
-		t.Fatalf("TryOccupyMicSlot for release failed: %v", err)
-	}
 	if _, err := repo.SetRoomLinkMic(ctx, micRoomID, "lk_"+micRoomID, "EG_release_it"); err != nil {
 		t.Fatalf("SetRoomLinkMic for release failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, micRoomID, []string{"guest_release_it"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests for release failed: %v", err)
+	}
+	if _, _, err := repo.TryOccupyMicSlot(ctx, micRoomID, "guest_release_it", 0); err != nil {
+		t.Fatalf("TryOccupyMicSlot for release failed: %v", err)
 	}
 	released, stopped, err = repo.ReleaseMicSlot(ctx, micRoomID, "guest_release_it", true)
 	if err != nil || stopped != "EG_release_it" ||
@@ -422,7 +453,8 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 		AnchorUid:       "anchor_it",
 		Title:           "integration ban",
 		StreamKey:       "sk_" + banRoomID,
-		Status:          livev1.RoomStatus_ROOM_STATUS_LIVE,
+		Status:          livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+		LinkmicEnabled:  true,
 		SrsApp:          "live",
 		SrsStream:       banRoomID,
 		LivekitRoomName: "lk_" + banRoomID,
@@ -432,6 +464,9 @@ func TestPostgresLiveRepo_Integration(t *testing.T) {
 	}
 	if err := repo.CreateRoom(ctx, banRoom); err != nil {
 		t.Fatalf("CreateRoom ban room failed: %v", err)
+	}
+	if err := repo.ApproveLinkMicGuests(ctx, banRoomID, []string{"guest_ban_3"}); err != nil {
+		t.Fatalf("ApproveLinkMicGuests before BanRoom failed: %v", err)
 	}
 	if _, _, err := repo.TryOccupyMicSlot(ctx, banRoomID, "guest_ban_3", 0); err != nil {
 		t.Fatalf("TryOccupyMicSlot before BanRoom failed: %v", err)

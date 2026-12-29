@@ -499,6 +499,7 @@ type SendGiftResponse struct {
 	LedgerId              string                 `protobuf:"bytes,1,opt,name=ledger_id,json=ledgerId,proto3" json:"ledger_id,omitempty"`
 	RemainingBalanceCents int64                  `protobuf:"varint,2,opt,name=remaining_balance_cents,json=remainingBalanceCents,proto3" json:"remaining_balance_cents,omitempty"`
 	Deduplicated          bool                   `protobuf:"varint,3,opt,name=deduplicated,proto3" json:"deduplicated,omitempty"`
+	TotalCents            int64                  `protobuf:"varint,4,opt,name=total_cents,json=totalCents,proto3" json:"total_cents,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -552,6 +553,13 @@ func (x *SendGiftResponse) GetDeduplicated() bool {
 		return x.Deduplicated
 	}
 	return false
+}
+
+func (x *SendGiftResponse) GetTotalCents() int64 {
+	if x != nil {
+		return x.TotalCents
+	}
+	return 0
 }
 
 type BroadcastSystemEventRequest struct {
@@ -1046,11 +1054,13 @@ const file_interact_v1_interact_proto_rawDesc = "" +
 	"\agift_id\x18\x04 \x01(\tR\x06giftId\x12\x1a\n" +
 	"\bquantity\x18\x05 \x01(\x05R\bquantity\x12,\n" +
 	"\x10unit_price_cents\x18\x06 \x01(\x03B\x02\x18\x01R\x0eunitPriceCents\x12'\n" +
-	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"\x8b\x01\n" +
+	"\x0fidempotency_key\x18\a \x01(\tR\x0eidempotencyKey\"\xac\x01\n" +
 	"\x10SendGiftResponse\x12\x1b\n" +
 	"\tledger_id\x18\x01 \x01(\tR\bledgerId\x126\n" +
 	"\x17remaining_balance_cents\x18\x02 \x01(\x03R\x15remainingBalanceCents\x12\"\n" +
-	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated\"x\n" +
+	"\fdeduplicated\x18\x03 \x01(\bR\fdeduplicated\x12\x1f\n" +
+	"\vtotal_cents\x18\x04 \x01(\x03R\n" +
+	"totalCents\"x\n" +
 	"\x1bBroadcastSystemEventRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1d\n" +
 	"\n" +

@@ -524,6 +524,7 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		flvLines        []*gslbv1.SignedStreamLine
 		hlsLines        []*gslbv1.SignedStreamLine
 		wsToken         *interactv1.IssueWsTokenResponse
+		activePk        *livev1.PkSession
 		degraded        []string
 		abrMode         = "pull_on_demand"
 		abrProfiles     = []*commonv1.MediaProfile{defaultLiveOriginProfile(room)}
@@ -616,6 +617,18 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		return nil
 	})
 
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LIVE || room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		g.Go(func() error {
+			pkResp, pkErr := getActivePkSessionSafe(gctx, uc.clients.Live, room.GetRoomId())
+			if pkErr == nil && pkResp.GetSession() != nil {
+				mu.Lock()
+				activePk = pkResp.GetSession()
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+
 	_ = g.Wait()
 
 	return &bffwebv1.EnterLiveRoomResponse{
@@ -627,7 +640,232 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		AbrMasterHlsUrl: abrMasterHLSURL,
 		AbrProfiles:     abrProfiles,
 		AbrMode:         abrMode,
+		ActivePk:        activePk,
 	}, nil
+}
+
+// StartLinkMic enables link-mic on the anchor's room and issues the anchor RTC token.
+func (uc *BffUsecase) StartLinkMic(ctx context.Context, req *bffwebv1.StartLinkMicRequest) (*bffwebv1.StartLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.StartLinkMic(ctx, &livev1.StartLinkMicRequest{
+		RoomId:      req.GetRoomId(),
+		OperatorUid: uid,
+		GuestUids:   req.GetGuestUids(),
+		Layout:      req.GetLayout(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.StartLinkMicResponse{
+		LivekitRoomName: resp.GetLivekitRoomName(),
+		EgressId:        resp.GetEgressId(),
+		AnchorRtcToken:  resp.GetAnchorRtcToken(),
+		MixSrsStream:    resp.GetMixSrsStream(),
+	}, nil
+}
+
+// StopLinkMic disables link-mic on the anchor's room and stops egress.
+func (uc *BffUsecase) StopLinkMic(ctx context.Context, req *bffwebv1.StopLinkMicRequest) (*bffwebv1.StopLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.StopLinkMic(ctx, &livev1.StopLinkMicRequest{
+		RoomId:      req.GetRoomId(),
+		OperatorUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.StopLinkMicResponse{
+		Status:          resp.GetStatus(),
+		StoppedEgressId: resp.GetStoppedEgressId(),
+	}, nil
+}
+
+// ApplyLinkMic submits a viewer link-mic application for the caller.
+func (uc *BffUsecase) ApplyLinkMic(ctx context.Context, req *bffwebv1.ApplyLinkMicRequest) (*bffwebv1.ApplyLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.ApplyLinkMic(ctx, &livev1.ApplyLinkMicRequest{
+		RoomId:       req.GetRoomId(),
+		ApplicantUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ApplyLinkMicResponse{Application: resp.GetApplication()}, nil
+}
+
+// ListLinkMicApplications returns the room's link-mic applications for the anchor.
+func (uc *BffUsecase) ListLinkMicApplications(ctx context.Context, req *bffwebv1.ListLinkMicApplicationsRequest) (*bffwebv1.ListLinkMicApplicationsResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.ListLinkMicApplications(ctx, &livev1.ListLinkMicApplicationsRequest{
+		RoomId:      req.GetRoomId(),
+		OperatorUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ListLinkMicApplicationsResponse{Applications: resp.GetApplications()}, nil
+}
+
+// ApproveLinkMic approves a guest's pending link-mic application.
+func (uc *BffUsecase) ApproveLinkMic(ctx context.Context, req *bffwebv1.ApproveLinkMicRequest) (*bffwebv1.ApproveLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.DecideLinkMicApplication(ctx, &livev1.DecideLinkMicApplicationRequest{
+		RoomId:       req.GetRoomId(),
+		OperatorUid:  uid,
+		ApplicantUid: req.GetApplicantUid(),
+		Approve:      true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.ApproveLinkMicResponse{Application: resp.GetApplication()}, nil
+}
+
+// RejectLinkMic rejects a guest's pending link-mic application.
+func (uc *BffUsecase) RejectLinkMic(ctx context.Context, req *bffwebv1.RejectLinkMicRequest) (*bffwebv1.RejectLinkMicResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.DecideLinkMicApplication(ctx, &livev1.DecideLinkMicApplicationRequest{
+		RoomId:       req.GetRoomId(),
+		OperatorUid:  uid,
+		ApplicantUid: req.GetApplicantUid(),
+		Approve:      false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.RejectLinkMicResponse{Application: resp.GetApplication()}, nil
+}
+
+// StartPkBattle creates an INVITED PK battle between the anchor's room and an opponent room.
+func (uc *BffUsecase) StartPkBattle(ctx context.Context, req *bffwebv1.StartPkBattleRequest) (*bffwebv1.StartPkBattleResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.StartPkBattle(ctx, &livev1.StartPkBattleRequest{
+		HomeRoomId:  req.GetRoomId(),
+		AwayRoomId:  req.GetAwayRoomId(),
+		OperatorUid: uid,
+		DurationSec: req.GetDurationSec(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.StartPkBattleResponse{Session: resp.GetSession()}, nil
+}
+
+// AcceptPkBattle accepts an invited PK battle as the away anchor.
+func (uc *BffUsecase) AcceptPkBattle(ctx context.Context, req *bffwebv1.AcceptPkBattleRequest) (*bffwebv1.AcceptPkBattleResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.AcceptPkBattle(ctx, &livev1.AcceptPkBattleRequest{
+		PkId:        req.GetPkId(),
+		OperatorUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.AcceptPkBattleResponse{Session: resp.GetSession()}, nil
+}
+
+// EndPkBattle settles or cancels an active/invited PK battle.
+func (uc *BffUsecase) EndPkBattle(ctx context.Context, req *bffwebv1.EndPkBattleRequest) (*bffwebv1.EndPkBattleResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	uid, _ := callerUID(ctx)
+	resp, err := uc.clients.Live.EndPkBattle(ctx, &livev1.EndPkBattleRequest{
+		PkId:        req.GetPkId(),
+		OperatorUid: uid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.EndPkBattleResponse{Session: resp.GetSession()}, nil
+}
+
+// GetActivePkSession returns the active or invited PK session for a room.
+func (uc *BffUsecase) GetActivePkSession(ctx context.Context, req *bffwebv1.GetActivePkSessionRequest) (*bffwebv1.GetActivePkSessionResponse, error) {
+	if uc.clients.Live == nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("live service is not configured")
+	}
+	ctx, cancel := context.WithTimeout(ctx, uc.aggTimeout)
+	defer cancel()
+	resp, err := uc.clients.Live.GetActivePkSession(ctx, &livev1.GetActivePkSessionRequest{
+		RoomId: req.GetRoomId(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &bffwebv1.GetActivePkSessionResponse{Session: resp.GetSession()}, nil
+}
+
+func getActivePkSessionSafe(ctx context.Context, client livev1.LiveServiceClient, roomID string) (resp *livev1.GetActivePkSessionResponse, err error) {
+	if client == nil {
+		return nil, fmt.Errorf("live service is not configured")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			resp = nil
+			err = fmt.Errorf("get active pk panicked: %v", r)
+		}
+	}()
+	return client.GetActivePkSession(ctx, &livev1.GetActivePkSessionRequest{RoomId: roomID})
+}
+
+func addPkScoreSafe(ctx context.Context, client livev1.LiveServiceClient, roomID, receiverUID string, deltaCents int64) (resp *livev1.AddPkScoreResponse, err error) {
+	if client == nil || deltaCents <= 0 {
+		return nil, nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			resp = nil
+			err = fmt.Errorf("add pk score panicked: %v", r)
+		}
+	}()
+	return client.AddPkScore(ctx, &livev1.AddPkScoreRequest{
+		RoomId:      roomID,
+		ReceiverUid: receiverUID,
+		DeltaCents:  deltaCents,
+	})
 }
 
 // JoinLinkMic delegates RTC join token request with caller UID.
@@ -723,10 +961,14 @@ func (uc *BffUsecase) SendGift(ctx context.Context, req *bffwebv1.SendGiftReques
 	if err != nil {
 		return nil, err
 	}
+	if !resp.GetDeduplicated() && resp.GetTotalCents() > 0 && uc.clients.Live != nil {
+		_, _ = addPkScoreSafe(ctx, uc.clients.Live, req.GetRoomId(), req.GetReceiverUid(), resp.GetTotalCents())
+	}
 	return &bffwebv1.SendGiftResponse{
 		LedgerId:              resp.GetLedgerId(),
 		RemainingBalanceCents: resp.GetRemainingBalanceCents(),
 		Deduplicated:          resp.GetDeduplicated(),
+		TotalCents:            resp.GetTotalCents(),
 	}, nil
 }
 
