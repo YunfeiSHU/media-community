@@ -106,6 +106,7 @@ func NewHTTPServer(addr, jwtSecret string, optionalAuth bool, svc *service.BffSe
 			recovery.Recovery(),
 			middleware.BBRRateLimit(),
 			middleware.TimeoutGuard(1500*time.Millisecond),
+			middleware.TrustedGeoMiddleware(),
 			middleware.JWTAuth(jwtSecret, optionalAuth, nil),
 		),
 	)

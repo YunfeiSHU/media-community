@@ -25,6 +25,11 @@ routes:
         max_age: 3600
         allow_credential: true
       jwt-auth: {}
+      proxy-rewrite:
+        headers:
+          set:
+            X-Geo-Region: "$geoip2_region"
+            X-Geo-Isp: "$geoip2_isp"
       limit-count:
         count: 3000
         time_window: 60
@@ -84,6 +89,11 @@ routes:
         max_age: 3600
         allow_credential: true
       jwt-auth: {}
+      proxy-rewrite:
+        headers:
+          set:
+            X-Geo-Region: "$geoip2_region"
+            X-Geo-Isp: "$geoip2_isp"
       limit-count:
         count: 6000
         time_window: 60

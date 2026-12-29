@@ -30,6 +30,9 @@ func main() {
 	if runtime.Consumer != nil {
 		servers = append(servers, runtime.Consumer)
 	}
+	if runtime.ShadowEvaluator != nil {
+		servers = append(servers, runtime.ShadowEvaluator)
+	}
 	app := kratos.New(
 		kratos.Name("qoe-ingest"),
 		kratos.Server(servers...),

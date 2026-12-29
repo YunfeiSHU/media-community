@@ -134,6 +134,9 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 
 	publisher := data.NewCentrifugoPublisher()
 	aggregator := biz.NewLikeAggregator(publisher)
+	if rdb != nil {
+		aggregator = aggregator.WithDistributedStore(data.NewRedisLikeWindowStore(rdb, ""))
+	}
 	hotConfig := config.NewHotConfigStore()
 	uc, err := biz.NewInteractUsecase(
 		wallet,

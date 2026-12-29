@@ -2,9 +2,11 @@ package biz
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	gslbv1 "github.com/media-project/media-project/api/gslb/v1"
 	"github.com/media-project/media-project/pkg/cdn"
 	"github.com/media-project/media-project/pkg/config"
+	"google.golang.org/grpc/metadata"
 )
 
 const (
@@ -38,6 +41,13 @@ const (
 	// DegradeErrorRateThreshold triggers automatic removal above 2% errors.
 	DegradeErrorRateThreshold = 0.02
 
+	// DefaultDegradeConsecutive (M=3) requires 3 consecutive abnormal windows before degrading.
+	DefaultDegradeConsecutive = 3
+	// DefaultRecoverConsecutive (K=3) requires 3 consecutive healthy windows to recover early.
+	DefaultRecoverConsecutive = 3
+	// DefaultDegradeCooldown auto-recovers a degraded provider after cooldown TTL.
+	DefaultDegradeCooldown = 5 * time.Minute
+
 	defaultProviderWeight = 100
 
 	degradeReasonFlag     = "degraded_flag"
@@ -45,6 +55,13 @@ const (
 	degradeReasonError    = "error_rate"
 	degradeReasonHealthy  = "healthy"
 	globalHealthRegionKey = "*"
+
+	// InternalAuthTokenHeader carries the shared internal caller secret for UpdateCdnHealth.
+	InternalAuthTokenHeader = "x-internal-token"
+	// InternalCallerRoleHeader identifies the internal service role (qoe-ingest / ops-override).
+	InternalCallerRoleHeader = "x-caller-role"
+	// GlobalScopeHeader permits explicit global health updates via metadata scope=global.
+	GlobalScopeHeader = "x-gslb-scope"
 )
 
 // ProviderConfig describes one CDN vendor route entry in "gslb.providers".
@@ -138,16 +155,20 @@ func ParseProvidersConfig(raw []byte) (*ProvidersConfig, error) {
 	return &cfg, nil
 }
 
-// HealthEvent is a QoE health update recorded for a provider/region pair.
+// HealthEvent is a QoE health update recorded for a provider/region pair,
+// carrying hysteresis streak counters, cooldown expiry, and monotonic version.
 type HealthEvent struct {
-	Provider  string
-	Region    string
-	StallRate float64
-	ErrorRate float64
-	// Degraded is the effective removal decision (flag or threshold breach).
-	Degraded  bool
-	Reason    string
-	UpdatedAt time.Time
+	Provider       string    `json:"provider"`
+	Region         string    `json:"region"`
+	StallRate      float64   `json:"stall_rate"`
+	ErrorRate      float64   `json:"error_rate"`
+	Degraded       bool      `json:"degraded"`
+	Reason         string    `json:"reason"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	AbnormalStreak int       `json:"abnormal_streak,omitempty"`
+	HealthyStreak  int       `json:"healthy_streak,omitempty"`
+	CooldownUntil  time.Time `json:"cooldown_until,omitempty"`
+	Version        int64     `json:"version,omitempty"`
 }
 
 // HealthStateStore stores the latest health state and an event history.
@@ -163,16 +184,21 @@ type SignerResolver interface {
 	Get(provider string) (cdn.Signer, bool)
 }
 
-// GslbUsecase implements multi-CDN routing, weighted scoring, health removal
-// and signed URL dispatch driven by HotConfigStore.
+// GslbUsecase implements multi-CDN routing, weighted scoring, hysteresis health
+// degradation and signed URL dispatch driven by HotConfigStore.
 type GslbUsecase struct {
-	hotConfig *config.HotConfigStore
-	signers   SignerResolver
-	health    HealthStateStore
-	nowFn     func() time.Time
+	hotConfig         *config.HotConfigStore
+	signers           SignerResolver
+	health            HealthStateStore
+	nowFn             func() time.Time
+	degradeThreshold  int
+	recoverThreshold  int
+	degradeCooldown   time.Duration
+	internalAuthToken string
 
 	providersMu sync.RWMutex
 	providers   []ProviderConfig
+	healthMu    sync.Mutex
 }
 
 // NewGslbUsecase subscribes to "gslb.providers" and constructs the usecase.
@@ -191,15 +217,47 @@ func NewGslbUsecase(
 		return nil, errors.New("gslb: health state store is required")
 	}
 	uc := &GslbUsecase{
-		hotConfig: hotConfig,
-		signers:   signers,
-		health:    health,
-		nowFn:     time.Now,
+		hotConfig:         hotConfig,
+		signers:           signers,
+		health:            health,
+		nowFn:             time.Now,
+		degradeThreshold:  DefaultDegradeConsecutive,
+		recoverThreshold:  DefaultRecoverConsecutive,
+		degradeCooldown:   DefaultDegradeCooldown,
+		internalAuthToken: strings.TrimSpace(os.Getenv("GSLB_INTERNAL_AUTH_TOKEN")),
 	}
 	if err := hotConfig.Watch(ProvidersConfigKey, uc.handleProvidersUpdate); err != nil {
 		return nil, fmt.Errorf("gslb: watch %s: %w", ProvidersConfigKey, err)
 	}
 	return uc, nil
+}
+
+// WithClock overrides the clock used for cooldown TTL and event timestamps.
+func (uc *GslbUsecase) WithClock(nowFn func() time.Time) *GslbUsecase {
+	if nowFn != nil {
+		uc.nowFn = nowFn
+	}
+	return uc
+}
+
+// WithHysteresis customizes consecutive degrade/recover thresholds and cooldown TTL.
+func (uc *GslbUsecase) WithHysteresis(degradeN, recoverN int, cooldown time.Duration) *GslbUsecase {
+	if degradeN > 0 {
+		uc.degradeThreshold = degradeN
+	}
+	if recoverN > 0 {
+		uc.recoverThreshold = recoverN
+	}
+	if cooldown > 0 {
+		uc.degradeCooldown = cooldown
+	}
+	return uc
+}
+
+// WithInternalAuthToken enforces internal caller auth on UpdateCdnHealth.
+func (uc *GslbUsecase) WithInternalAuthToken(token string) *GslbUsecase {
+	uc.internalAuthToken = strings.TrimSpace(token)
+	return uc
 }
 
 func (uc *GslbUsecase) handleProvidersUpdate(raw []byte) error {
@@ -249,20 +307,30 @@ func (uc *GslbUsecase) DispatchStream(
 		score    float64
 	}
 	candidates := make([]candidate, 0, len(providers))
+	degradedFallbacks := make([]candidate, 0, len(providers))
 	for _, provider := range providers {
-		// Hard-disabled providers and automatically degraded providers are removed
-		// immediately from routing.
+		// Hard-disabled providers are never routed.
 		if provider.Disabled || provider.Weight <= 0 {
-			continue
-		}
-		if uc.isDegraded(provider.Name, region) {
 			continue
 		}
 		score := scoreProvider(provider, region, isp)
 		if score <= 0 {
 			continue
 		}
+		if uc.isDegraded(provider.Name, region) {
+			degradedFallbacks = append(degradedFallbacks, candidate{provider: provider, score: score})
+			continue
+		}
 		candidates = append(candidates, candidate{provider: provider, score: score})
+	}
+	// Last-healthy-line protection (REQ-13.1 / DT-017): never drop all enabled
+	// CDN lines due to dynamic health degradation; keep the highest-scoring
+	// line as a lifeline fallback so playback stays online.
+	if len(candidates) == 0 && len(degradedFallbacks) > 0 {
+		sort.SliceStable(degradedFallbacks, func(i, j int) bool {
+			return degradedFallbacks[i].score > degradedFallbacks[j].score
+		})
+		candidates = degradedFallbacks[:1]
 	}
 	if len(candidates) == 0 {
 		return nil, commonv1.ErrorErrorReasonCdnUnavailable("all CDN providers are unavailable")
@@ -320,12 +388,17 @@ func (uc *GslbUsecase) DispatchStream(
 	}, nil
 }
 
-// UpdateCdnHealth records a QoE report and immediately removes a provider from
-// the affected region when degraded or when stall/error thresholds are breached.
+// UpdateCdnHealth records a QoE report through a hysteresis state machine:
+// requires M consecutive abnormal windows (default 3) to degrade, and K
+// consecutive healthy windows (default 3) or cooldown TTL expiry to recover.
+// Empty region is rejected unless explicit scope=global is supplied.
 func (uc *GslbUsecase) UpdateCdnHealth(
-	_ context.Context,
+	ctx context.Context,
 	req *gslbv1.UpdateCdnHealthRequest,
 ) (*gslbv1.UpdateCdnHealthResponse, error) {
+	if err := uc.verifyInternalHealthCaller(ctx); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("request is required")
 	}
@@ -333,21 +406,113 @@ func (uc *GslbUsecase) UpdateCdnHealth(
 	if provider == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("provider is required")
 	}
-	region := strings.TrimSpace(req.GetRegion())
-	if region == "" {
-		region = globalHealthRegionKey
+	region, err := resolveHealthUpdateRegion(ctx, req.GetRegion())
+	if err != nil {
+		return nil, err
 	}
-	degraded, reason := evaluateHealth(req)
-	uc.health.RecordHealthEvent(HealthEvent{
-		Provider:  provider,
-		Region:    region,
-		StallRate: req.GetStallRate(),
-		ErrorRate: req.GetErrorRate(),
-		Degraded:  degraded,
-		Reason:    reason,
-		UpdatedAt: uc.nowFn(),
-	})
+
+	uc.healthMu.Lock()
+	defer uc.healthMu.Unlock()
+
+	now := uc.nowFn()
+	prev, _ := uc.health.GetHealthState(provider, region)
+	rawAbnormal, rawReason := evaluateHealth(req)
+
+	degradeM := uc.degradeThreshold
+	if degradeM <= 0 {
+		degradeM = DefaultDegradeConsecutive
+	}
+	recoverK := uc.recoverThreshold
+	if recoverK <= 0 {
+		recoverK = DefaultRecoverConsecutive
+	}
+	cooldown := uc.degradeCooldown
+	if cooldown <= 0 {
+		cooldown = DefaultDegradeCooldown
+	}
+
+	next := HealthEvent{
+		Provider:       provider,
+		Region:         region,
+		StallRate:      req.GetStallRate(),
+		ErrorRate:      req.GetErrorRate(),
+		Degraded:       prev.Degraded,
+		Reason:         rawReason,
+		UpdatedAt:      now,
+		AbnormalStreak: prev.AbnormalStreak,
+		HealthyStreak:  prev.HealthyStreak,
+		CooldownUntil:  prev.CooldownUntil,
+		Version:        prev.Version + 1,
+	}
+
+	// If previously degraded but cooldown already elapsed, treat current baseline as recovered.
+	if next.Degraded && !next.CooldownUntil.IsZero() && !now.Before(next.CooldownUntil) {
+		next.Degraded = false
+		next.CooldownUntil = time.Time{}
+	}
+
+	if rawAbnormal {
+		next.AbnormalStreak++
+		next.HealthyStreak = 0
+		if next.AbnormalStreak >= degradeM {
+			next.Degraded = true
+			next.CooldownUntil = now.Add(cooldown)
+		}
+	} else {
+		next.AbnormalStreak = 0
+		next.HealthyStreak++
+		if next.Degraded && next.HealthyStreak >= recoverK {
+			next.Degraded = false
+			next.CooldownUntil = time.Time{}
+			next.Reason = degradeReasonHealthy
+		}
+	}
+
+	uc.health.RecordHealthEvent(next)
 	return &gslbv1.UpdateCdnHealthResponse{Accepted: true}, nil
+}
+
+func (uc *GslbUsecase) verifyInternalHealthCaller(ctx context.Context) error {
+	if uc.internalAuthToken == "" {
+		return nil
+	}
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return commonv1.ErrorErrorReasonForbidden("internal auth metadata required for UpdateCdnHealth")
+	}
+	tokens := md.Get(InternalAuthTokenHeader)
+	if len(tokens) == 0 || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tokens[0])), []byte(uc.internalAuthToken)) != 1 {
+		return commonv1.ErrorErrorReasonForbidden("invalid internal auth token for UpdateCdnHealth")
+	}
+	roles := md.Get(InternalCallerRoleHeader)
+	if len(roles) > 0 {
+		role := strings.ToLower(strings.TrimSpace(roles[0]))
+		if role != "qoe-ingest" && role != "ops-override" {
+			return commonv1.ErrorErrorReasonForbidden("caller role %q not authorized for UpdateCdnHealth", role)
+		}
+	}
+	return nil
+}
+
+func resolveHealthUpdateRegion(ctx context.Context, rawRegion string) (string, error) {
+	region := strings.TrimSpace(rawRegion)
+	if region == "" {
+		if md, ok := metadata.FromIncomingContext(ctx); ok {
+			for _, scope := range md.Get(GlobalScopeHeader) {
+				if strings.EqualFold(strings.TrimSpace(scope), "global") {
+					return globalHealthRegionKey, nil
+				}
+			}
+		}
+		return "", commonv1.ErrorErrorReasonInvalidArgument("region is required (use region=global or x-gslb-scope=global for global scope)")
+	}
+	if strings.EqualFold(region, "global") || strings.EqualFold(region, "scope=global") {
+		return globalHealthRegionKey, nil
+	}
+	if region == globalHealthRegionKey {
+		return "", commonv1.ErrorErrorReasonInvalidArgument("wildcard '*' region is rejected; pass explicit scope=global")
+	}
+	return region, nil
 }
 
 func evaluateHealth(req *gslbv1.UpdateCdnHealthRequest) (bool, string) {
@@ -363,13 +528,23 @@ func evaluateHealth(req *gslbv1.UpdateCdnHealthRequest) (bool, string) {
 	}
 }
 
+func (uc *GslbUsecase) isEventCurrentlyDegraded(event HealthEvent) bool {
+	if !event.Degraded {
+		return false
+	}
+	if !event.CooldownUntil.IsZero() && !uc.nowFn().Before(event.CooldownUntil) {
+		return false
+	}
+	return true
+}
+
 func (uc *GslbUsecase) isDegraded(provider, region string) bool {
 	if region != "" && region != globalHealthRegionKey {
-		if event, ok := uc.health.GetHealthState(provider, region); ok && event.Degraded {
+		if event, ok := uc.health.GetHealthState(provider, region); ok && uc.isEventCurrentlyDegraded(event) {
 			return true
 		}
 	}
-	if event, ok := uc.health.GetHealthState(provider, globalHealthRegionKey); ok && event.Degraded {
+	if event, ok := uc.health.GetHealthState(provider, globalHealthRegionKey); ok && uc.isEventCurrentlyDegraded(event) {
 		return true
 	}
 	return false

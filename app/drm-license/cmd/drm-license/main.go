@@ -20,13 +20,14 @@ func main() {
 	if httpAddr == "" {
 		httpAddr = ":8002"
 	}
-	srvs, err := initDrmServers(server.ServerConfig{
+	srvs, cleanup, err := initDrmServersFromEnv(server.ServerConfig{
 		GRPCAddr: grpcAddr,
 		HTTPAddr: httpAddr,
 	})
 	if err != nil {
 		log.Fatalf("wire init failed: %v", err)
 	}
+	defer cleanup()
 	app := kratos.New(
 		kratos.Name("drm-license"),
 		kratos.Server(srvs.GRPC, srvs.HTTP),

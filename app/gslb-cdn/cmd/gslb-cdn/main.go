@@ -12,10 +12,11 @@ func main() {
 	if addr == "" {
 		addr = ":9005"
 	}
-	appHolder, err := initGslbServer(addr)
+	appHolder, cleanup, err := initGslbServerFromEnv(addr)
 	if err != nil {
 		log.Fatalf("wire init failed: %v", err)
 	}
+	defer cleanup()
 	app := kratos.New(
 		kratos.Name("gslb-cdn"),
 		kratos.Server(appHolder.GRPC),

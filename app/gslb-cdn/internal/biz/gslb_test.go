@@ -13,6 +13,7 @@ import (
 	"github.com/media-project/media-project/app/gslb-cdn/internal/data"
 	"github.com/media-project/media-project/pkg/cdn"
 	"github.com/media-project/media-project/pkg/config"
+	"google.golang.org/grpc/metadata"
 )
 
 type testEnv struct {
@@ -353,6 +354,8 @@ func TestDispatchStream_HotConfigWeightSwitchAndRollback(t *testing.T) {
 
 func TestUpdateCdnHealth_AutoRemovalThresholdsAndRecovery(t *testing.T) {
 	env := newTestEnv(t)
+	now := time.Unix(1_700_000_000, 0)
+	env.uc.WithClock(func() time.Time { return now })
 	ctx := context.Background()
 	req := &gslbv1.DispatchStreamRequest{
 		ObjectPath: "/vod/a.mpd",
@@ -366,26 +369,44 @@ func TestUpdateCdnHealth_AutoRemovalThresholdsAndRecovery(t *testing.T) {
 		t.Fatalf("unexpected initial dispatch: %+v", initial.GetLines())
 	}
 
-	// 1) Explicit degraded flag removes alpha only in cn-east.
-	resp, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+	// Empty region must be rejected (prevents accidental global wipeout, DT-017).
+	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+		Provider: "alpha",
+		Degraded: true,
+	}); !commonv1.IsErrorReasonInvalidArgument(err) {
+		t.Fatalf("expected InvalidArgument for empty region, got %v", err)
+	}
+
+	// 1) Hysteresis M=3: single abnormal report must NOT degrade alpha yet.
+	for i := 0; i < 2; i++ {
+		resp, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+			Provider: "alpha",
+			Region:   "cn-east",
+			Degraded: true,
+		})
+		if err != nil || !resp.GetAccepted() {
+			t.Fatalf("UpdateCdnHealth[%d] failed: resp=%v err=%v", i, resp, err)
+		}
+	}
+	beforeThird := dispatch(t, env.uc, req)
+	if !hasProvider(beforeThird.GetLines(), "alpha") {
+		t.Fatalf("alpha must stay active before 3rd consecutive abnormal report")
+	}
+
+	// 3rd consecutive abnormal report degrades alpha in cn-east only.
+	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
 		Provider: "alpha",
 		Region:   "cn-east",
 		Degraded: true,
-	})
-	if err != nil || !resp.GetAccepted() {
-		t.Fatalf("UpdateCdnHealth degraded flag failed: resp=%v err=%v", resp, err)
+	}); err != nil {
+		t.Fatalf("UpdateCdnHealth 3rd report failed: %v", err)
 	}
 	afterFlag := dispatch(t, env.uc, req)
 	if len(afterFlag.GetLines()) != 2 {
 		t.Fatalf("expected 2 lines after removing alpha, got %d", len(afterFlag.GetLines()))
 	}
-	for _, line := range afterFlag.GetLines() {
-		if line.GetProvider() == "alpha" {
-			t.Fatalf("degraded provider alpha must be removed from cn-east dispatch")
-		}
-	}
-	if afterFlag.GetLines()[0].GetProvider() != "beta" {
-		t.Fatalf("expected beta as new primary, got %q", afterFlag.GetLines()[0].GetProvider())
+	if hasProvider(afterFlag.GetLines(), "alpha") || afterFlag.GetLines()[0].GetProvider() != "beta" {
+		t.Fatalf("expected beta as new primary without alpha, got %+v", afterFlag.GetLines())
 	}
 	// Other regions stay unaffected by a region-scoped degradation.
 	south := dispatch(t, env.uc, &gslbv1.DispatchStreamRequest{
@@ -398,70 +419,98 @@ func TestUpdateCdnHealth_AutoRemovalThresholdsAndRecovery(t *testing.T) {
 		t.Fatalf("alpha should still serve cn-south, got %+v", south.GetLines())
 	}
 
-	// 2) stall_rate > 0.05 removes beta even when degraded=false.
-	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
-		Provider:  "beta",
-		Region:    "cn-east",
-		StallRate: 0.06,
-		Degraded:  false,
-	}); err != nil {
-		t.Fatalf("UpdateCdnHealth stall_rate failed: %v", err)
+	// 2) 3 consecutive stall_rate > 0.05 reports degrade beta.
+	for i := 0; i < 3; i++ {
+		if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+			Provider:  "beta",
+			Region:    "cn-east",
+			StallRate: 0.06,
+		}); err != nil {
+			t.Fatalf("UpdateCdnHealth stall_rate[%d] failed: %v", i, err)
+		}
 	}
 	afterStall := dispatch(t, env.uc, req)
 	if len(afterStall.GetLines()) != 1 || afterStall.GetLines()[0].GetProvider() != "gamma" {
 		t.Fatalf("expected only gamma after stall degradation, got %+v", afterStall.GetLines())
 	}
 
-	// 3) error_rate > 0.02 removes gamma -> all providers removed -> 503.
-	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
-		Provider:  "gamma",
-		Region:    "cn-east",
-		ErrorRate: 0.03,
-		Degraded:  false,
-	}); err != nil {
-		t.Fatalf("UpdateCdnHealth error_rate failed: %v", err)
+	// 3) 3 consecutive error_rate > 0.02 reports mark gamma degraded too ->
+	// LAST-HEALTHY-LINE PROTECTION keeps highest-scoring fallback instead of 503 outage!
+	for i := 0; i < 3; i++ {
+		if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+			Provider:  "gamma",
+			Region:    "cn-east",
+			ErrorRate: 0.03,
+		}); err != nil {
+			t.Fatalf("UpdateCdnHealth error_rate[%d] failed: %v", i, err)
+		}
 	}
-	if _, err := env.uc.DispatchStream(ctx, req); !commonv1.IsErrorReasonCdnUnavailable(err) {
-		t.Fatalf("expected CDN_UNAVAILABLE 503 when all providers are removed, got %v", err)
-	}
-
-	events := env.store.ListHealthEvents()
-	if len(events) != 3 {
-		t.Fatalf("expected 3 health events recorded, got %d", len(events))
-	}
-	if events[0].Provider != "alpha" || events[0].Region != "cn-east" || !events[0].Degraded || events[0].Reason != "degraded_flag" {
-		t.Fatalf("unexpected first health event: %+v", events[0])
-	}
-	if events[1].Provider != "beta" || !events[1].Degraded || events[1].Reason != "stall_rate" {
-		t.Fatalf("unexpected second health event: %+v", events[1])
-	}
-	if events[2].Provider != "gamma" || !events[2].Degraded || events[2].Reason != "error_rate" {
-		t.Fatalf("unexpected third health event: %+v", events[2])
-	}
-	if events[0].UpdatedAt.IsZero() {
-		t.Fatalf("expected health event timestamp to be set")
+	lifeline := dispatch(t, env.uc, req)
+	if len(lifeline.GetLines()) != 1 || lifeline.GetLines()[0].GetProvider() != "alpha" {
+		t.Fatalf("last-line protection should keep top-scoring fallback alpha, got %+v", lifeline.GetLines())
 	}
 
-	// 4) Threshold boundaries are strict (0.05 / 0.02) and recovery re-enables alpha.
+	// 4) Recovery requires K=3 consecutive healthy reports at threshold boundary (0.05 / 0.02).
+	for i := 0; i < 2; i++ {
+		_, _ = env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+			Provider:  "beta",
+			Region:    "cn-east",
+			StallRate: 0.05,
+			ErrorRate: 0.02,
+		})
+	}
+	if st, ok := env.store.GetHealthState("beta", "cn-east"); !ok || !st.Degraded {
+		t.Fatalf("beta must remain degraded after only 2 healthy reports, got %+v", st)
+	}
 	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
-		Provider:  "alpha",
+		Provider:  "beta",
 		Region:    "cn-east",
 		StallRate: 0.05,
 		ErrorRate: 0.02,
-		Degraded:  false,
 	}); err != nil {
-		t.Fatalf("UpdateCdnHealth boundary healthy failed: %v", err)
+		t.Fatalf("3rd healthy report failed: %v", err)
 	}
 	recovered := dispatch(t, env.uc, req)
-	if len(recovered.GetLines()) != 1 || recovered.GetLines()[0].GetProvider() != "alpha" {
-		t.Fatalf("expected alpha to recover at threshold boundary, got %+v", recovered.GetLines())
+	if len(recovered.GetLines()) != 1 || recovered.GetLines()[0].GetProvider() != "beta" {
+		t.Fatalf("expected beta to recover after 3 healthy reports, got %+v", recovered.GetLines())
 	}
-	if events := env.store.ListHealthEvents(); len(events) != 4 || events[3].Degraded || events[3].Reason != "healthy" {
-		t.Fatalf("unexpected recovery health event: %+v", events)
+
+	// 5) Cooldown TTL auto-recovers alpha and gamma without manual intervention.
+	now = now.Add(biz.DefaultDegradeCooldown + time.Second)
+	afterCooldown := dispatch(t, env.uc, req)
+	if len(afterCooldown.GetLines()) != 3 {
+		t.Fatalf("expected all 3 providers available after cooldown TTL, got %+v", afterCooldown.GetLines())
+	}
+
+	// 6) Explicit scope=global degrades provider across all regions; internal auth enforced when configured.
+	env.uc.WithInternalAuthToken("gslb-internal-secret")
+	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+		Provider: "gamma",
+		Region:   "global",
+		Degraded: true,
+	}); !commonv1.IsErrorReasonForbidden(err) {
+		t.Fatalf("expected Forbidden without internal auth token, got %v", err)
+	}
+	authCtx := metadata.NewIncomingContext(ctx, metadata.Pairs(
+		biz.InternalAuthTokenHeader, "gslb-internal-secret",
+		biz.InternalCallerRoleHeader, "ops-override",
+	))
+	for i := 0; i < 3; i++ {
+		if _, err := env.uc.UpdateCdnHealth(authCtx, &gslbv1.UpdateCdnHealthRequest{
+			Provider: "gamma",
+			Region:   "global",
+			Degraded: true,
+		}); err != nil {
+			t.Fatalf("authorized global degrade[%d] failed: %v", i, err)
+		}
+	}
+	afterGlobal := dispatch(t, env.uc, req)
+	if hasProvider(afterGlobal.GetLines(), "gamma") {
+		t.Fatalf("global scope should remove gamma across regions, got %+v", afterGlobal.GetLines())
 	}
 
 	// Provider validation.
-	if _, err := env.uc.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{Region: "cn-east"}); !commonv1.IsErrorReasonInvalidArgument(err) {
+	if _, err := env.uc.UpdateCdnHealth(authCtx, &gslbv1.UpdateCdnHealthRequest{Region: "cn-east"}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("expected InvalidArgument for missing provider, got %v", err)
 	}
 }

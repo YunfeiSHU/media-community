@@ -338,6 +338,20 @@ func (uc *BffUsecase) ClearVodWatchHistory(ctx context.Context, req *bffwebv1.Cl
 	return &bffwebv1.ClearVodWatchHistoryResponse{DeletedCount: resp.GetDeletedCount()}, nil
 }
 
+func resolveTrustedGeo(ctx context.Context, clientRegion, clientISP string) (string, string) {
+	region := strings.TrimSpace(clientRegion)
+	isp := strings.TrimSpace(clientISP)
+	if geo, ok := middleware.TrustedGeoFromContext(ctx); ok {
+		if geo.Region != "" {
+			region = geo.Region
+		}
+		if geo.ISP != "" {
+			isp = geo.ISP
+		}
+	}
+	return region, isp
+}
+
 // GetVodPlayback aggregates video metadata, GSLB DASH/HLS lines, and DRM PlayToken concurrently.
 func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPlaybackRequest) (*bffwebv1.GetVodPlaybackResponse, error) {
 	if req.GetVideoId() == "" {
@@ -350,6 +364,7 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 	defer cancel()
 
 	uid, isVIP := callerUID(ctx)
+	region, isp := resolveTrustedGeo(ctx, req.GetRegion(), req.GetIsp())
 	hevcEnabled := uc.isHEVCAllowed(uid, req.GetHevcSupported())
 	uc.recordHEVCRequest(hevcEnabled)
 
@@ -383,8 +398,8 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 				ResourceId:    video.GetVideoId(),
 				ObjectPath:    video.GetDashManifestPath(),
 				Kind:          gslbv1.StreamKind_STREAM_KIND_VOD_DASH,
-				Region:        req.GetRegion(),
-				Isp:           req.GetIsp(),
+				Region:        region,
+				Isp:           isp,
 				UserUid:       uid,
 				HevcSupported: hevcEnabled,
 			})
@@ -404,8 +419,8 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 				ResourceId:    video.GetVideoId(),
 				ObjectPath:    video.GetHlsManifestPath(),
 				Kind:          gslbv1.StreamKind_STREAM_KIND_VOD_HLS,
-				Region:        req.GetRegion(),
-				Isp:           req.GetIsp(),
+				Region:        region,
+				Isp:           isp,
 				UserUid:       uid,
 				HevcSupported: hevcEnabled,
 			})
@@ -493,6 +508,7 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 	defer cancel()
 
 	uid, _, authenticated := callerIdentity(ctx)
+	region, isp := resolveTrustedGeo(ctx, req.GetRegion(), req.GetIsp())
 	hevcEnabled := uc.isHEVCAllowed(uid, req.GetHevcSupported())
 	uc.recordHEVCRequest(hevcEnabled)
 
@@ -552,8 +568,8 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 				ResourceId:    room.GetRoomId(),
 				ObjectPath:    flvPath,
 				Kind:          gslbv1.StreamKind_STREAM_KIND_LIVE_FLV,
-				Region:        req.GetRegion(),
-				Isp:           req.GetIsp(),
+				Region:        region,
+				Isp:           isp,
 				UserUid:       uid,
 				HevcSupported: hevcEnabled,
 			})
@@ -573,8 +589,8 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 				ResourceId:    room.GetRoomId(),
 				ObjectPath:    hlsPath,
 				Kind:          gslbv1.StreamKind_STREAM_KIND_LIVE_HLS,
-				Region:        req.GetRegion(),
-				Isp:           req.GetIsp(),
+				Region:        region,
+				Isp:           isp,
 				UserUid:       uid,
 				HevcSupported: hevcEnabled,
 			})

@@ -130,12 +130,21 @@ type likeBatchPayload struct {
 	TimestampMs int64  `json:"timestamp_ms"`
 }
 
+// LikeWindowStore externalizes per-room pending like counters (e.g. Redis
+// HINCRBY + atomic Lua HGET/HDEL drain) so multi-replica interact pods merge
+// likes cleanly across instances without double-counting (DT-015).
+type LikeWindowStore interface {
+	IncrLike(ctx context.Context, roomID string, delta int64) (int64, error)
+	DrainLikes(ctx context.Context, roomID string) (int64, error)
+}
+
 // LikeAggregator merges high-frequency likes per room inside a configurable
 // time window (default 300ms, hot-updatable within 200~500ms) and publishes a
 // single batch message to room_chat:<room_id>. It implements Kratos
 // transport.Server so Stop flushes residual pending likes on graceful shutdown.
 type LikeAggregator struct {
 	publisher centrifugo.Publisher
+	store     LikeWindowStore
 
 	mu       sync.Mutex
 	window   time.Duration
@@ -160,6 +169,17 @@ func NewLikeAggregator(publisher centrifugo.Publisher) *LikeAggregator {
 	}
 }
 
+// WithDistributedStore attaches an external LikeWindowStore (such as Redis)
+// for multi-replica like aggregation.
+func (a *LikeAggregator) WithDistributedStore(store LikeWindowStore) *LikeAggregator {
+	if a != nil {
+		a.mu.Lock()
+		a.store = store
+		a.mu.Unlock()
+	}
+	return a
+}
+
 // AddLike accumulates count likes for roomID and returns the pending count in
 // the current aggregation window. It returns 0 for invalid input or after Stop.
 func (a *LikeAggregator) AddLike(roomID string, count int32) int64 {
@@ -167,10 +187,11 @@ func (a *LikeAggregator) AddLike(roomID string, count int32) int64 {
 		return 0
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.stopped {
+		a.mu.Unlock()
 		return 0
 	}
+	store := a.store
 	if a.rooms == nil {
 		a.rooms = make(map[string]*roomLikeState)
 	}
@@ -191,6 +212,15 @@ func (a *LikeAggregator) AddLike(roomID string, count int32) int64 {
 			a.flushRoom(room)
 		})
 	}
+	a.mu.Unlock()
+
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), likeFlushTimeout)
+		defer cancel()
+		if total, err := store.IncrLike(ctx, roomID, int64(count)); err == nil && total > 0 {
+			return total
+		}
+	}
 	return pending
 }
 
@@ -205,16 +235,25 @@ func (a *LikeAggregator) flushRoom(roomID string) {
 		a.mu.Unlock()
 		return
 	}
-	count := state.count
+	localCount := state.count
 	window := a.window
+	store := a.store
 	delete(a.rooms, roomID)
 	a.mu.Unlock()
 
+	ctx, cancel := context.WithTimeout(context.Background(), likeFlushTimeout)
+	defer cancel()
+
+	count := localCount
+	if store != nil {
+		drained, err := store.DrainLikes(ctx, roomID)
+		if err == nil {
+			count = drained
+		}
+	}
 	if count <= 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), likeFlushTimeout)
-	defer cancel()
 	_ = a.publishBatch(ctx, roomID, count, window)
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/media-project/media-project/app/qoe-ingest/internal/biz"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -170,7 +171,14 @@ func (u *GslbHealthUpdater) UpdateCdnHealth(ctx context.Context, req *gslbv1.Upd
 	if client == nil {
 		return nil
 	}
-	resp, err := client.UpdateCdnHealth(ctx, req)
+	callCtx := ctx
+	if token := strings.TrimSpace(os.Getenv("GSLB_INTERNAL_AUTH_TOKEN")); token != "" {
+		callCtx = metadata.AppendToOutgoingContext(callCtx,
+			"x-internal-token", token,
+			"x-caller-role", "qoe-ingest",
+		)
+	}
+	resp, err := client.UpdateCdnHealth(callCtx, req)
 	if err != nil {
 		return fmt.Errorf("qoe: gslb update cdn health: %w", err)
 	}

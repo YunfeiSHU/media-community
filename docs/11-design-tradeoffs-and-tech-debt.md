@@ -20,7 +20,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **DT-001** | 前端 TS 契约类型手写维护，未纳入 buf 生成链 | 文档与实现偏差 / 契约漂移风险 | 前后端契约一致性 | Plan（补生成或补校验） | 已关闭(Closed) · [REQ-12.1](delivery/phase-12/REQ-12.1-ci-hardening-and-contract-check.md) |
 | **DT-002** | Raw 类型保留 snake_case / camelCase 双写字段 | 历史兼容冗余（已被测试锁定） | 前端类型层可维护性 | Accept → 条件满足后 Plan | 已关闭(Closed) · [REQ-12.2](delivery/phase-12/REQ-12.2-bff-proto-wire-and-doc-sync.md) |
-| **DT-003** | `region` / `isp` / `hevc_supported` 由客户端声明，服务端未二次校验 | 信任边界划分辨证 | CDN 调度准确性 / QoE / 成本 | Accept（HEVC）+ Plan（region/isp） | 待评审 |
+| **DT-003** | `region` / `isp` / `hevc_supported` 由客户端声明，服务端未二次校验 | 信任边界划分辨证 | CDN 调度准确性 / QoE / 成本 | Accept（HEVC）+ Plan（region/isp） | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) |
 | **DT-004** | multipart 归属检查 `ownerUID != "" &&` 为 fail-open | 校验语义瑕疵（当前不可利用） | 上传会话归属校验 | Fix（改为 fail-closed） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) |
 | **DT-005** | 秒传命中跨 owner 复用，不区分归属 | 去重收益 vs 归属/隐私 | 存储成本 / 未来私密内容 | Accept + 记录触发条件 | 待评审 |
 | **DT-006** | 服务端 Prometheus / OTel 实现缺失，部署侧抓取与告警悬空 | 实现缺口（部署配置先行） | 生产 SLO 告警 / 容灾闭环可观测性 | Plan | 待评审 → [17](17-stage-8-qoe-review.md) |
@@ -32,9 +32,9 @@
 | **DT-012** | Webhook 处理器「永远成功」，持久化失败被忽略 | 容错取舍 | 直播间状态一致性 | Accept + 补偿任务 | 已关闭(Closed) · [REQ-1.4](delivery/phase-1/REQ-1.4-live-bff.md)（`RoomStateReconciler` 漂移对账 + `LiveABRReaper`）→ [14](14-stage-5-live-review.md) |
 | **DT-013** | 扣款成功后 Kafka / 广播失败无补偿，且重试被幂等键掩盖 | 分布式事务边界 | 账务完整性 | Fix（outbox 或补偿） | 已关闭(Closed) · [REQ-10.4](delivery/phase-10/REQ-10.4-gift-outbox-reconcile.md) → [15](15-stage-6-interact-review.md) |
 | **DT-014** | Redis 主账与 PG 镜像账双写不一致路径 | 双存储一致性 | 对账 / 审计 | Plan | 已关闭(Closed) · [REQ-10.4](delivery/phase-10/REQ-10.4-gift-outbox-reconcile.md) → [15](15-stage-6-interact-review.md) |
-| **DT-015** | 进程内状态在多副本下语义退化（聚合器 / QoE 评估器 / GSLB 健康表 / DRM Token 表） | 水平扩展假设 | 10 万并发目标下的正确性 | Plan | 待评审 → [15](15-stage-6-interact-review.md) |
+| **DT-015** | 进程内状态在多副本下语义退化（聚合器 / QoE 评估器 / GSLB 健康表 / DRM Token 表） | 水平扩展假设 | 10 万并发目标下的正确性 | Plan | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) → [15](15-stage-6-interact-review.md) |
 | **DT-016** | DRM 全链路为模拟实现（内存 Token、确定性密钥、`vip` 字符串判定），无生产闸门 | 范围边界（已知） | 版权保护 | Plan（装配闸门） | 待评审 → [16](16-stage-7-drm-gslb-review.md) |
-| **DT-017** | GSLB 健康状态单样本即时翻转，无滞回与恢复 TTL | 降级策略 | CDN 切流稳定性 | Plan | 待评审 → [16](16-stage-7-drm-gslb-review.md) |
+| **DT-017** | GSLB 健康状态单样本即时翻转，无滞回与恢复 TTL | 降级策略 | CDN 切流稳定性 | Plan | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) → [16](16-stage-7-drm-gslb-review.md) |
 | **DT-018** | KEDA 触发器引用的 Temporal 队列 / Kafka 主题与代码不一致 | 部署与实现偏差 | GPU 弹性扩缩 | Fix | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
 | **DT-019** | GOP 分片独立编码 + concat 流拷贝拼接，与「QP 连贯 / 边界 <20ms」NFR 的达成手段不匹配 | 实现策略 vs NFR | 长视频画质连续性 | Plan（补边界验证） | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
 | **DT-020** | 生产 Temporal 转码路径缺 Shaka 双清单 / CBCS 加密 / 暗水印，`DashManifestPath` 以 HLS 充数；DT-009 原表格与 16 附录表述失真（已修正） | 实现缺口 / 文档漂移 | 假 DRM / DASH 不可用 / 溯源缺失 / REQ-1.3、3.1、3.2 验收 | Plan（先迁移能力再退役遗留路径） | 已关闭(Closed) · [REQ-8.3](delivery/phase-8/REQ-8.3-vod-abr-align-shaka-drm-watermark.md) (`6b804a4`) → [13](13-stage-4-vod-pipeline-review.md) |

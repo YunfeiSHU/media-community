@@ -9,15 +9,18 @@ import (
 	"github.com/media-project/media-project/app/qoe-ingest/internal/data"
 	"github.com/media-project/media-project/app/qoe-ingest/internal/server"
 	"github.com/media-project/media-project/app/qoe-ingest/internal/service"
+	"github.com/redis/go-redis/v9"
 )
 
 type qoeRuntime struct {
-	Servers  *server.Servers
-	Consumer *data.ClickHouseQoeConsumer
-	producer *data.RealKafkaBatchProducer
+	Servers         *server.Servers
+	Consumer        *data.ClickHouseQoeConsumer
+	ShadowEvaluator *data.ClickHouseShadowEvaluator
+	producer        *data.RealKafkaBatchProducer
+	rdb             *redis.Client
 }
 
-// Close releases the real Kafka producer owned by this runtime.
+// Close releases the real Kafka producer and Redis client owned by this runtime.
 func (r *qoeRuntime) Close() {
 	if r == nil {
 		return
@@ -25,9 +28,12 @@ func (r *qoeRuntime) Close() {
 	if r.producer != nil {
 		_ = r.producer.Close()
 	}
+	if r.rdb != nil {
+		_ = r.rdb.Close()
+	}
 }
 
-// initQoeRuntime switches to real Kafka/ClickHouse middleware when configured,
+// initQoeRuntime switches to real Kafka/ClickHouse/Redis middleware when configured,
 // otherwise preserving the original in-memory wire assembly.
 func initQoeRuntime(cfg server.ServerConfig) (*qoeRuntime, error) {
 	brokers := data.ParseKafkaBrokers(os.Getenv("KAFKA_BROKERS"))
@@ -55,6 +61,23 @@ func initQoeRuntime(cfg server.ServerConfig) (*qoeRuntime, error) {
 		}
 		rt.Consumer = consumer
 		reader = consumer
+
+		var lease data.LeaderLease
+		if redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR")); redisAddr != "" {
+			var opts *redis.Options
+			if strings.Contains(redisAddr, "://") {
+				opts, err = redis.ParseURL(redisAddr)
+			} else {
+				opts = &redis.Options{Addr: redisAddr}
+			}
+			if err != nil {
+				rt.Close()
+				return nil, fmt.Errorf("qoe: parse REDIS_ADDR: %w", err)
+			}
+			rt.rdb = redis.NewClient(opts)
+			lease = data.NewRedisLeaderLease(rt.rdb, "")
+		}
+		rt.ShadowEvaluator = data.NewClickHouseShadowEvaluator(clickHouseURL, lease, data.NewGslbHealthUpdater())
 	}
 	svc := service.NewQoeService(biz.NewQoeUsecase(producer, nil)).WithQualityReader(reader)
 	rt.Servers = server.NewServers(cfg, svc)

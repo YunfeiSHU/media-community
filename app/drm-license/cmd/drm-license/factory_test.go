@@ -12,6 +12,7 @@ func clearDrmFactoryEnv(t *testing.T) {
 		"DRM_KMS_MODE",
 		"DRM_KMS_PROXY_URL",
 		"DRM_CLEARKEY_ENABLED",
+		"REDIS_ADDR",
 	} {
 		t.Setenv(key, "")
 	}
@@ -44,13 +45,25 @@ func TestValidateDrmConfigFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("production with real KMS proxy URL succeeds", func(t *testing.T) {
+	t.Run("production with real KMS proxy URL but no REDIS_ADDR fails fast", func(t *testing.T) {
 		clearDrmFactoryEnv(t)
 		t.Setenv("APP_ENV", "production")
 		t.Setenv("DRM_KMS_MODE", "real")
 		t.Setenv("DRM_KMS_PROXY_URL", "https://kms.example.com/license")
+		err := validateDrmConfigFromEnv()
+		if err == nil || !strings.Contains(err.Error(), "REDIS_ADDR") {
+			t.Fatalf("err = %v, want REDIS_ADDR fail-fast in production", err)
+		}
+	})
+
+	t.Run("production with real KMS proxy URL and REDIS_ADDR succeeds", func(t *testing.T) {
+		clearDrmFactoryEnv(t)
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("DRM_KMS_MODE", "real")
+		t.Setenv("DRM_KMS_PROXY_URL", "https://kms.example.com/license")
+		t.Setenv("REDIS_ADDR", "redis:6379")
 		if err := validateDrmConfigFromEnv(); err != nil {
-			t.Fatalf("valid production KMS config failed: %v", err)
+			t.Fatalf("valid production KMS+Redis config failed: %v", err)
 		}
 	})
 

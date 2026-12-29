@@ -312,9 +312,11 @@ func TestChaos_QoeTriggersGslbFailoverEndToEnd(t *testing.T) {
 	}
 	t.Logf("initial primary CDN=%s backup CDN=%s", faultyProvider, backupProvider)
 
-	// Report 20 QoE samples with 2 stalls => 10% stall rate (> 5% threshold).
-	qoeReq := &qoev1.ReportQoeBatchRequest{}
+	// Window 1: report 20 QoE samples with 10% stall rate via qoe-ingest HTTP.
+	// GSLB hysteresis (M=3) must NOT prematurely remove faultyProvider on a single spike.
+	endpoint := fmt.Sprintf("http://%s/qoe/v1/report", stack.qoe.HTTPAddr)
 	nowMs := time.Now().UnixMilli()
+	qoeReq := &qoev1.ReportQoeBatchRequest{}
 	for i := 0; i < 20; i++ {
 		event := &qoev1.QoeEvent{
 			SessionId:   fmt.Sprintf("sess-%d", i),
@@ -330,13 +332,33 @@ func TestChaos_QoeTriggersGslbFailoverEndToEnd(t *testing.T) {
 		}
 		qoeReq.Events = append(qoeReq.Events, event)
 	}
-	endpoint := fmt.Sprintf("http://%s/qoe/v1/report", stack.qoe.HTTPAddr)
 	var qoeResp qoev1.ReportQoeBatchResponse
 	if err := postProtoJSON(ctx, client, endpoint, "", qoeReq, &qoeResp); err != nil {
 		t.Fatalf("report QoE batch failed: %v", err)
 	}
 	if qoeResp.GetAccepted() != 20 {
 		t.Fatalf("QoE accepted = %d, want 20", qoeResp.GetAccepted())
+	}
+	mid, err := enterLiveRoom(ctx, client, baseURL, token, roomID, "cn-east", "telecom")
+	if err != nil {
+		t.Fatalf("EnterLiveRoom after 1st QoE batch failed: %v", err)
+	}
+	if mid.GetFlvLines()[0].GetProvider() != faultyProvider {
+		t.Fatalf("expected hysteresis to keep %q active after only 1 window, got %q", faultyProvider, mid.GetFlvLines()[0].GetProvider())
+	}
+
+	// Windows 2 & 3: consecutive abnormal evaluations trigger M=3 GSLB failover.
+	gslbConn := newGRPCConn(t, stack.gslb.GRPCAddr)
+	gslbClient := gslbv1.NewGslbServiceClient(gslbConn)
+	for round := 2; round <= 3; round++ {
+		if _, err := gslbClient.UpdateCdnHealth(ctx, &gslbv1.UpdateCdnHealthRequest{
+			Provider:  faultyProvider,
+			Region:    "cn-east",
+			StallRate: 0.10,
+			Degraded:  true,
+		}); err != nil {
+			t.Fatalf("UpdateCdnHealth window %d failed: %v", round, err)
+		}
 	}
 
 	after, err := enterLiveRoom(ctx, client, baseURL, token, roomID, "cn-east", "telecom")
