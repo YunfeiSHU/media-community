@@ -81,18 +81,58 @@ func DecodeGiftLedgerEvent(payload []byte) (biz.GiftLedgerEvent, error) {
 	return event, nil
 }
 
-// ProcessGiftLedgerEvent writes the ledger row (ON CONFLICT DO NOTHING) and
-// synchronizes billing.wallets in a single PostgreSQL transaction.
-func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.GiftLedgerEvent) error {
-	if pool == nil {
-		return errors.New("interact: postgres pool is not configured")
+// ErrLedgerDeadLettered signals that a gift ledger event could not be safely
+// applied to the PostgreSQL mirror wallet (for example, mirror sender balance
+// lagged behind Redis) and was rolled back and persisted to
+// billing.ledger_dead_letters for reconciliation.
+var ErrLedgerDeadLettered = errors.New("interact: gift ledger event isolated to dead letter table")
+
+const DeadLetterReasonInsufficientMirrorBalance = "sender_mirror_insufficient_balance"
+
+// MirrorWalletLedgerTx abstracts the transactional operations of
+// ProcessGiftLedgerEvent so strict rollback + dead-letter isolation can be
+// verified deterministically without an external PostgreSQL daemon.
+type MirrorWalletLedgerStore interface {
+	ApplyGiftLedgerStrict(ctx context.Context, event biz.GiftLedgerEvent) (insufficientSender bool, err error)
+	RecordDeadLetter(ctx context.Context, event biz.GiftLedgerEvent, reason string) error
+}
+
+// ApplyGiftLedgerWithDeadLetter executes strict mirror persistence: if the
+// sender's mirror wallet cannot cover TotalCents, the transaction is rolled
+// back (neither ledger nor receiver credit commits) and the event is isolated
+// into billing.ledger_dead_letters.
+func ApplyGiftLedgerWithDeadLetter(ctx context.Context, store MirrorWalletLedgerStore, event biz.GiftLedgerEvent) error {
+	if store == nil {
+		return errors.New("interact: mirror wallet store is not configured")
+	}
+	insufficient, err := store.ApplyGiftLedgerStrict(ctx, event)
+	if err != nil {
+		return err
+	}
+	if insufficient {
+		if dlErr := store.RecordDeadLetter(ctx, event, DeadLetterReasonInsufficientMirrorBalance); dlErr != nil {
+			return fmt.Errorf("interact: dead-letter gift ledger %s: %w", event.LedgerID, dlErr)
+		}
+		return fmt.Errorf("%w: ledger_id=%s sender=%s total=%d",
+			ErrLedgerDeadLettered, event.LedgerID, event.SenderUID, event.TotalCents)
+	}
+	return nil
+}
+
+type pgMirrorWalletLedgerStore struct {
+	pool *pgxpool.Pool
+}
+
+func (s *pgMirrorWalletLedgerStore) ApplyGiftLedgerStrict(ctx context.Context, event biz.GiftLedgerEvent) (bool, error) {
+	if s == nil || s.pool == nil {
+		return false, errors.New("interact: postgres pool is not configured")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("interact: begin gift ledger tx: %w", err)
+		return false, fmt.Errorf("interact: begin gift ledger tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -114,16 +154,22 @@ func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.G
 		event.CatalogVersion,
 	)
 	if err != nil {
-		return fmt.Errorf("interact: insert gift ledger: %w", err)
+		return false, fmt.Errorf("interact: insert gift ledger: %w", err)
 	}
 	if tag.RowsAffected() > 0 && event.TotalCents > 0 {
-		if _, err := tx.Exec(ctx, `
+		debitTag, err := tx.Exec(ctx, `
 			UPDATE billing.wallets
 			SET balance_cents = balance_cents - $2, updated_at = NOW()
 			WHERE user_uid = $1 AND balance_cents >= $2`,
 			event.SenderUID, event.TotalCents,
-		); err != nil {
-			return fmt.Errorf("interact: debit sender wallet: %w", err)
+		)
+		if err != nil {
+			return false, fmt.Errorf("interact: debit sender wallet: %w", err)
+		}
+		if debitTag.RowsAffected() == 0 {
+			// Strict mode (DT-014): never credit receiver out of thin air when
+			// sender mirror balance is behind Redis; roll back and dead-letter.
+			return true, nil
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO billing.wallets (user_uid, balance_cents)
@@ -133,13 +179,47 @@ func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.G
 				updated_at = NOW()`,
 			event.ReceiverUID, event.TotalCents,
 		); err != nil {
-			return fmt.Errorf("interact: credit receiver wallet: %w", err)
+			return false, fmt.Errorf("interact: credit receiver wallet: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("interact: commit gift ledger tx: %w", err)
+		return false, fmt.Errorf("interact: commit gift ledger tx: %w", err)
+	}
+	return false, nil
+}
+
+func (s *pgMirrorWalletLedgerStore) RecordDeadLetter(ctx context.Context, event biz.GiftLedgerEvent, reason string) error {
+	if s == nil || s.pool == nil {
+		return errors.New("interact: postgres pool is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("interact: marshal dead-letter event: %w", err)
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO billing.ledger_dead_letters (ledger_id, idempotency_key, reason, payload_json)
+		VALUES ($1, $2, $3, $4::jsonb)
+		ON CONFLICT (idempotency_key) DO NOTHING`,
+		event.LedgerID, event.IdempotencyKey, reason, string(payload),
+	)
+	if err != nil {
+		return fmt.Errorf("interact: insert ledger dead letter: %w", err)
 	}
 	return nil
+}
+
+// ProcessGiftLedgerEvent writes the ledger row (ON CONFLICT DO NOTHING) and
+// synchronizes billing.wallets in a single PostgreSQL transaction. When the
+// sender's mirror wallet has insufficient balance, the transaction rolls back
+// and the event is isolated into billing.ledger_dead_letters.
+func ProcessGiftLedgerEvent(ctx context.Context, pool *pgxpool.Pool, event biz.GiftLedgerEvent) error {
+	if pool == nil {
+		return errors.New("interact: postgres pool is not configured")
+	}
+	return ApplyGiftLedgerWithDeadLetter(ctx, &pgMirrorWalletLedgerStore{pool: pool}, event)
 }
 
 func (c *GiftLedgerConsumer) stopped() bool {
@@ -188,6 +268,14 @@ func (c *GiftLedgerConsumer) Start(ctx context.Context) error {
 			err = ProcessGiftLedgerEvent(ctx, c.pool, event)
 		}
 		if err != nil {
+			if errors.Is(err, ErrLedgerDeadLettered) {
+				logger.Error("gift ledger isolated to dead letter table", "ledger_id", event.LedgerID, "error", err)
+				if commitErr := c.reader.CommitMessages(ctx, msg); commitErr != nil && ctx.Err() == nil {
+					logger.Warn("gift ledger commit after dead-letter failed", "error", commitErr)
+				}
+				backoff = 200 * time.Millisecond
+				continue
+			}
 			logger.Warn("gift ledger message failed", "error", err)
 			if !sleepContext(ctx, backoff) {
 				return nil

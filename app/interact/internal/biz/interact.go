@@ -39,6 +39,7 @@ type InteractUsecase struct {
 	aggregator    *LikeAggregator
 	danmaku       *DanmakuLimiter
 	contributions ContributionStore
+	outbox        GiftOutboxStore
 	cfg           InteractConfig
 
 	policyMu sync.RWMutex
@@ -157,6 +158,16 @@ func (uc *InteractUsecase) LookupGift(giftID string) (GiftCatalogItem, int64, bo
 func (uc *InteractUsecase) WithContributionStore(store ContributionStore) *InteractUsecase {
 	if store != nil {
 		uc.contributions = store
+	}
+	return uc
+}
+
+// WithOutboxStore attaches a durable gift outbox store (paired with an
+// OutboxWalletEngine) so transient Kafka or broadcast errors never lose a
+// deducted gift ledger event.
+func (uc *InteractUsecase) WithOutboxStore(store GiftOutboxStore) *InteractUsecase {
+	if store != nil {
+		uc.outbox = store
 	}
 	return uc
 }

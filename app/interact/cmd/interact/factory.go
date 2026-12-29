@@ -17,8 +17,9 @@ import (
 )
 
 type interactRuntime struct {
-	Servers  *server.Servers
-	Consumer *data.GiftLedgerConsumer
+	Servers     *server.Servers
+	Consumer    *data.GiftLedgerConsumer
+	OutboxRelay *biz.GiftOutboxRelay
 
 	pool     *pgxpool.Pool
 	rdb      *redis.Client
@@ -94,7 +95,10 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 		}
 	}
 
-	var wallet biz.WalletEngine
+	var (
+		wallet      biz.WalletEngine
+		outboxStore biz.GiftOutboxStore
+	)
 	switch {
 	case rdb != nil:
 		redisWallet := data.NewRedisWalletEngineWithClient(
@@ -104,6 +108,7 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 			return fail(err)
 		}
 		wallet = redisWallet
+		outboxStore = data.NewRedisGiftOutboxStore(rdb, "")
 	case pool != nil:
 		pgWallet := data.NewPostgresWalletEngineWithSeeds(
 			pool, data.ParseSeedBalances(os.Getenv("INTERACT_SEED_BALANCES")),
@@ -113,7 +118,9 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 		}
 		wallet = pgWallet
 	default:
-		wallet = data.NewMemoryWalletEngine()
+		memWallet := data.NewMemoryWalletEngine()
+		wallet = memWallet
+		outboxStore = memWallet
 	}
 
 	var producer biz.KafkaProducer
@@ -139,10 +146,16 @@ func initInteractRuntime(cfg server.ServerConfig) (*interactRuntime, error) {
 	if err != nil {
 		return fail(err)
 	}
+	var contributions biz.ContributionStore
 	if pool != nil {
+		contributions = data.NewPostgresContributionStore(pool)
 		uc = uc.
 			WithModerationEventSink(data.NewPostgresModerationEventSink(pool)).
-			WithContributionStore(data.NewPostgresContributionStore(pool))
+			WithContributionStore(contributions)
+	}
+	if outboxStore != nil {
+		uc = uc.WithOutboxStore(outboxStore)
+		rt.OutboxRelay = biz.NewGiftOutboxRelay(outboxStore, producer, publisher, contributions)
 	}
 	svc := service.NewInteractService(uc)
 	rt.Servers = server.NewServers(cfg, svc, aggregator)

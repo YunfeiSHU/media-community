@@ -20,6 +20,9 @@ func main() {
 	}
 	defer runtime.Close()
 	servers := []transport.Server{runtime.Servers.GRPC, runtime.Servers.Aggregator}
+	if runtime.OutboxRelay != nil {
+		servers = append(servers, runtime.OutboxRelay)
+	}
 	if runtime.Consumer != nil {
 		servers = append(servers, runtime.Consumer)
 	}

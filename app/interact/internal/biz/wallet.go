@@ -226,7 +226,48 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 	}
 
 	ledgerID := "ledger_" + randHex(10)
-	result, err := uc.wallet.DeductGift(ctx, senderUID, idempotencyKey, totalCents, ledgerID)
+	now := time.Now()
+	event := GiftLedgerEvent{
+		LedgerID:        ledgerID,
+		IdempotencyKey:  idempotencyKey,
+		RoomID:          roomID,
+		SenderUID:       senderUID,
+		ReceiverUID:     receiverUID,
+		GiftID:          giftID,
+		Quantity:        int32(quantity),
+		UnitPriceCents:  unitPrice,
+		TotalCents:      totalCents,
+		CatalogVersion:  catalogVersion,
+		CreatedAtUnixMs: now.UnixMilli(),
+	}
+	payloadBytes, marshalErr := json.Marshal(giftBroadcastPayload{
+		Type:           "gift",
+		LedgerID:       ledgerID,
+		RoomID:         roomID,
+		SenderUID:      senderUID,
+		ReceiverUID:    receiverUID,
+		GiftID:         giftID,
+		Quantity:       int32(quantity),
+		UnitPriceCents: unitPrice,
+		TotalCents:     totalCents,
+		CatalogVersion: catalogVersion,
+		TimestampMs:    now.UnixMilli(),
+	})
+	if marshalErr != nil {
+		return nil, commonv1.ErrorErrorReasonUnspecified("marshal gift broadcast: %v", marshalErr)
+	}
+	broadcastPayload := string(payloadBytes)
+
+	var (
+		result        DeductResult
+		outboxEntryID string
+		err           error
+	)
+	if outboxWallet, ok := uc.wallet.(OutboxWalletEngine); ok && uc.outbox != nil {
+		result, outboxEntryID, err = outboxWallet.DeductGiftWithOutbox(ctx, event, broadcastPayload)
+	} else {
+		result, err = uc.wallet.DeductGift(ctx, senderUID, idempotencyKey, totalCents, ledgerID)
+	}
 	if err != nil {
 		return nil, commonv1.ErrorErrorReasonUnspecified("wallet deduction failed: %v", err)
 	}
@@ -245,20 +286,8 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 		return nil, commonv1.ErrorErrorReasonUnspecified("unknown wallet deduction status: %d", result.Status)
 	}
 
-	now := time.Now()
-	event := GiftLedgerEvent{
-		LedgerID:        result.LedgerID,
-		IdempotencyKey:  idempotencyKey,
-		RoomID:          roomID,
-		SenderUID:       senderUID,
-		ReceiverUID:     receiverUID,
-		GiftID:          giftID,
-		Quantity:        int32(quantity),
-		UnitPriceCents:  unitPrice,
-		TotalCents:      totalCents,
-		CatalogVersion:  catalogVersion,
-		CreatedAtUnixMs: now.UnixMilli(),
-	}
+	// Ensure event reflects the authoritative ledger ID returned by the wallet.
+	event.LedgerID = result.LedgerID
 
 	// Detach from caller cancellation so a disconnected RPC cannot drop the
 	// ledger event or reliable gift broadcast after money has been deducted.
@@ -266,6 +295,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 	defer cancel()
 
 	var sideErrs []error
+	kafkaDelivered := false
 	if uc.contributions != nil {
 		if err := uc.contributions.RecordGift(sideCtx, event); err != nil {
 			sideErrs = append(sideErrs, fmt.Errorf("record gift contribution: %w", err))
@@ -273,25 +303,28 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 	}
 	if err := uc.kafka.ProduceGiftLedger(sideCtx, event); err != nil {
 		sideErrs = append(sideErrs, fmt.Errorf("produce gift ledger: %w", err))
+	} else {
+		kafkaDelivered = true
 	}
-	payload, err := json.Marshal(giftBroadcastPayload{
-		Type:           "gift",
-		LedgerID:       result.LedgerID,
-		RoomID:         roomID,
-		SenderUID:      senderUID,
-		ReceiverUID:    receiverUID,
-		GiftID:         giftID,
-		Quantity:       int32(quantity),
-		UnitPriceCents: unitPrice,
-		TotalCents:     totalCents,
-		CatalogVersion: catalogVersion,
-		TimestampMs:    now.UnixMilli(),
-	})
-	if err != nil {
-		sideErrs = append(sideErrs, fmt.Errorf("marshal gift broadcast: %w", err))
-	} else if err := uc.publisher.Publish(sideCtx, centrifugo.GiftChannel(roomID), string(payload)); err != nil {
+	if err := uc.publisher.Publish(sideCtx, centrifugo.GiftChannel(roomID), broadcastPayload); err != nil {
 		sideErrs = append(sideErrs, fmt.Errorf("broadcast gift: %w", err))
 	}
+
+	// When an atomic outbox entry was persisted alongside the deduction:
+	// - Ack it immediately once Kafka + broadcast succeeded on the fast path;
+	// - Otherwise keep it pending so GiftOutboxRelay delivers it reliably once
+	//   Kafka/Centrifugo recovers, instead of failing and letting retries mask loss.
+	if outboxEntryID != "" && uc.outbox != nil {
+		if kafkaDelivered && len(sideErrs) == 0 {
+			_ = uc.outbox.Ack(sideCtx, outboxEntryID)
+		}
+		return &interactv1.SendGiftResponse{
+			LedgerId:              result.LedgerID,
+			RemainingBalanceCents: result.BalanceCents,
+			Deduplicated:          false,
+		}, nil
+	}
+
 	if len(sideErrs) > 0 {
 		return nil, commonv1.ErrorErrorReasonOverloaded("gift side effects failed: %v", errors.Join(sideErrs...))
 	}

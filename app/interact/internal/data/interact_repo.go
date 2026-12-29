@@ -83,11 +83,58 @@ const (
 	GiftIdemKeyPrefix = "gift_idem:"
 	// RechargeIdemKeyPrefix is the Redis key prefix for recharge idempotency records.
 	RechargeIdemKeyPrefix = "recharge_idem:"
+	// GiftOutboxStreamKey is the Redis Stream key for atomic gift outbox entries.
+	GiftOutboxStreamKey = "interact:gift:outbox"
 	// GiftLedgerTopic is the Kafka topic for async billing ledger persistence.
 	GiftLedgerTopic = "interact.gift.ledger"
 	// DefaultIdempotencyTTL is the default idempotency record lifetime.
 	DefaultIdempotencyTTL = 24 * time.Hour
 )
+
+// DeductGiftOutboxLuaScript atomically executes idempotency check, balance
+// check, wallet DECRBY, idempotency SETEX and Redis Stream XADD outbox enqueue
+// in a single atomic Lua transaction (DT-013).
+//
+// KEYS[1] = wallet:<uid>
+// KEYS[2] = gift_idem:<idempotency_key>
+// KEYS[3] = interact:gift:outbox
+// ARGV[1] = total_cents
+// ARGV[2] = ledger_id
+// ARGV[3] = ttl_sec
+// ARGV[4] = event_json
+// ARGV[5] = broadcast_json
+//
+// Returns:
+//
+//	{0, balance, existing_ledger_id, ""}  on duplicate idempotency key
+//	{-1, balance, "", ""}                 on insufficient balance
+//	{1, new_balance, ledger_id, entry_id} on atomic deduct + outbox enqueue
+const DeductGiftOutboxLuaScript = `
+local wallet_key = KEYS[1]
+local idem_key = KEYS[2]
+local outbox_key = KEYS[3]
+local total_cents = tonumber(ARGV[1])
+local ledger_id = ARGV[2]
+local ttl_sec = tonumber(ARGV[3])
+local event_json = ARGV[4]
+local broadcast_json = ARGV[5]
+
+if redis.call('EXISTS', idem_key) == 1 then
+  local existing_ledger_id = redis.call('GET', idem_key)
+  local balance = tonumber(redis.call('GET', wallet_key) or '0')
+  return {0, balance, existing_ledger_id, ''}
+end
+
+local balance = tonumber(redis.call('GET', wallet_key) or '0')
+if balance < total_cents then
+  return {-1, balance, '', ''}
+end
+
+local new_balance = redis.call('DECRBY', wallet_key, total_cents)
+redis.call('SETEX', idem_key, ttl_sec, ledger_id)
+local stream_id = redis.call('XADD', outbox_key, '*', 'ledger_id', ledger_id, 'event', event_json, 'broadcast', broadcast_json)
+return {1, new_balance, ledger_id, stream_id}
+`
 
 type idemRecord struct {
 	ledgerID  string
@@ -102,14 +149,20 @@ type MemoryWalletEngine struct {
 	// Non-positive values fall back to DefaultIdempotencyTTL.
 	IdempotencyTTL time.Duration
 
-	mu       sync.Mutex
-	balances map[string]int64
-	idem     map[string]idemRecord
-	recharge map[string]idemRecord
-	nowFn    func() time.Time
+	mu        sync.Mutex
+	balances  map[string]int64
+	idem      map[string]idemRecord
+	recharge  map[string]idemRecord
+	outboxSeq int64
+	outbox    []biz.GiftOutboxEntry
+	nowFn     func() time.Time
 }
 
-var _ biz.WalletEngine = (*MemoryWalletEngine)(nil)
+var (
+	_ biz.WalletEngine       = (*MemoryWalletEngine)(nil)
+	_ biz.OutboxWalletEngine = (*MemoryWalletEngine)(nil)
+	_ biz.GiftOutboxStore    = (*MemoryWalletEngine)(nil)
+)
 
 // NewMemoryWalletEngine constructs a MemoryWalletEngine seeded from INTERACT_SEED_BALANCES if provided.
 func NewMemoryWalletEngine() *MemoryWalletEngine {
@@ -291,6 +344,138 @@ func (e *MemoryWalletEngine) DeductGift(ctx context.Context, senderUID, idempote
 		BalanceCents: newBalance,
 		LedgerID:     ledgerID,
 	}, nil
+}
+
+// SetClock overrides the clock used for idempotency TTL expiry (for tests).
+func (e *MemoryWalletEngine) SetClock(nowFn func() time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if nowFn != nil {
+		e.nowFn = nowFn
+	}
+}
+
+// DeductGiftWithOutbox atomically deducts balance, writes the idempotency key
+// and appends an outbox entry under a single mutex acquisition.
+func (e *MemoryWalletEngine) DeductGiftWithOutbox(ctx context.Context, event biz.GiftLedgerEvent, broadcastPayload string) (biz.DeductResult, string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return biz.DeductResult{}, "", err
+		}
+	}
+	if event.SenderUID == "" || event.IdempotencyKey == "" || event.LedgerID == "" {
+		return biz.DeductResult{}, "", fmt.Errorf("interact: sender uid, idempotency key and ledger id are required")
+	}
+	if event.TotalCents <= 0 || event.TotalCents > biz.MaxWalletAmountCents {
+		return biz.DeductResult{}, "", fmt.Errorf("interact: total cents out of range")
+	}
+	nowFn := e.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.balances == nil {
+		e.balances = make(map[string]int64)
+	}
+	if e.idem == nil {
+		e.idem = make(map[string]idemRecord)
+	}
+	if record, ok := e.idem[event.IdempotencyKey]; ok {
+		if record.expiresAt.IsZero() || now.Before(record.expiresAt) {
+			return biz.DeductResult{
+				Status:       biz.DeductStatusDuplicate,
+				BalanceCents: e.balances[event.SenderUID],
+				LedgerID:     record.ledgerID,
+			}, "", nil
+		}
+		delete(e.idem, event.IdempotencyKey)
+	}
+
+	balance := e.balances[event.SenderUID]
+	if balance < event.TotalCents {
+		return biz.DeductResult{
+			Status:       biz.DeductStatusInsufficient,
+			BalanceCents: balance,
+		}, "", nil
+	}
+
+	newBalance := balance - event.TotalCents
+	e.balances[event.SenderUID] = newBalance
+	ttl := e.IdempotencyTTL
+	if ttl <= 0 {
+		ttl = DefaultIdempotencyTTL
+	}
+	e.idem[event.IdempotencyKey] = idemRecord{
+		ledgerID:  event.LedgerID,
+		expiresAt: now.Add(ttl),
+	}
+	e.outboxSeq++
+	entryID := fmt.Sprintf("mem-outbox-%d", e.outboxSeq)
+	e.outbox = append(e.outbox, biz.GiftOutboxEntry{
+		ID:               entryID,
+		Event:            event,
+		BroadcastPayload: broadcastPayload,
+		CreatedAt:        now,
+	})
+	return biz.DeductResult{
+		Status:       biz.DeductStatusSuccess,
+		BalanceCents: newBalance,
+		LedgerID:     event.LedgerID,
+	}, entryID, nil
+}
+
+// ClaimPending returns up to limit unacknowledged outbox entries in FIFO order.
+func (e *MemoryWalletEngine) ClaimPending(ctx context.Context, limit int) ([]biz.GiftOutboxEntry, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.outbox) == 0 {
+		return nil, nil
+	}
+	n := len(e.outbox)
+	if limit > 0 && limit < n {
+		n = limit
+	}
+	out := make([]biz.GiftOutboxEntry, n)
+	copy(out, e.outbox[:n])
+	return out, nil
+}
+
+// Ack removes an acknowledged outbox entry by ID.
+func (e *MemoryWalletEngine) Ack(ctx context.Context, entryID string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, item := range e.outbox {
+		if item.ID == entryID {
+			e.outbox = append(e.outbox[:i], e.outbox[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+// PendingCount returns the number of unacknowledged outbox entries.
+func (e *MemoryWalletEngine) PendingCount(ctx context.Context) (int, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.outbox), nil
 }
 
 // MemoryKafkaProducer is an in-memory KafkaProducer that records emitted gift
