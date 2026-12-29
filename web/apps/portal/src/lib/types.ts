@@ -34,6 +34,8 @@ export interface RawLiveRoom {
   maxMicSlots?: number | string;
   activeMicUids?: string[];
   startedAtUnix?: Int64Like;
+  publishId?: string;
+  stopPendingUntil?: Int64Like;
 }
 
 export interface RawCreateLiveRoomResponse {
@@ -95,6 +97,7 @@ export interface RawVideoAsset {
   dashManifestPath?: string;
   hlsManifestPath?: string;
   drmEnabled?: boolean;
+  vipRequired?: boolean;
   watermarkSeed?: string;
   profiles?: RawMediaProfile[];
   createdAtUnix?: Int64Like;

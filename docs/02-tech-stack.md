@@ -32,7 +32,7 @@
 
 | 能力 | 推荐选型 | 使用边界说明 |
 | :--- | :--- | :--- |
-| **Protobuf 管理** | `bufbuild/buf` + `kratos-cli` | 强制统一 Lint、破坏性变更检查，并一次生成 Go 服务端代码与前端 TS 类型 |
+| **Protobuf 管理** | `bufbuild/buf` + `kratos-cli` | 强制统一 Lint、破坏性变更检查并生成 Go 服务端代码；前端 TS Wire 类型采用三层隔离手写维护，并由 CI 脚本 `scripts/check-proto-ts-contract.mjs` 强制校验与 `.proto` 字段一致性 |
 | **依赖注入** | `google/wire` | Kratos 官方标配，编译期静态注入，禁止运行时反射容器 |
 | **数据库访问** | `gorm` + `sqlc` | `media-vod`/`live-ctrl` 常规 CRUD 用 `gorm`；`interact` 礼物流水/高频查询用 `sqlc` 保证极致性能与类型安全 |
 | **Kafka 客户端** | `twmb/franz-go` | 纯 Go、高吞吐、低 GC 压力，优于老旧的 `sarama` |

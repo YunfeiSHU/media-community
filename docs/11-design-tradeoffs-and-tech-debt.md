@@ -18,7 +18,7 @@
 
 | 编号 | 标题 | 类别 | 影响面 | 建议处置 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **DT-001** | 前端 TS 契约类型手写维护，未纳入 buf 生成链 | 文档与实现偏差 / 契约漂移风险 | 前后端契约一致性 | Plan（补生成或补校验） | 待评审 |
+| **DT-001** | 前端 TS 契约类型手写维护，未纳入 buf 生成链 | 文档与实现偏差 / 契约漂移风险 | 前后端契约一致性 | Plan（补生成或补校验） | 已关闭(Closed) · [REQ-12.1](delivery/phase-12/REQ-12.1-ci-hardening-and-contract-check.md) |
 | **DT-002** | Raw 类型保留 snake_case / camelCase 双写字段 | 历史兼容冗余（已被测试锁定） | 前端类型层可维护性 | Accept → 条件满足后 Plan | 待评审 |
 | **DT-003** | `region` / `isp` / `hevc_supported` 由客户端声明，服务端未二次校验 | 信任边界划分辨证 | CDN 调度准确性 / QoE / 成本 | Accept（HEVC）+ Plan（region/isp） | 待评审 |
 | **DT-004** | multipart 归属检查 `ownerUID != "" &&` 为 fail-open | 校验语义瑕疵（当前不可利用） | 上传会话归属校验 | Fix（改为 fail-closed） | 已关闭(Closed) · [REQ-8.1](delivery/phase-8/REQ-8.1-vod-auth-fingerprint-failfast.md) (`8f33c09`) |

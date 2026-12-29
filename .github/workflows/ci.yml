@@ -11,24 +11,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
       - uses: bufbuild/buf-setup-action@v1
       - name: Buf Lint & Breaking
         run: |
           buf lint
           if git rev-parse origin/main >/dev/null 2>&1; then
-            buf breaking --against ".git#branch=origin/main" || true
+            buf breaking --against ".git#branch=origin/main"
           fi
-      - name: Go Vet & Test
+      - name: Go Vet & Race Tests
         run: |
           go vet ./...
-          go test -race ./...
+          go test -race -count=1 ./...
       - name: GolangCI-Lint
         uses: golangci/golangci-lint-action@v7
         with:
           version: v2.16.0
+
+  proto-ts-contract-and-edge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify Proto <-> TS Contract Consistency
+        run: |
+          node scripts/check-proto-ts-contract.mjs
+          node --test scripts/check-proto-ts-contract.test.mjs
+      - name: Test VOD Edge Service Worker Fallback
+        run: node --test app/vod-edge/vod-fallback.test.cjs
 
   web-sdk:
     runs-on: ubuntu-latest
@@ -38,8 +54,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install & Test Web SDK
+      - name: Install, Typecheck & Test Web SDK
         working-directory: web
         run: |
           npm ci
+          npm run typecheck
           npm test
+
+  web-portal:
+    runs-on: ubuntu-latest
+    if: hashFiles('web/apps/portal/package.json') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install, Typecheck, Test & Build Web Portal
+        working-directory: web/apps/portal
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
