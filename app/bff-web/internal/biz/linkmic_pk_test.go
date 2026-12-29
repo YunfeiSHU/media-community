@@ -178,4 +178,25 @@ func TestBffUsecase_LinkMicAndPkControlPlaneAndGiftScoring(t *testing.T) {
 	if len(live.addScoreReqs) != 1 {
 		t.Fatalf("deduplicated gift must not add PK score again, calls=%d", len(live.addScoreReqs))
 	}
+
+	// 5. EnterLiveRoom routes viewers to mix_srs_stream when LINK_MIC mix is active.
+	live.room = &livev1.LiveRoom{
+		RoomId:         "room_1",
+		AnchorUid:      "anchor-1",
+		SrsApp:         "live",
+		SrsStream:      "room_1",
+		MixSrsStream:   "room_1_mix",
+		LinkmicEnabled: true,
+		Status:         livev1.RoomStatus_ROOM_STATUS_LINK_MIC,
+	}
+	mixedEnter, err := uc.EnterLiveRoom(ctx, &bffwebv1.EnterLiveRoomRequest{RoomId: "room_1"})
+	if err != nil {
+		t.Fatalf("EnterLiveRoom (mix) failed: %v", err)
+	}
+	if len(mixedEnter.GetFlvLines()) == 0 || mixedEnter.GetFlvLines()[0].GetUrl() != "https://cdn1.example.com/live/room_1_mix.flv" {
+		t.Fatalf("expected FLV line routed to room_1_mix, got %+v", mixedEnter.GetFlvLines())
+	}
+	if len(mixedEnter.GetHlsLines()) == 0 || mixedEnter.GetHlsLines()[0].GetUrl() != "https://cdn1.example.com/live/room_1_mix.m3u8" {
+		t.Fatalf("expected HLS line routed to room_1_mix, got %+v", mixedEnter.GetHlsLines())
+	}
 }

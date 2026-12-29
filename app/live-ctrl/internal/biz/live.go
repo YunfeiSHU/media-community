@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	commonv1 "github.com/media-project/media-project/api/common/v1"
@@ -38,6 +41,10 @@ type LiveRepo interface {
 	TransitionRoomIdle(ctx context.Context, roomID string, expected string) (bool, error)
 	SetRoomLinkMic(ctx context.Context, roomID, livekitRoomName, egressID string) (*livev1.LiveRoom, error)
 	SetRoomLinkMicState(ctx context.Context, roomID, livekitRoomName, egressID, layout, mixStream string) (*livev1.LiveRoom, error)
+	ReserveLinkMicStart(ctx context.Context, roomID, livekitRoomName, pendingEgressID, layout, mixStream string) (room *livev1.LiveRoom, won bool, err error)
+	FinalizeLinkMicEgress(ctx context.Context, roomID, pendingEgressID, egressID string) (room *livev1.LiveRoom, committed bool, err error)
+	CancelLinkMicReservation(ctx context.Context, roomID, pendingEgressID string) error
+	SetRoomMixStream(ctx context.Context, roomID, mixStream string) error
 	StopRoomLinkMic(ctx context.Context, roomID string) (room *livev1.LiveRoom, stoppedEgressID string, err error)
 	ApplyLinkMic(ctx context.Context, roomID, applicantUID string) (*livev1.LinkMicApplication, error)
 	ListLinkMicApplications(ctx context.Context, roomID string) ([]*livev1.LinkMicApplication, error)
@@ -81,24 +88,57 @@ type RoomEventNotifier interface {
 
 // LiveUsecase encapsulates live streaming and hook orchestration.
 type LiveUsecase struct {
-	repo       LiveRepo
-	vodTrigger VodTrigger
-	streamCtrl StreamController
-	rtc        livekit.RTCController
-	notifier   SystemNotifier
-	abr        LiveABRController
-	pushDomain string
+	repo             LiveRepo
+	vodTrigger       VodTrigger
+	streamCtrl       StreamController
+	rtc              livekit.RTCController
+	notifier         SystemNotifier
+	abr              LiveABRController
+	pushDomain       string
+	egressPushDomain string
+	egressToken      string
+	mixClientsMu     sync.Mutex
+	mixClients       map[string]string
 }
 
 // NewLiveUsecase constructs LiveUsecase.
 func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamController, rtc livekit.RTCController) *LiveUsecase {
-	return &LiveUsecase{
-		repo:       repo,
-		vodTrigger: vodTrigger,
-		streamCtrl: streamCtrl,
-		rtc:        rtc,
-		pushDomain: "rtmp://localhost:1935",
+	token := strings.TrimSpace(os.Getenv("LIVE_EGRESS_TOKEN"))
+	if token == "" {
+		token = "eg_" + randHex(16)
 	}
+	return &LiveUsecase{
+		repo:        repo,
+		vodTrigger:  vodTrigger,
+		streamCtrl:  streamCtrl,
+		rtc:         rtc,
+		pushDomain:  "rtmp://localhost:1935",
+		egressToken: token,
+		mixClients:  make(map[string]string),
+	}
+}
+
+// WithEgressPushDomain configures the RTMP base URL that LiveKit Egress pushes
+// composite mix streams to (e.g. rtmp://srs:1935 inside Docker/K8s).
+func (uc *LiveUsecase) WithEgressPushDomain(domain string) *LiveUsecase {
+	trimmed := strings.TrimRight(strings.TrimSpace(domain), "/")
+	if trimmed != "" {
+		uc.egressPushDomain = trimmed
+	}
+	return uc
+}
+
+// WithEgressToken overrides the internal egress_token shared with SRS on_publish.
+func (uc *LiveUsecase) WithEgressToken(token string) *LiveUsecase {
+	if trimmed := strings.TrimSpace(token); trimmed != "" {
+		uc.egressToken = trimmed
+	}
+	return uc
+}
+
+// EgressToken returns the internal egress_token required to publish `<room>_mix`.
+func (uc *LiveUsecase) EgressToken() string {
+	return uc.egressToken
 }
 
 // NewLiveUsecaseWithNotifier constructs LiveUsecase with a SystemNotifier.
@@ -164,6 +204,58 @@ func (uc *LiveUsecase) buildPushURL(room *livev1.LiveRoom) string {
 	return fmt.Sprintf("%s/%s/%s?key=%s", uc.pushDomain, room.GetSrsApp(), room.GetSrsStream(), room.GetStreamKey())
 }
 
+func (uc *LiveUsecase) buildEgressMixPushURL(room *livev1.LiveRoom) (string, string) {
+	baseDomain := uc.egressPushDomain
+	if baseDomain == "" {
+		baseDomain = uc.pushDomain
+	}
+	mixStream := srs.BuildMixStreamName(room.GetSrsStream())
+	rtmpURL := fmt.Sprintf("%s/%s/%s?egress_token=%s",
+		baseDomain, room.GetSrsApp(), mixStream, url.QueryEscape(uc.egressToken))
+	return mixStream, rtmpURL
+}
+
+func (uc *LiveUsecase) trackMixClient(roomID, clientID string) {
+	if strings.TrimSpace(roomID) == "" || strings.TrimSpace(clientID) == "" {
+		return
+	}
+	uc.mixClientsMu.Lock()
+	if uc.mixClients == nil {
+		uc.mixClients = make(map[string]string)
+	}
+	uc.mixClients[roomID] = strings.TrimSpace(clientID)
+	uc.mixClientsMu.Unlock()
+}
+
+func (uc *LiveUsecase) popMixClient(roomID string) string {
+	uc.mixClientsMu.Lock()
+	defer uc.mixClientsMu.Unlock()
+	if uc.mixClients == nil {
+		return ""
+	}
+	cid := uc.mixClients[roomID]
+	delete(uc.mixClients, roomID)
+	return cid
+}
+
+func (uc *LiveUsecase) notifyStreamRouteChanged(ctx context.Context, room *livev1.LiveRoom, mode, activeStream string) {
+	if room == nil || strings.TrimSpace(activeStream) == "" {
+		return
+	}
+	app := strings.TrimSpace(room.GetSrsApp())
+	if app == "" {
+		app = "live"
+	}
+	uc.notifyRoomEvent(ctx, room.GetRoomId(), "stream_route_changed", map[string]any{
+		"room_id":    room.GetRoomId(),
+		"mode":       mode,
+		"srs_app":    app,
+		"srs_stream": activeStream,
+		"flv_path":   fmt.Sprintf("/%s/%s.flv", app, activeStream),
+		"hls_path":   fmt.Sprintf("/%s/%s.m3u8", app, activeStream),
+	})
+}
+
 // GetRoom fetches room state by ID.
 func (uc *LiveUsecase) GetRoom(ctx context.Context, roomID string) (*livev1.LiveRoom, error) {
 	if roomID == "" {
@@ -175,6 +267,28 @@ func (uc *LiveUsecase) GetRoom(ctx context.Context, roomID string) (*livev1.Live
 // OnSrsPublish authenticates publisher stream_key and marks the room LIVE.
 // SRS treats code == 0 as allow and non-zero as reject.
 func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublishRequest) (*livev1.OnSrsPublishResponse, error) {
+	if baseStream, ok := srs.ParseMixStreamName(req.GetStream()); ok {
+		token := srs.ExtractQueryParam(req.GetParam(), "egress_token")
+		if !constantTimeEqualString(token, uc.egressToken) {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "invalid egress token"}, nil
+		}
+		room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), baseStream)
+		if err != nil {
+			return &livev1.OnSrsPublishResponse{Code: 404, Message: "room not found"}, nil
+		}
+		if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+			return &livev1.OnSrsPublishResponse{Code: 403, Message: "room banned"}, nil
+		}
+		if req.GetClientId() != "" {
+			uc.trackMixClient(room.GetRoomId(), req.GetClientId())
+		}
+		if err := uc.repo.SetRoomMixStream(ctx, room.GetRoomId(), req.GetStream()); err != nil {
+			log.Printf("live mix publish: persist mix_srs_stream failed room_id=%s: %v", room.GetRoomId(), err)
+		}
+		uc.notifyStreamRouteChanged(ctx, room, "mix", req.GetStream())
+		return &livev1.OnSrsPublishResponse{Code: 0, Message: "ok"}, nil
+	}
+
 	if baseStream, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
 		if uc.abr == nil {
 			return &livev1.OnSrsPublishResponse{Code: 403, Message: "abr controller unavailable"}, nil
@@ -229,6 +343,14 @@ func (uc *LiveUsecase) OnSrsPublish(ctx context.Context, req *livev1.OnSrsPublis
 
 // OnSrsUnpublish transitions a live room back to IDLE.
 func (uc *LiveUsecase) OnSrsUnpublish(ctx context.Context, req *livev1.OnSrsUnpublishRequest) (*livev1.OnSrsUnpublishResponse, error) {
+	if baseStream, ok := srs.ParseMixStreamName(req.GetStream()); ok {
+		if room, err := uc.repo.GetRoomByStream(ctx, req.GetApp(), baseStream); err == nil {
+			_ = uc.popMixClient(room.GetRoomId())
+			_ = uc.repo.SetRoomMixStream(ctx, room.GetRoomId(), "")
+			uc.notifyStreamRouteChanged(ctx, room, "origin", room.GetSrsStream())
+		}
+		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ok"}, nil
+	}
 	if _, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
 		return &livev1.OnSrsUnpublishResponse{Code: 0, Message: "ignored"}, nil
 	}
@@ -354,6 +476,9 @@ func streamKeyIdx(app, stream string) string {
 
 // OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod.
 func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
+	if _, ok := srs.ParseMixStreamName(req.GetStream()); ok {
+		return &livev1.OnSrsDvrResponse{Code: 0, Message: "ignored"}, nil
+	}
 	if _, _, ok := srs.ParseDerivedStreamName(req.GetStream()); ok {
 		return &livev1.OnSrsDvrResponse{Code: 0, Message: "ignored"}, nil
 	}

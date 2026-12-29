@@ -82,7 +82,14 @@ func newLiveUsecaseFromDeps(
 	if abrManager != nil {
 		uc = uc.WithABRController(abrManager)
 	}
-	return uc.WithPushDomain(livePushDomainFromEnv())
+	uc = uc.WithPushDomain(livePushDomainFromEnv())
+	if egressDomain := strings.TrimSpace(os.Getenv("SRS_EGRESS_RTMP_URL")); egressDomain != "" {
+		uc = uc.WithEgressPushDomain(egressDomain)
+	}
+	if egressToken := strings.TrimSpace(os.Getenv("LIVE_EGRESS_TOKEN")); egressToken != "" {
+		uc = uc.WithEgressToken(egressToken)
+	}
+	return uc
 }
 
 func srsAPIURLFromEnv() string {

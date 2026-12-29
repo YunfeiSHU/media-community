@@ -225,6 +225,92 @@ func (r *MemoryLiveRepo) SetRoomLinkMicState(_ context.Context, roomID, livekitR
 	return proto.Clone(room).(*livev1.LiveRoom), nil
 }
 
+// ReserveLinkMicStart atomically claims an in-flight egress reservation so
+// concurrent StartLinkMic callers never spawn duplicate Egress jobs.
+func (r *MemoryLiveRepo) ReserveLinkMicStart(_ context.Context, roomID, livekitRoomName, pendingEgressID, layout, mixStream string) (*livev1.LiveRoom, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.rooms[roomID]
+	if !ok {
+		return nil, false, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	status := stored.GetStatus()
+	if status != livev1.RoomStatus_ROOM_STATUS_LIVE && status != livev1.RoomStatus_ROOM_STATUS_LINK_MIC {
+		return nil, false, commonv1.ErrorErrorReasonRoomNotLive("room is not live")
+	}
+	if status == livev1.RoomStatus_ROOM_STATUS_LINK_MIC && stored.GetEgressId() != "" {
+		return proto.Clone(stored).(*livev1.LiveRoom), false, nil
+	}
+	room := proto.Clone(stored).(*livev1.LiveRoom)
+	room.LivekitRoomName = livekitRoomName
+	room.EgressId = pendingEgressID
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LINK_MIC
+	room.LinkmicEnabled = true
+	if strings.TrimSpace(layout) != "" {
+		room.LinkmicLayout = strings.TrimSpace(layout)
+	} else if room.GetLinkmicLayout() == "" {
+		room.LinkmicLayout = "grid"
+	}
+	if strings.TrimSpace(mixStream) != "" {
+		room.MixSrsStream = strings.TrimSpace(mixStream)
+	}
+	r.setRoomLocked(room)
+	return proto.Clone(room).(*livev1.LiveRoom), true, nil
+}
+
+// FinalizeLinkMicEgress commits the real LiveKit egress ID only if the room
+// still holds pendingEgressID and was not banned/stopped concurrently.
+func (r *MemoryLiveRepo) FinalizeLinkMicEgress(_ context.Context, roomID, pendingEgressID, egressID string) (*livev1.LiveRoom, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.rooms[roomID]
+	if !ok {
+		return nil, false, commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || stored.GetEgressId() != pendingEgressID {
+		return proto.Clone(stored).(*livev1.LiveRoom), false, nil
+	}
+	room := proto.Clone(stored).(*livev1.LiveRoom)
+	room.EgressId = egressID
+	r.setRoomLocked(room)
+	return proto.Clone(room).(*livev1.LiveRoom), true, nil
+}
+
+// CancelLinkMicReservation rolls back a failed StartLinkMic reservation only
+// when the room still holds pendingEgressID.
+func (r *MemoryLiveRepo) CancelLinkMicReservation(_ context.Context, roomID, pendingEgressID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.rooms[roomID]
+	if !ok {
+		return nil
+	}
+	if stored.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC || stored.GetEgressId() != pendingEgressID {
+		return nil
+	}
+	room := proto.Clone(stored).(*livev1.LiveRoom)
+	room.Status = livev1.RoomStatus_ROOM_STATUS_LIVE
+	room.EgressId = ""
+	room.LinkmicEnabled = false
+	room.MixSrsStream = ""
+	r.setRoomLocked(room)
+	return nil
+}
+
+// SetRoomMixStream updates only mix_srs_stream without mutating anchor publish state.
+func (r *MemoryLiveRepo) SetRoomMixStream(_ context.Context, roomID, mixStream string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored, ok := r.rooms[roomID]
+	if !ok {
+		return commonv1.ErrorErrorReasonRoomNotFound("room %s not found", roomID)
+	}
+	room := proto.Clone(stored).(*livev1.LiveRoom)
+	room.MixSrsStream = strings.TrimSpace(mixStream)
+	r.setRoomLocked(room)
+	return nil
+}
+
 // StopRoomLinkMic atomically turns off link-mic, clears mic slots, and expires
 // pending/approved guest applications.
 func (r *MemoryLiveRepo) StopRoomLinkMic(_ context.Context, roomID string) (*livev1.LiveRoom, string, error) {

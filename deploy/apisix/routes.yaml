@@ -189,4 +189,33 @@ routes:
           set:
             Cache-Control: "no-store"
             Alt-Svc: 'h3=":443"; ma=86400'
+  - id: livekit-wss-signaling
+    name: livekit-wss-signaling
+    desc: "Public LiveKit WebSocket signaling route; authenticated by LiveKit signed access_token rather than BFF jwt-auth"
+    uri: /rtc/*
+    methods:
+      - GET
+      - POST
+      - OPTIONS
+    priority: 25
+    enable_websocket: true
+    upstream:
+      type: roundrobin
+      scheme: http
+      nodes:
+        "livekit-sfu.media-platform.svc.cluster.local:7880": 1
+    plugins:
+      cors:
+        allow_origins: "https://app.example.com,https://m.example.com"
+        allow_methods: "GET,POST,OPTIONS"
+        allow_headers: "Authorization,Content-Type,X-Request-Id,X-Device-Id"
+        max_age: 3600
+        allow_credential: true
+      limit-count:
+        count: 1200
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        policy: local
+        rejected_code: 429
 #END

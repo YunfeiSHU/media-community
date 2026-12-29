@@ -206,9 +206,14 @@ func TestStartLinkMic(t *testing.T) {
 	if egressReq.RoomName != resp.GetLivekitRoomName() || egressReq.Layout != "grid" {
 		t.Fatalf("unexpected egress request: %+v", egressReq)
 	}
-	if !strings.Contains(egressReq.OutputURL, rm.GetStreamKey()) ||
-		!strings.Contains(egressReq.OutputURL, rm.GetSrsApp()+"/"+rm.GetSrsStream()) {
-		t.Fatalf("egress url must target SRS with stream key: %s", egressReq.OutputURL)
+	expectedMixStream := rm.GetSrsStream() + "_mix"
+	if !strings.Contains(egressReq.OutputURL, rm.GetSrsApp()+"/"+expectedMixStream) ||
+		!strings.Contains(egressReq.OutputURL, "egress_token=") ||
+		strings.Contains(egressReq.OutputURL, rm.GetStreamKey()) {
+		t.Fatalf("egress url must target conflict-free _mix stream with egress_token (never anchor stream_key): %s", egressReq.OutputURL)
+	}
+	if resp.GetMixSrsStream() != expectedMixStream {
+		t.Fatalf("mix_srs_stream = %q, want %q", resp.GetMixSrsStream(), expectedMixStream)
 	}
 	claims, err := livekit.VerifyToken(testRTCAPIKey, testRTCAPISecret, resp.GetAnchorRtcToken())
 	if err != nil {

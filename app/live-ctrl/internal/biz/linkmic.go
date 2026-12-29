@@ -14,12 +14,18 @@ import (
 )
 
 const (
-	defaultMicSlots     = 8
-	maxAllowedMicSlots  = 9
-	defaultEgressLayout = "grid"
-	livekitRoomPrefix   = "lk_"
-	forceCutoffTimeout  = 3 * time.Second
+	defaultMicSlots         = 8
+	maxAllowedMicSlots      = 9
+	defaultEgressLayout     = "grid"
+	livekitRoomPrefix       = "lk_"
+	pendingEgressPrefix     = "pending:"
+	forceCutoffTimeout      = 3 * time.Second
+	pendingEgressPollWindow = 2 * time.Second
 )
+
+func isPendingEgressID(egressID string) bool {
+	return strings.HasPrefix(strings.TrimSpace(egressID), pendingEgressPrefix)
+}
 
 func normalizeLinkMicLayout(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -51,7 +57,11 @@ func (uc *LiveUsecase) notifyRoomEvent(ctx context.Context, roomID, eventType st
 	}
 }
 
-// StartLinkMic creates a LiveKit room, starts RTMP egress to SRS and issues the anchor token.
+// StartLinkMic creates a LiveKit room, starts conflict-free RTMP egress to SRS
+// (<roomId>_mix?egress_token=...) and issues the anchor token.
+// It atomically claims a DB reservation before invoking external LiveKit APIs
+// so concurrent callers never spawn duplicate egress jobs, and compensates on
+// error or race loss.
 func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMicRequest) (*livev1.StartLinkMicResponse, error) {
 	if req.GetRoomId() == "" || req.GetOperatorUid() == "" {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("room_id and operator_uid are required")
@@ -79,40 +89,76 @@ func (uc *LiveUsecase) StartLinkMic(ctx context.Context, req *livev1.StartLinkMi
 		return nil, err
 	}
 	layout := normalizeLinkMicLayout(req.GetLayout())
-	started := false
-	egressID := room.GetEgressId()
-	if status == livev1.RoomStatus_ROOM_STATUS_LIVE || egressID == "" {
-		if err := uc.rtc.CreateRoom(ctx, lkRoomName); err != nil {
-			return nil, err
-		}
-		egressID, err = uc.rtc.StartRoomCompositeEgress(ctx, livekit.EgressRequest{
-			RoomName:  lkRoomName,
-			Layout:    layout,
-			OutputURL: uc.buildPushURL(room),
-		})
-		if err != nil {
-			return nil, err
-		}
-		started = true
-	}
-	saved, err := uc.repo.SetRoomLinkMicState(ctx, room.GetRoomId(), lkRoomName, egressID, layout, room.GetMixSrsStream())
-	if started && (err != nil || saved.GetEgressId() != egressID) {
-		// A concurrent start already won or persistence failed. Retire only our job.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		if stopErr := uc.rtc.StopEgress(cleanup, egressID); stopErr != nil {
-			log.Printf("live egress compensation failed room=%s err=%v", room.RoomId, stopErr)
-		}
-	}
+	mixStream, mixPushURL := uc.buildEgressMixPushURL(room)
+	pendingID := pendingEgressPrefix + randHex(8)
+
+	reservedRoom, won, err := uc.repo.ReserveLinkMicStart(ctx, room.GetRoomId(), lkRoomName, pendingID, layout, mixStream)
 	if err != nil {
 		return nil, err
+	}
+	var saved *livev1.LiveRoom
+	if won {
+		if err := uc.rtc.CreateRoom(ctx, lkRoomName); err != nil {
+			_ = uc.repo.CancelLinkMicReservation(context.WithoutCancel(ctx), room.GetRoomId(), pendingID)
+			return nil, err
+		}
+		egressID, err := uc.rtc.StartRoomCompositeEgress(ctx, livekit.EgressRequest{
+			RoomName:  lkRoomName,
+			Layout:    layout,
+			OutputURL: mixPushURL,
+		})
+		if err != nil {
+			_ = uc.repo.CancelLinkMicReservation(context.WithoutCancel(ctx), room.GetRoomId(), pendingID)
+			return nil, err
+		}
+		committedRoom, committed, finErr := uc.repo.FinalizeLinkMicEgress(ctx, room.GetRoomId(), pendingID, egressID)
+		if finErr != nil || !committed {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			if stopErr := uc.rtc.StopEgress(cleanup, egressID); stopErr != nil {
+				log.Printf("live egress compensation failed room=%s err=%v", room.RoomId, stopErr)
+			}
+			if finErr != nil {
+				return nil, finErr
+			}
+			if committedRoom == nil || committedRoom.GetStatus() == livev1.RoomStatus_ROOM_STATUS_BANNED {
+				return nil, commonv1.ErrorErrorReasonContentModerationBlocked("room link mic start aborted")
+			}
+			saved = committedRoom
+		} else {
+			saved = committedRoom
+		}
+	} else {
+		saved = reservedRoom
+		if isPendingEgressID(saved.GetEgressId()) {
+			deadline := time.Now().Add(pendingEgressPollWindow)
+			for time.Now().Before(deadline) {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(15 * time.Millisecond):
+				}
+				latest, getErr := uc.repo.GetRoom(ctx, room.GetRoomId())
+				if getErr != nil {
+					return nil, getErr
+				}
+				if !isPendingEgressID(latest.GetEgressId()) {
+					saved = latest
+					break
+				}
+			}
+		}
+		if saved.GetStatus() != livev1.RoomStatus_ROOM_STATUS_LINK_MIC ||
+			saved.GetEgressId() == "" || isPendingEgressID(saved.GetEgressId()) {
+			return nil, commonv1.ErrorErrorReasonOverloaded("concurrent link mic start did not complete; please retry")
+		}
 	}
 	if len(req.GetGuestUids()) > 0 {
 		if err := uc.repo.ApproveLinkMicGuests(ctx, room.GetRoomId(), req.GetGuestUids()); err != nil {
 			return nil, err
 		}
 	}
-	egressID = saved.GetEgressId()
+	egressID := saved.GetEgressId()
 	uc.notifyRoomEvent(ctx, room.GetRoomId(), "linkmic_started", map[string]any{
 		"room_id":           room.GetRoomId(),
 		"livekit_room_name": lkRoomName,
@@ -172,6 +218,7 @@ func (uc *LiveUsecase) StopLinkMic(ctx context.Context, req *livev1.StopLinkMicR
 		"room_id":           room.GetRoomId(),
 		"stopped_egress_id": stoppedEgressID,
 	})
+	uc.notifyStreamRouteChanged(ctx, updated, "origin", updated.GetSrsStream())
 	return &livev1.StopLinkMicResponse{
 		Status:          updated.GetStatus(),
 		StoppedEgressId: stoppedEgressID,
@@ -336,6 +383,7 @@ func (uc *LiveUsecase) LeaveLinkMic(ctx context.Context, req *livev1.LeaveLinkMi
 				"room_id":           req.GetRoomId(),
 				"stopped_egress_id": egressID,
 			})
+			uc.notifyStreamRouteChanged(ctx, updated, "origin", updated.GetSrsStream())
 		} else if latest, getErr := uc.repo.GetRoom(ctx, req.GetRoomId()); getErr == nil {
 			updated = latest
 		}
@@ -381,6 +429,7 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 					"room_id":           room.GetRoomId(),
 					"stopped_egress_id": egressID,
 				})
+				uc.notifyStreamRouteChanged(ctx, updated, "origin", updated.GetSrsStream())
 			}
 		}
 		return &livev1.OnLiveKitWebhookResponse{Accepted: true}, nil
@@ -388,6 +437,14 @@ func (uc *LiveUsecase) OnLiveKitWebhook(ctx context.Context, req *livev1.OnLiveK
 		accepted, err := uc.repo.SyncEgressEnded(ctx, req.GetRoomName(), req.GetEgressId())
 		if err != nil {
 			return nil, err
+		}
+		if accepted && room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC &&
+			(req.GetEgressId() == "" || req.GetEgressId() == room.GetEgressId()) {
+			uc.notifyRoomEvent(ctx, room.GetRoomId(), "linkmic_stopped", map[string]any{
+				"room_id":           room.GetRoomId(),
+				"stopped_egress_id": req.GetEgressId(),
+			})
+			uc.notifyStreamRouteChanged(ctx, room, "origin", room.GetSrsStream())
 		}
 		return &livev1.OnLiveKitWebhookResponse{Accepted: accepted}, nil
 	default:
@@ -436,6 +493,9 @@ func (uc *LiveUsecase) ForceCutoff(ctx context.Context, req *livev1.ForceCutoffR
 	var derivedClients []string
 	if uc.abr != nil {
 		derivedClients = uc.abr.PopDerivedClients(roomID)
+	}
+	if mixClient := uc.popMixClient(roomID); mixClient != "" {
+		derivedClients = append(derivedClients, mixClient)
 	}
 
 	type cutoffOp func(context.Context) error

@@ -239,6 +239,36 @@ func ExtractStreamKey(param string) string {
 	return ExtractQueryParam(param, "key")
 }
 
+// MixStreamSuffix identifies LiveKit Egress composite mix streams pushed to SRS
+// alongside the anchor's origin stream to eliminate RTMP path collisions.
+const MixStreamSuffix = "_mix"
+
+// BuildMixStreamName returns the conflict-free composite mix stream name
+// `<baseStream>_mix` for a room's origin SRS stream.
+func BuildMixStreamName(baseStream string) string {
+	base := strings.TrimSpace(baseStream)
+	if base == "" {
+		return ""
+	}
+	if strings.HasSuffix(base, MixStreamSuffix) {
+		return base
+	}
+	return base + MixStreamSuffix
+}
+
+// ParseMixStreamName identifies LiveKit Egress composite mix streams named
+// `<baseStream>_mix`. An empty base stream is not valid.
+func ParseMixStreamName(stream string) (baseStream string, ok bool) {
+	if !strings.HasSuffix(stream, MixStreamSuffix) {
+		return "", false
+	}
+	base := strings.TrimSuffix(stream, MixStreamSuffix)
+	if base == "" {
+		return "", false
+	}
+	return base, true
+}
+
 // ParseDerivedStreamName identifies ABR derived streams named
 // `<baseStream>_(720p|480p|360p)`. An empty base stream is not valid.
 func ParseDerivedStreamName(stream string) (baseStream, quality string, ok bool) {

@@ -12,8 +12,9 @@ redis:
 keys:
   devkey: devsecret_local_only_must_be_at_least_32_chars
 
-# 联调宿主机 Kratos live-ctrl 时取消下方注释
-# webhook:
-#   api_key: devkey
-#   urls:
-#     - http://host.docker.internal:8001/v1/hooks/livekit
+# 默认启用向宿主机 Kratos live-ctrl (:8001) 投递 participant_left / egress_ended 签名 Webhook；
+# 需确保 live-ctrl 环境变量 LIVEKIT_API_KEY / LIVEKIT_API_SECRET 与上方 keys 一致。
+webhook:
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:8001/v1/hooks/livekit

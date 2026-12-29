@@ -76,6 +76,29 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
+  # LiveKit Egress 混流旁路（将连麦/PK 合流 RTMP 推至 SRS <roomId>_mix，不与主播 OBS 冲突）
+  # 启用方式：docker compose --profile egress up -d livekit-egress（需约 1.5GB 内存运行无头 Chromium/GStreamer）
+  livekit-egress:
+    profiles: ["egress"]
+    image: livekit/egress:latest
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      EGRESS_CONFIG_BODY: |
+        log_level: info
+        api_key: devkey
+        api_secret: devsecret_local_only_must_be_at_least_32_chars
+        ws_url: ws://livekit:7880
+        insecure: true
+        redis:
+          address: redis:6379
+    depends_on:
+      - livekit
+      - redis
+      - srs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   centrifugo:
     image: centrifugo/centrifugo:v5
     ports:

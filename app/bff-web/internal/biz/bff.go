@@ -515,8 +515,12 @@ func (uc *BffUsecase) EnterLiveRoom(ctx context.Context, req *bffwebv1.EnterLive
 		room = sanitized
 	}
 
-	flvPath := fmt.Sprintf("/%s/%s.flv", room.GetSrsApp(), room.GetSrsStream())
-	hlsPath := fmt.Sprintf("/%s/%s.m3u8", room.GetSrsApp(), room.GetSrsStream())
+	activeStream := room.GetSrsStream()
+	if room.GetStatus() == livev1.RoomStatus_ROOM_STATUS_LINK_MIC && strings.TrimSpace(room.GetMixSrsStream()) != "" {
+		activeStream = strings.TrimSpace(room.GetMixSrsStream())
+	}
+	flvPath := fmt.Sprintf("/%s/%s.flv", room.GetSrsApp(), activeStream)
+	hlsPath := fmt.Sprintf("/%s/%s.m3u8", room.GetSrsApp(), activeStream)
 	masterHLSURL := fmt.Sprintf("/api/v1/live/rooms/%s/master.m3u8", room.GetRoomId())
 
 	var (

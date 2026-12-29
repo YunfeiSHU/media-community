@@ -721,8 +721,8 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 	if !ok {
 		t.Fatalf("apisix routes is not a list: %T", routesAny)
 	}
-	if len(routes) != 6 {
-		t.Fatalf("expected exactly 6 public APISIX routes (3 API + 3 live media), got %d", len(routes))
+	if len(routes) != 7 {
+		t.Fatalf("expected exactly 7 public APISIX routes (3 API + 3 live media + 1 LiveKit WSS), got %d", len(routes))
 	}
 	expected := map[string]string{
 		"/api/*": "bff-web.media-platform.svc.cluster.local:8080",
@@ -731,6 +731,7 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	seenMedia := map[string]bool{}
+	seenLiveKitWSS := false
 	expectedMedia := map[string]bool{
 		"live-hls-playlist": true,
 		"live-hls-segments": true,
@@ -743,6 +744,24 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 		}
 		idAny, _ := lookup(route, "id")
 		id, _ := idAny.(string)
+		if id == "livekit-wss-signaling" {
+			seenLiveKitWSS = true
+			if uri, _ := lookup(route, "uri"); uri != "/rtc/*" {
+				t.Fatalf("livekit-wss-signaling uri = %v, want /rtc/*", uri)
+			}
+			if ws, _ := lookup(route, "enable_websocket"); ws != true {
+				t.Fatalf("livekit-wss-signaling must enable_websocket: true, got %v", ws)
+			}
+			nodesAny, ok := lookup(route, "upstream", "nodes")
+			if !ok {
+				t.Fatal("livekit-wss-signaling missing upstream nodes")
+			}
+			nodes, _ := nodesAny.(map[string]any)
+			if _, ok := nodes["livekit-sfu.media-platform.svc.cluster.local:7880"]; !ok {
+				t.Fatalf("livekit-wss-signaling upstream must target livekit-sfu:7880, got %v", nodes)
+			}
+			continue
+		}
 		if expectedMedia[id] {
 			seenMedia[id] = true
 			assertLiveMediaRoute(t, id, route)
@@ -793,6 +812,37 @@ func TestAPISIXRoutesExposure(t *testing.T) {
 	for id := range expectedMedia {
 		if !seenMedia[id] {
 			t.Fatalf("missing required APISIX media route %s", id)
+		}
+	}
+	if !seenLiveKitWSS {
+		t.Fatal("missing required APISIX route livekit-wss-signaling")
+	}
+}
+
+func TestLiveKitPublicWSSAndTURNPolicies(t *testing.T) {
+	artifacts := loadDeployArtifacts(t)
+	const file = "k8s/media-platform/templates/media-edge.yaml"
+	docs := docsInFile(artifacts.yamlDocs, file)
+
+	raw := artifacts.rawYAML[file]
+	for _, token := range []string{"3478", "5349", "turn-udp", "turn-tls", "apisix-gateway", "livekit-egress"} {
+		if !strings.Contains(raw, token) {
+			t.Fatalf("media-edge.yaml missing required LiveKit WSS/TURN token %q", token)
+		}
+	}
+
+	netpol, ok := findNamedDoc(docs, "NetworkPolicy", "livekit-internal-control")
+	if !ok {
+		t.Fatal("media-edge.yaml missing NetworkPolicy livekit-internal-control")
+	}
+	ingressAny, ok := lookup(netpol.Doc, "spec", "ingress")
+	if !ok {
+		t.Fatal("livekit-internal-control missing spec.ingress")
+	}
+	rendered := fmt.Sprint(ingressAny)
+	for _, peer := range []string{"live-ctrl", "livekit-egress", "apisix-gateway", "7880"} {
+		if !strings.Contains(rendered, peer) {
+			t.Fatalf("livekit-internal-control must permit %q on 7880, got %s", peer, rendered)
 		}
 	}
 }
