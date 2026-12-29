@@ -21,10 +21,11 @@ type ServerConfig struct {
 
 // Servers bundles live-ctrl's internal gRPC server and internal-only webhook HTTP server.
 type Servers struct {
-	GRPC        *grpc.Server
-	WebhookHTTP *http.Server
-	ABRReaper   *LiveABRReaper
-	Reconciler  *RoomStateReconciler
+	GRPC              *grpc.Server
+	WebhookHTTP       *http.Server
+	ABRReaper         *LiveABRReaper
+	Reconciler        *RoomStateReconciler
+	ModerationScanner *LiveModerationScanner
 }
 
 // AllServers returns every transport.Server that should be registered on the
@@ -33,7 +34,7 @@ func (s *Servers) AllServers() []transport.Server {
 	if s == nil {
 		return nil
 	}
-	out := make([]transport.Server, 0, 4)
+	out := make([]transport.Server, 0, 5)
 	if s.GRPC != nil {
 		out = append(out, s.GRPC)
 	}
@@ -45,6 +46,9 @@ func (s *Servers) AllServers() []transport.Server {
 	}
 	if s.Reconciler != nil {
 		out = append(out, s.Reconciler)
+	}
+	if s.ModerationScanner != nil {
+		out = append(out, s.ModerationScanner)
 	}
 	return out
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -851,17 +852,23 @@ func removeActiveMicUID(uids []string, target string) []string {
 	return out
 }
 
-// VodRPCTrigger invokes media-vod's gRPC interface to register DVR recordings as VOD.
+// VodRPCTrigger invokes media-vod's gRPC interface to upload verified DVR
+// recordings to MinIO raw-upload and trigger normal Temporal transcoding.
 type VodRPCTrigger struct {
-	Client vodv1.VodServiceClient
-	conn   *grpc.ClientConn
+	Client   vodv1.VodServiceClient
+	DVRRoot  string
+	Uploader DVRFileUploader
+	conn     *grpc.ClientConn
 }
 
 // NewVodRPCTrigger creates a VodRPCTrigger. When VOD_GRPC_ADDR is configured
 // it dials media-vod and injects a real vodv1.VodServiceClient; otherwise the
 // nil client falls back to the local recording ID.
 func NewVodRPCTrigger() *VodRPCTrigger {
-	trigger := &VodRPCTrigger{}
+	trigger := &VodRPCTrigger{
+		DVRRoot:  strings.TrimSpace(os.Getenv("SRS_DVR_ROOT")),
+		Uploader: NewPresignedHTTPDVRUploader(nil),
+	}
 	if addr := strings.TrimSpace(os.Getenv("VOD_GRPC_ADDR")); addr != "" {
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err == nil {
@@ -874,7 +881,10 @@ func NewVodRPCTrigger() *VodRPCTrigger {
 
 // NewVodRPCTriggerWithAddr creates a VodRPCTrigger dialing the given media-vod address.
 func NewVodRPCTriggerWithAddr(addr string) *VodRPCTrigger {
-	trigger := &VodRPCTrigger{}
+	trigger := &VodRPCTrigger{
+		DVRRoot:  strings.TrimSpace(os.Getenv("SRS_DVR_ROOT")),
+		Uploader: NewPresignedHTTPDVRUploader(nil),
+	}
 	if addr = strings.TrimSpace(addr); addr != "" {
 		conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err == nil {
@@ -898,20 +908,57 @@ func (v *VodRPCTrigger) CreateVodFromDVR(ctx context.Context, anchorUID, title, 
 	if v.Client == nil {
 		return "vod_dvr_local", nil
 	}
+	resolvedPath, err := ResolveDVRFilePath(v.DVRRoot, filePath)
+	if err != nil {
+		return "", err
+	}
+	sizeBytes, sha256Hex, err := VerifyAndHashDVRFile(resolvedPath)
+	if err != nil {
+		return "", err
+	}
+	filename := filepath.Base(resolvedPath)
+	if filename == "" || filename == "." || filename == string(filepath.Separator) {
+		filename = "dvr_recording.mp4"
+	}
 	sess, err := v.Client.CreateUploadSession(ctx, &vodv1.CreateUploadSessionRequest{
-		OwnerUid: anchorUID,
-		Title:    title,
-		Filename: filePath,
+		OwnerUid:  anchorUID,
+		Title:     title,
+		Filename:  filename,
+		SizeBytes: sizeBytes,
+		Sha256:    sha256Hex,
 	})
 	if err != nil {
 		return "", err
 	}
-	_, err = v.Client.CompleteUpload(ctx, &vodv1.CompleteUploadRequest{
+	if sess.GetInstantHit() && strings.TrimSpace(sess.GetUploadUrl()) == "" && !strings.EqualFold(sess.GetUploadMode(), "multipart") {
+		return sess.GetVideoId(), nil
+	}
+	uploader := v.Uploader
+	if uploader == nil {
+		uploader = NewPresignedHTTPDVRUploader(nil)
+	}
+	rawKey := strings.TrimSpace(sess.GetRawObjectKey())
+	if rawKey == "" {
+		rawKey = filePath
+	}
+	completeReq := &vodv1.CompleteUploadRequest{
 		VideoId:      sess.GetVideoId(),
-		RawObjectKey: filePath,
+		RawObjectKey: rawKey,
 		OwnerUid:     anchorUID,
-	})
-	if err != nil {
+	}
+	if strings.EqualFold(sess.GetUploadMode(), "multipart") && strings.TrimSpace(sess.GetUploadId()) != "" {
+		parts, err := uploader.UploadMultipart(ctx, v.Client, anchorUID, sess, resolvedPath, sizeBytes)
+		if err != nil {
+			return "", err
+		}
+		completeReq.UploadId = sess.GetUploadId()
+		completeReq.Parts = parts
+	} else {
+		if err := uploader.UploadSingle(ctx, sess.GetUploadUrl(), resolvedPath, sizeBytes); err != nil {
+			return "", err
+		}
+	}
+	if _, err := v.Client.CompleteUpload(ctx, completeReq); err != nil {
 		return "", err
 	}
 	return sess.GetVideoId(), nil

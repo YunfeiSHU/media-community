@@ -3,7 +3,10 @@ package data
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +76,7 @@ func TestScanLiveRoom_MapsStatusAndStartedAt(t *testing.T) {
 type fakeVodRPCServer struct {
 	vodv1.UnimplementedVodServiceServer
 	mu        sync.Mutex
+	uploadURL string
 	createReq *vodv1.CreateUploadSessionRequest
 	complete  *vodv1.CompleteUploadRequest
 }
@@ -81,7 +85,12 @@ func (f *fakeVodRPCServer) CreateUploadSession(_ context.Context, req *vodv1.Cre
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createReq = req
-	return &vodv1.CreateUploadSessionResponse{VideoId: "vid_dvr_1", RawObjectKey: "raw/dvr/a.mp4"}, nil
+	return &vodv1.CreateUploadSessionResponse{
+		VideoId:      "vid_dvr_1",
+		RawObjectKey: "raw/dvr/a.mp4",
+		UploadUrl:    f.uploadURL,
+		UploadMode:   "single",
+	}, nil
 }
 
 func (f *fakeVodRPCServer) CompleteUpload(_ context.Context, req *vodv1.CompleteUploadRequest) (*vodv1.CompleteUploadResponse, error) {
@@ -92,32 +101,52 @@ func (f *fakeVodRPCServer) CompleteUpload(_ context.Context, req *vodv1.Complete
 }
 
 func TestVodRPCTrigger_CallsRealGRPCClient(t *testing.T) {
+	var uploaded int
+	putSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			uploaded++
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer putSrv.Close()
+
+	dvrDir := t.TempDir()
+	dvrFile := filepath.Join(dvrDir, "a.mp4")
+	if err := os.WriteFile(dvrFile, []byte("dvr-mp4-data"), 0o600); err != nil {
+		t.Fatalf("write dvr file: %v", err)
+	}
+
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
-	fake := &fakeVodRPCServer{}
+	fake := &fakeVodRPCServer{uploadURL: putSrv.URL + "/raw-upload/raw/dvr/a.mp4"}
 	vodv1.RegisterVodServiceServer(gsrv, fake)
 	go func() { _ = gsrv.Serve(lis) }()
 	defer gsrv.Stop()
 
 	trigger := NewVodRPCTriggerWithAddr(lis.Addr().String())
 	defer trigger.Close()
-	videoID, err := trigger.CreateVodFromDVR(context.Background(), "anchor_1", "回放", "/dvr/a.mp4")
+	videoID, err := trigger.CreateVodFromDVR(context.Background(), "anchor_1", "回放", dvrFile)
 	if err != nil {
 		t.Fatalf("CreateVodFromDVR failed: %v", err)
 	}
 	if videoID != "vid_dvr_1" {
 		t.Fatalf("videoID = %q, want vid_dvr_1", videoID)
 	}
+	if uploaded != 1 {
+		t.Fatalf("uploaded PUT count = %d, want 1", uploaded)
+	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if fake.createReq == nil || fake.createReq.GetOwnerUid() != "anchor_1" || fake.createReq.GetFilename() != "/dvr/a.mp4" {
+	if fake.createReq == nil || fake.createReq.GetOwnerUid() != "anchor_1" || fake.createReq.GetFilename() != "a.mp4" || fake.createReq.GetSizeBytes() != 12 {
 		t.Fatalf("unexpected create request: %+v", fake.createReq)
 	}
-	if fake.complete == nil || fake.complete.GetVideoId() != "vid_dvr_1" || fake.complete.GetRawObjectKey() != "/dvr/a.mp4" {
+	if fake.complete == nil || fake.complete.GetVideoId() != "vid_dvr_1" || fake.complete.GetRawObjectKey() != "raw/dvr/a.mp4" {
 		t.Fatalf("unexpected complete request: %+v", fake.complete)
 	}
 }

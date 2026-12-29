@@ -858,6 +858,23 @@ func (r *PostgresLiveRepo) RecordDVR(ctx context.Context, roomID, filePath, vodV
 	return nil
 }
 
+// RecordModerationEvent appends a live room moderation enforcement decision
+// into interact.moderation_events for compliance auditing.
+func (r *PostgresLiveRepo) RecordModerationEvent(ctx context.Context, targetType, targetID, userUID, action, reason string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("live: postgres pool is not configured")
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO interact.moderation_events (target_type, target_id, user_uid, action, reason)
+		VALUES ($1, $2, $3, $4, $5)`,
+		targetType, targetID, userUID, action, reason,
+	)
+	if err != nil {
+		return fmt.Errorf("live: record moderation event: %w", err)
+	}
+	return nil
+}
+
 func (r *PostgresLiveRepo) SetActiveClientID(ctx context.Context, roomID, clientID string) error {
 	_, err := r.pool.Exec(ctx, "UPDATE live.rooms SET active_client_id=$2 WHERE room_id=$1", roomID, clientID)
 	return err

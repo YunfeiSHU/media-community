@@ -4,7 +4,7 @@
 
 | 编号 | 标题 | 级别 | 状态 | 文档 |
 | :--- | :--- | :--- | :--- | :--- |
-| BUG-001 | 点播切换画质后卡顿一段时间才恢复，时间轴未随卡顿停止，导致提前结束 | P2 | 代码已修复（`6b804a4` / `REQ-8.3`），待实机素材复验 | [BUG-001](BUG-001-vod-quality-switch-stall-early-end.md) |
+| BUG-001 | 点播切换画质后卡顿一段时间才恢复，时间轴未随卡顿停止，导致提前结束 | P2 | ✅ 已关闭（`6b804a4` / `REQ-8.3` 修复，`REQ-12.4` 实机复验关闭） | [BUG-001](BUG-001-vod-quality-switch-stall-early-end.md) |
 | BUG-002 | `CompleteUpload` 全链路无归属校验，可未授权修改他人视频状态与内容（含播放接口无状态门禁） | P1 | ✅ 已修复（`8f33c09` / `REQ-8.1`） | [BUG-002](BUG-002-vod-complete-upload-missing-ownership-check.md) |
 | BUG-003 | SRS / LiveKit Webhook 未校验来源签名，已注入的 `SRS_HOOK_SECRET` 无代码消费 | P1 | ✅ 已修复（`REQ-1.4`） | [BUG-003](BUG-003-live-webhook-missing-source-auth.md) |
 | BUG-004 | 礼物单价 `unit_price_cents` 由客户端声明，服务端无价目表校验 | P1 | ✅ 已修复（`REQ-10.2`） | [BUG-004](BUG-004-gift-unit-price-client-controlled.md) |

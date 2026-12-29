@@ -13,12 +13,14 @@ import (
 	"github.com/media-project/media-project/app/live-ctrl/internal/server"
 	"github.com/media-project/media-project/app/live-ctrl/internal/service"
 	"github.com/media-project/media-project/pkg/media/livekit"
+	"github.com/media-project/media-project/pkg/moderation"
 )
 
 const (
-	defaultLivePushDomain   = "rtmp://localhost:1935"
-	defaultSRSAPIURL        = "http://localhost:1985"
-	minLiveKitAPISecretLen  = 32
+	defaultLivePushDomain  = "rtmp://localhost:1935"
+	defaultSRSAPIURL       = "http://localhost:1985"
+	defaultSRSHTTPURL      = "http://localhost:8080"
+	minLiveKitAPISecretLen = 32
 )
 
 // initLiveServersFromEnv uses PostgreSQL/Redis-backed live persistence when
@@ -63,6 +65,18 @@ func initLiveServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), e
 	srvs := server.NewServers(cfg, svc)
 	srvs.ABRReaper = server.NewLiveABRReaper(abrManager)
 	srvs.Reconciler = server.NewRoomStateReconciler(uc, data.NewSRSStreamProber(srsAPIURLFromEnv()))
+	if liveModerationEnabledFromEnv() {
+		var auditStore server.ModerationAuditStore = &server.MemoryModerationAuditStore{}
+		if recorder, ok := repo.(moderationEventRecorder); ok {
+			auditStore = &pgModerationAuditAdapter{recorder: recorder}
+		}
+		srvs.ModerationScanner = server.NewLiveModerationScanner(
+			uc,
+			server.NewFFmpegFrameSampler(srsHTTPURLFromEnv()),
+			moderation.NewContentAuditorFromEnv(),
+			auditStore,
+		)
+	}
 	return srvs, func() {
 		_ = abrManager.Close()
 		vodTrigger.Close()
@@ -97,6 +111,36 @@ func srsAPIURLFromEnv() string {
 		return raw
 	}
 	return defaultSRSAPIURL
+}
+
+func srsHTTPURLFromEnv() string {
+	if raw := strings.TrimSpace(os.Getenv("SRS_HTTP_URL")); raw != "" {
+		return raw
+	}
+	return defaultSRSHTTPURL
+}
+
+func liveModerationEnabledFromEnv() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LIVE_MODERATION_ENABLED")))
+	if raw == "0" || raw == "false" || raw == "off" {
+		return false
+	}
+	return true
+}
+
+type moderationEventRecorder interface {
+	RecordModerationEvent(ctx context.Context, targetType, targetID, userUID, action, reason string) error
+}
+
+type pgModerationAuditAdapter struct {
+	recorder moderationEventRecorder
+}
+
+func (a *pgModerationAuditAdapter) RecordLiveModerationAudit(ctx context.Context, record server.LiveModerationAuditRecord) error {
+	if a == nil || a.recorder == nil {
+		return nil
+	}
+	return a.recorder.RecordModerationEvent(ctx, "live_room", record.RoomID, record.AnchorUID, record.Action, record.Reason)
 }
 
 func livePushDomainFromEnv() string {

@@ -99,6 +99,8 @@ type LiveUsecase struct {
 	egressToken      string
 	mixClientsMu     sync.Mutex
 	mixClients       map[string]string
+	dvrDedupMu       sync.Mutex
+	dvrSeen          map[string]string
 }
 
 // NewLiveUsecase constructs LiveUsecase.
@@ -115,6 +117,7 @@ func NewLiveUsecase(repo LiveRepo, vodTrigger VodTrigger, streamCtrl StreamContr
 		pushDomain:  "rtmp://localhost:1935",
 		egressToken: token,
 		mixClients:  make(map[string]string),
+		dvrSeen:     make(map[string]string),
 	}
 }
 
@@ -474,7 +477,17 @@ func streamKeyIdx(app, stream string) string {
 	return app + "/" + stream
 }
 
-// OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod.
+// ListLiveRooms returns all currently LIVE or LINK_MIC rooms for background
+// moderation and reconciliation scanners.
+func (uc *LiveUsecase) ListLiveRooms(ctx context.Context) ([]LivePublisher, error) {
+	if uc == nil || uc.repo == nil {
+		return nil, nil
+	}
+	return uc.repo.ListLiveRooms(ctx)
+}
+
+// OnSrsDvr converts SRS DVR recording into a VOD asset via media-vod with
+// per-(room, file) idempotent deduplication.
 func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest) (*livev1.OnSrsDvrResponse, error) {
 	if _, ok := srs.ParseMixStreamName(req.GetStream()); ok {
 		return &livev1.OnSrsDvrResponse{Code: 0, Message: "ignored"}, nil
@@ -486,13 +499,29 @@ func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest
 	if err != nil {
 		return &livev1.OnSrsDvrResponse{Code: 404, Message: "room not found"}, nil
 	}
-	if req.GetFile() == "" {
+	filePath := strings.TrimSpace(req.GetFile())
+	if filePath == "" {
 		return &livev1.OnSrsDvrResponse{Code: 400, Message: "missing dvr file"}, nil
 	}
+	dedupKey := room.GetRoomId() + "::" + filePath
+	uc.dvrDedupMu.Lock()
+	if uc.dvrSeen == nil {
+		uc.dvrSeen = make(map[string]string)
+	}
+	if _, exists := uc.dvrSeen[dedupKey]; exists {
+		uc.dvrDedupMu.Unlock()
+		return &livev1.OnSrsDvrResponse{Code: 0, Message: "duplicate"}, nil
+	}
+	uc.dvrSeen[dedupKey] = "pending"
+	uc.dvrDedupMu.Unlock()
+
 	var vodID string
 	if uc.vodTrigger != nil {
-		vodID, err = uc.vodTrigger.CreateVodFromDVR(ctx, room.GetAnchorUid(), room.GetTitle()+" - 回放", req.GetFile())
+		vodID, err = uc.vodTrigger.CreateVodFromDVR(ctx, room.GetAnchorUid(), room.GetTitle()+" - 回放", filePath)
 		if err != nil {
+			uc.dvrDedupMu.Lock()
+			delete(uc.dvrSeen, dedupKey)
+			uc.dvrDedupMu.Unlock()
 			return &livev1.OnSrsDvrResponse{Code: 500, Message: "dvr trigger failed"}, nil
 		}
 		room.DvrVideoId = vodID
@@ -500,7 +529,10 @@ func (uc *LiveUsecase) OnSrsDvr(ctx context.Context, req *livev1.OnSrsDvrRequest
 			log.Printf("live dvr: persist dvr video failed room_id=%s: %v", room.GetRoomId(), err)
 		}
 	}
-	_ = uc.repo.RecordDVR(ctx, room.GetRoomId(), req.GetFile(), vodID)
+	uc.dvrDedupMu.Lock()
+	uc.dvrSeen[dedupKey] = vodID
+	uc.dvrDedupMu.Unlock()
+	_ = uc.repo.RecordDVR(ctx, room.GetRoomId(), filePath, vodID)
 	return &livev1.OnSrsDvrResponse{Code: 0, Message: "ok"}, nil
 }
 

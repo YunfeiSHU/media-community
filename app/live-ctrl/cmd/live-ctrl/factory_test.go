@@ -124,11 +124,11 @@ func TestInitLiveServersFromEnv_LocalExplicitInsecureStarts(t *testing.T) {
 				t.Fatalf("local insecure startup failed: %v", err)
 			}
 			defer cleanup()
-			if len(srvs.AllServers()) != 4 {
-				t.Fatalf("registered servers = %d, want 4 (grpc, webhook, ABR reaper, reconciler)", len(srvs.AllServers()))
+			if len(srvs.AllServers()) != 5 {
+				t.Fatalf("registered servers = %d, want 5 (grpc, webhook, ABR reaper, reconciler, moderation scanner)", len(srvs.AllServers()))
 			}
-			if srvs.ABRReaper == nil || srvs.Reconciler == nil {
-				t.Fatalf("factory must mount ABRReaper and Reconciler: %+v", srvs)
+			if srvs.ABRReaper == nil || srvs.Reconciler == nil || srvs.ModerationScanner == nil {
+				t.Fatalf("factory must mount ABRReaper, Reconciler, and ModerationScanner: %+v", srvs)
 			}
 		})
 	}
@@ -144,8 +144,8 @@ func TestInitLiveServersFromEnv_LocalWithSecretStartsWithoutInsecure(t *testing.
 		t.Fatalf("local startup with secret failed: %v", err)
 	}
 	defer cleanup()
-	if len(srvs.AllServers()) != 4 {
-		t.Fatalf("registered servers = %d, want 4", len(srvs.AllServers()))
+	if len(srvs.AllServers()) != 5 {
+		t.Fatalf("registered servers = %d, want 5", len(srvs.AllServers()))
 	}
 }
 
