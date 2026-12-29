@@ -426,9 +426,10 @@ func (uc *BffUsecase) GetVodPlayback(ctx context.Context, req *bffwebv1.GetVodPl
 		if uc.clients.Drm != nil {
 			g.Go(func() error {
 				tResp, terr := uc.clients.Drm.IssuePlayToken(gctx, &drmv1.IssuePlayTokenRequest{
-					VideoId: video.GetVideoId(),
-					UserUid: uid,
-					IsVip:   isVIP,
+					VideoId:     video.GetVideoId(),
+					UserUid:     uid,
+					IsVip:       isVIP,
+					VipRequired: video.GetVipRequired(),
 				})
 				mu.Lock()
 				defer mu.Unlock()

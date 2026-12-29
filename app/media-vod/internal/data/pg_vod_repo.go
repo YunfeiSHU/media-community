@@ -80,7 +80,7 @@ func (r *PostgresVodRepo) Close() {
 
 const vodVideoColumns = `video_id, owner_uid, title, description, sha256, status, audit_status,
 	duration_ms, cover_path, sprite_path, dash_manifest_path, hls_manifest_path,
-	drm_enabled, watermark_seed, created_at, updated_at`
+	drm_enabled, vip_required, watermark_seed, created_at, updated_at`
 
 func (r *PostgresVodRepo) FindReadyBySHA256(ctx context.Context, sha256 string, sizeBytes int64) (*vodv1.VideoAsset, error) {
 	if r == nil || r.pool == nil {
@@ -165,8 +165,8 @@ func (r *PostgresVodRepo) CreateVideo(ctx context.Context, asset *vodv1.VideoAss
 		INSERT INTO vod.videos (
 			video_id, owner_uid, title, description, sha256, status, audit_status,
 			duration_ms, cover_path, sprite_path, dash_manifest_path, hls_manifest_path,
-			drm_enabled, watermark_seed, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())`,
+			drm_enabled, vip_required, watermark_seed, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())`,
 		asset.GetVideoId(),
 		asset.GetOwnerUid(),
 		asset.GetTitle(),
@@ -180,6 +180,7 @@ func (r *PostgresVodRepo) CreateVideo(ctx context.Context, asset *vodv1.VideoAss
 		asset.GetDashManifestPath(),
 		asset.GetHlsManifestPath(),
 		asset.GetDrmEnabled(),
+		asset.GetVipRequired(),
 		asset.GetWatermarkSeed(),
 		createdAt,
 	)
@@ -973,6 +974,7 @@ func scanVodVideo(row rowScanner) (*vodv1.VideoAsset, error) {
 		&asset.DashManifestPath,
 		&asset.HlsManifestPath,
 		&asset.DrmEnabled,
+		&asset.VipRequired,
 		&asset.WatermarkSeed,
 		&createdAt,
 		&updatedAt,

@@ -25,6 +25,7 @@ message IssuePlayTokenRequest {
   string user_uid = 2;
   string device_id = 3;
   bool is_vip = 4;
+  bool vip_required = 5;
 }
 
 message IssuePlayTokenResponse {

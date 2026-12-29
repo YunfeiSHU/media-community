@@ -71,19 +71,31 @@ func TestIssuePlayToken_VIPAuthAndWatermark(t *testing.T) {
 
 	const phoneUID = "13800138000"
 	_, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
-		VideoId: "vip_movie_001",
-		UserUid: phoneUID,
-		IsVip:   false,
+		VideoId:     "vid_movie_001",
+		UserUid:     phoneUID,
+		IsVip:       false,
+		VipRequired: true,
 	})
 	if !commonv1.IsErrorReasonForbidden(err) || kerrors.FromError(err).Code != 403 {
 		t.Fatalf("expected 403 forbidden for non-VIP on VIP content, got %v", err)
 	}
 
+	// Substring "vip" in video_id must NOT trigger VIP gating when VipRequired is false.
+	if _, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
+		VideoId:     "vip_trailer_free",
+		UserUid:     phoneUID,
+		IsVip:       false,
+		VipRequired: false,
+	}); err != nil {
+		t.Fatalf("non-VIP video with 'vip' substring should not be blocked: %v", err)
+	}
+
 	vipResp, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
-		VideoId:  "vip_movie_001",
-		UserUid:  phoneUID,
-		DeviceId: "dev-1",
-		IsVip:    true,
+		VideoId:     "vid_movie_001",
+		UserUid:     phoneUID,
+		DeviceId:    "dev-1",
+		IsVip:       true,
+		VipRequired: true,
 	})
 	if err != nil {
 		t.Fatalf("VIP IssuePlayToken failed: %v", err)
@@ -136,16 +148,35 @@ func TestIssuePlayToken_VIPAuthAndWatermark(t *testing.T) {
 
 	// The same identity/content yields a deterministic forensic seed.
 	again, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
-		VideoId:  "vip_movie_001",
-		UserUid:  phoneUID,
-		DeviceId: "dev-1",
-		IsVip:    true,
+		VideoId:     "vid_movie_001",
+		UserUid:     phoneUID,
+		DeviceId:    "dev-1",
+		IsVip:       true,
+		VipRequired: true,
 	})
 	if err != nil {
 		t.Fatalf("second VIP IssuePlayToken failed: %v", err)
 	}
 	if again.GetWatermark().GetForensicallyEmbeddedSeed() != wm.GetForensicallyEmbeddedSeed() {
 		t.Fatalf("expected deterministic forensic seed")
+	}
+}
+
+func TestClearKeyDisabledInNonLocalEnv(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("DRM_CLEARKEY_ENABLED", "true")
+
+	uc, _, _, _ := newTestUsecase(t)
+	ctx := context.Background()
+	issued, err := uc.IssuePlayToken(ctx, &drmv1.IssuePlayTokenRequest{
+		VideoId: "vid_prod_ck",
+		UserUid: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("IssuePlayToken failed: %v", err)
+	}
+	if _, err := uc.AcquireClearKeyLicense(ctx, "vid_prod_ck", issued.GetPlayToken(), nil); !commonv1.IsErrorReasonDrmForbidden(err) {
+		t.Fatalf("expected DRM_FORBIDDEN for ClearKey in production, got %v", err)
 	}
 }
 

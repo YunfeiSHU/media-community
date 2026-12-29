@@ -153,6 +153,7 @@ type IssuePlayTokenRequest struct {
 	UserUid       string                 `protobuf:"bytes,2,opt,name=user_uid,json=userUid,proto3" json:"user_uid,omitempty"`
 	DeviceId      string                 `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	IsVip         bool                   `protobuf:"varint,4,opt,name=is_vip,json=isVip,proto3" json:"is_vip,omitempty"`
+	VipRequired   bool                   `protobuf:"varint,5,opt,name=vip_required,json=vipRequired,proto3" json:"vip_required,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -211,6 +212,13 @@ func (x *IssuePlayTokenRequest) GetDeviceId() string {
 func (x *IssuePlayTokenRequest) GetIsVip() bool {
 	if x != nil {
 		return x.IsVip
+	}
+	return false
+}
+
+func (x *IssuePlayTokenRequest) GetVipRequired() bool {
+	if x != nil {
+		return x.VipRequired
 	}
 	return false
 }
@@ -406,12 +414,13 @@ const file_drm_v1_drm_proto_rawDesc = "" +
 	"\ffont_size_px\x18\x03 \x01(\x05R\n" +
 	"fontSizePx\x12*\n" +
 	"\x11drift_interval_ms\x18\x04 \x01(\x05R\x0fdriftIntervalMs\x12<\n" +
-	"\x1aforensically_embedded_seed\x18\x05 \x01(\tR\x18forensicallyEmbeddedSeed\"\x81\x01\n" +
+	"\x1aforensically_embedded_seed\x18\x05 \x01(\tR\x18forensicallyEmbeddedSeed\"\xa4\x01\n" +
 	"\x15IssuePlayTokenRequest\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x19\n" +
 	"\buser_uid\x18\x02 \x01(\tR\auserUid\x12\x1b\n" +
 	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\x12\x15\n" +
-	"\x06is_vip\x18\x04 \x01(\bR\x05isVip\"\x96\x01\n" +
+	"\x06is_vip\x18\x04 \x01(\bR\x05isVip\x12!\n" +
+	"\fvip_required\x18\x05 \x01(\bR\vvipRequired\"\x96\x01\n" +
 	"\x16IssuePlayTokenResponse\x12\x1d\n" +
 	"\n" +
 	"play_token\x18\x01 \x01(\tR\tplayToken\x12&\n" +

@@ -32,6 +32,7 @@ message VideoAsset {
   string watermark_seed = 13;
   repeated common.v1.MediaProfile profiles = 14;
   int64 created_at_unix = 15;
+  bool vip_required = 16;
 }
 
 message CreateUploadSessionRequest {

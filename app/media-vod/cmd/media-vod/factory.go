@@ -21,12 +21,27 @@ var (
 	}
 )
 
+func isVodNonLocalEnvironment() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "production", "prod", "staging":
+		return true
+	default:
+		return false
+	}
+}
+
+func minioRealPipelineRequested() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("MINIO_REAL_PIPELINE")))
+	return raw == "true" || raw == "1"
+}
+
 // initVodServerFromEnv assembles media-vod with real PostgreSQL/Temporal
 // implementations when DATABASE_URL/TEMPORAL_ADDR are configured. With neither
 // variable set it preserves the original in-memory wire assembly.
 func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	temporalAddr := strings.TrimSpace(os.Getenv("TEMPORAL_ADDR"))
+	nonLocal := isVodNonLocalEnvironment()
 
 	var cleanupFns []func()
 	cleanup := func() {
@@ -35,15 +50,24 @@ func initVodServerFromEnv(grpcAddr string) (*server.GRPCApp, func(), error) {
 		}
 	}
 
+	if nonLocal && (dsn == "" || temporalAddr == "") {
+		return nil, cleanup, fmt.Errorf(
+			"invalid media-vod configuration: DATABASE_URL and TEMPORAL_ADDR are both required in non-local mode (APP_ENV=%s)",
+			strings.TrimSpace(os.Getenv("APP_ENV")),
+		)
+	}
+	if nonLocal && minioRealPipelineRequested() {
+		return nil, cleanup, fmt.Errorf(
+			"invalid media-vod configuration: deprecated in-process MINIO_REAL_PIPELINE (docker exec ffmpeg) is forbidden in non-local mode; use Temporal + transcode-worker",
+		)
+	}
 	if dsn != "" && temporalAddr == "" {
 		return nil, cleanup, fmt.Errorf(
 			"invalid media-vod configuration: DATABASE_URL is set but TEMPORAL_ADDR is empty; set both DATABASE_URL and TEMPORAL_ADDR, or leave both empty for in-memory local mode",
 		)
 	}
 
-	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("MINIO_REAL_PIPELINE")), "true") ||
-		strings.TrimSpace(os.Getenv("MINIO_REAL_PIPELINE")) == "1" {
+	if strings.TrimSpace(os.Getenv("MINIO_ENDPOINT")) != "" || minioRealPipelineRequested() {
 		accessKey, secretKey := data.ResolveMinioCredentialsFromEnv()
 		if err := data.ValidateMinioCredentials(accessKey, secretKey, data.MinioInsecureDevDefaultsEnabled()); err != nil {
 			return nil, cleanup, fmt.Errorf("invalid media-vod MinIO configuration: %w", err)

@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	defaultLivePushDomain = "rtmp://localhost:1935"
-	defaultSRSAPIURL      = "http://localhost:1985"
+	defaultLivePushDomain   = "rtmp://localhost:1935"
+	defaultSRSAPIURL        = "http://localhost:1985"
+	minLiveKitAPISecretLen  = 32
 )
 
 // initLiveServersFromEnv uses PostgreSQL/Redis-backed live persistence when
@@ -121,6 +122,15 @@ func insecureWebhooksExplicitlyEnabled() bool {
 	return err == nil && parsed
 }
 
+func linkMicDisabledFromEnv() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LIVE_LINKMIC_DISABLED")))
+	if raw == "1" || raw == "true" {
+		return true
+	}
+	parsed, err := strconv.ParseBool(raw)
+	return err == nil && parsed
+}
+
 func loadWebhookAuthFromEnv() (server.WebhookAuthConfig, error) {
 	cfg := server.WebhookAuthConfig{
 		SRSHookSecret:    strings.TrimSpace(os.Getenv("SRS_HOOK_SECRET")),
@@ -134,6 +144,11 @@ func loadWebhookAuthFromEnv() (server.WebhookAuthConfig, error) {
 		}
 		if cfg.SRSHookSecret == "" {
 			return cfg, fmt.Errorf("live-ctrl: SRS_HOOK_SECRET is required in non-local mode (DATABASE_URL set or APP_ENV=production/prod/staging); LIVE_WEBHOOK_INSECURE bypass is not allowed")
+		}
+		if !linkMicDisabledFromEnv() {
+			if cfg.LiveKitAPIKey == "" || len(cfg.LiveKitAPISecret) < minLiveKitAPISecretLen {
+				return cfg, fmt.Errorf("live-ctrl: LIVEKIT_API_KEY and LIVEKIT_API_SECRET (>= %d chars) are required in non-local mode unless LIVE_LINKMIC_DISABLED=true", minLiveKitAPISecretLen)
+			}
 		}
 		cfg.AllowInsecureWebhooks = false
 		return cfg, nil

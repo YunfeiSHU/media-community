@@ -12,6 +12,7 @@ import (
 func clearVodFactoryEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
+		"APP_ENV",
 		"DATABASE_URL",
 		"TEMPORAL_ADDR",
 		"MINIO_ENDPOINT",
@@ -167,4 +168,33 @@ func TestInitVodServerFromEnv_NilAuditorStillAssemblesForFailClosed(t *testing.T
 		t.Fatalf("expected non-nil app")
 	}
 	cleanup()
+}
+
+func TestInitVodServerFromEnv_NonLocalFailFastAndForbidsRealPipeline(t *testing.T) {
+	t.Run("production missing DATABASE_URL and TEMPORAL_ADDR fails fast", func(t *testing.T) {
+		clearVodFactoryEnv(t)
+		t.Setenv("APP_ENV", "production")
+		_, cleanup, err := initVodServerFromEnv("127.0.0.1:0")
+		if cleanup != nil {
+			cleanup()
+		}
+		if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+			t.Fatalf("err = %v, want DATABASE_URL/TEMPORAL_ADDR fail-fast", err)
+		}
+	})
+
+	t.Run("production forbids deprecated MINIO_REAL_PIPELINE", func(t *testing.T) {
+		clearVodFactoryEnv(t)
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("DATABASE_URL", "postgres://app:app@127.0.0.1:5432/video_platform?sslmode=disable")
+		t.Setenv("TEMPORAL_ADDR", "127.0.0.1:7233")
+		t.Setenv("MINIO_REAL_PIPELINE", "true")
+		_, cleanup, err := initVodServerFromEnv("127.0.0.1:0")
+		if cleanup != nil {
+			cleanup()
+		}
+		if err == nil || !strings.Contains(err.Error(), "MINIO_REAL_PIPELINE") {
+			t.Fatalf("err = %v, want MINIO_REAL_PIPELINE rejection in production", err)
+		}
+	})
 }

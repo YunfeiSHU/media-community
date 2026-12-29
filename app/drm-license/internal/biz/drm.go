@@ -95,7 +95,19 @@ func (uc *DrmUsecase) WithClearKeyEnabled(enabled bool) *DrmUsecase {
 	return uc
 }
 
+func isDrmNonLocalEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "production", "prod", "staging":
+		return true
+	default:
+		return false
+	}
+}
+
 func clearKeyEnabledFromEnv() bool {
+	if isDrmNonLocalEnv() {
+		return false
+	}
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(clearKeyEnabledEnv)))
 	switch raw {
 	case "", "1", "true", "yes", "on":
@@ -117,7 +129,7 @@ func (uc *DrmUsecase) IssuePlayToken(ctx context.Context, req *drmv1.IssuePlayTo
 	}
 
 	maskedUID := middleware.MaskValue(req.GetUserUid())
-	if requiresVIP(req.GetVideoId()) && !req.GetIsVip() {
+	if req.GetVipRequired() && !req.GetIsVip() {
 		uc.audit("drm.issue_play_token", map[string]string{
 			"video_id":  req.GetVideoId(),
 			"user_uid":  maskedUID,
@@ -305,11 +317,6 @@ func (uc *DrmUsecase) audit(event string, fields map[string]string) {
 		logger = slog.Default()
 	}
 	logger.Info(event, attrs...)
-}
-
-// requiresVIP treats content IDs carrying a VIP marker as VIP-only content.
-func requiresVIP(videoID string) bool {
-	return strings.Contains(strings.ToLower(videoID), "vip")
 }
 
 func buildWatermarkConfig(userUID, videoID, deviceID string) *drmv1.WatermarkConfig {

@@ -37,10 +37,14 @@ func main() {
 		WithLiveStreamProber(srs.NewClient(envOr("SRS_API_URL", "http://127.0.0.1:1985"))).
 		WithLiveHLSPublicPrefix(envOr("LIVE_HLS_PUBLIC_PREFIX", "/srs-live"))
 	svc := service.NewBffService(uc)
+	authCfg, err := loadBffAuthConfigFromEnv()
+	if err != nil {
+		log.Fatalf("invalid bff-web auth configuration: %v", err)
+	}
 	httpSrv := server.NewHTTPServer(
 		envOr("BFF_HTTP_ADDR", ":8000"),
-		envOr("JWT_SECRET", "local_dev_jwt_secret"),
-		true,
+		authCfg.JWTSecret,
+		authCfg.OptionalAuth,
 		svc,
 	)
 

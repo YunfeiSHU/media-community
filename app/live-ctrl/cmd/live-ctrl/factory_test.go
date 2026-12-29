@@ -20,6 +20,7 @@ func clearLiveFactoryEnv(t *testing.T) {
 		"LIVEKIT_API_KEY",
 		"LIVEKIT_API_SECRET",
 		"LIVE_WEBHOOK_INSECURE",
+		"LIVE_LINKMIC_DISABLED",
 		"SRS_RTMP_URL",
 		"LIVE_PUSH_DOMAIN",
 		"VOD_GRPC_ADDR",
@@ -57,6 +58,25 @@ func TestInitLiveServersFromEnv_NonLocalRequiresSRSHookSecret(t *testing.T) {
 				"LIVE_WEBHOOK_INSECURE": "true",
 			},
 			wantErr: "SRS_HOOK_SECRET",
+		},
+		{
+			name: "production requires strong LIVEKIT_API_SECRET when linkmic enabled",
+			env: map[string]string{
+				"APP_ENV":            "production",
+				"SRS_HOOK_SECRET":    "prod-srs-hook-secret",
+				"LIVEKIT_API_KEY":    "prod-lk-key",
+				"LIVEKIT_API_SECRET": "too-short",
+			},
+			wantErr: "LIVEKIT_API_SECRET",
+		},
+		{
+			name: "production allows missing LiveKit secret only when LIVE_LINKMIC_DISABLED=true",
+			env: map[string]string{
+				"APP_ENV":               "production",
+				"SRS_HOOK_SECRET":       "prod-srs-hook-secret",
+				"LIVE_LINKMIC_DISABLED": "true",
+			},
+			wantErr: "DATABASE_URL",
 		},
 	}
 	for _, tc := range cases {

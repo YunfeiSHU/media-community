@@ -100,6 +100,7 @@ type VideoAsset struct {
 	WatermarkSeed    string                 `protobuf:"bytes,13,opt,name=watermark_seed,json=watermarkSeed,proto3" json:"watermark_seed,omitempty"`
 	Profiles         []*v1.MediaProfile     `protobuf:"bytes,14,rep,name=profiles,proto3" json:"profiles,omitempty"`
 	CreatedAtUnix    int64                  `protobuf:"varint,15,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	VipRequired      bool                   `protobuf:"varint,16,opt,name=vip_required,json=vipRequired,proto3" json:"vip_required,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -237,6 +238,13 @@ func (x *VideoAsset) GetCreatedAtUnix() int64 {
 		return x.CreatedAtUnix
 	}
 	return 0
+}
+
+func (x *VideoAsset) GetVipRequired() bool {
+	if x != nil {
+		return x.VipRequired
+	}
+	return false
 }
 
 type CreateUploadSessionRequest struct {
@@ -2327,7 +2335,7 @@ var File_vod_v1_vod_proto protoreflect.FileDescriptor
 
 const file_vod_v1_vod_proto_rawDesc = "" +
 	"\n" +
-	"\x10vod/v1/vod.proto\x12\x06vod.v1\x1a\x16common/v1/common.proto\"\xc5\x04\n" +
+	"\x10vod/v1/vod.proto\x12\x06vod.v1\x1a\x16common/v1/common.proto\"\xe8\x04\n" +
 	"\n" +
 	"VideoAsset\x12\x19\n" +
 	"\bvideo_id\x18\x01 \x01(\tR\avideoId\x12\x1b\n" +
@@ -2348,7 +2356,8 @@ const file_vod_v1_vod_proto_rawDesc = "" +
 	"drmEnabled\x12%\n" +
 	"\x0ewatermark_seed\x18\r \x01(\tR\rwatermarkSeed\x123\n" +
 	"\bprofiles\x18\x0e \x03(\v2\x17.common.v1.MediaProfileR\bprofiles\x12&\n" +
-	"\x0fcreated_at_unix\x18\x0f \x01(\x03R\rcreatedAtUnix\"\xc1\x01\n" +
+	"\x0fcreated_at_unix\x18\x0f \x01(\x03R\rcreatedAtUnix\x12!\n" +
+	"\fvip_required\x18\x10 \x01(\bR\vvipRequired\"\xc1\x01\n" +
 	"\x1aCreateUploadSessionRequest\x12\x1b\n" +
 	"\towner_uid\x18\x01 \x01(\tR\bownerUid\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1a\n" +

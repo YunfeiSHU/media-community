@@ -40,7 +40,7 @@ func TestScanVodVideo_MapsFieldsAndTimestamps(t *testing.T) {
 		"vid_1", "u_1", "Title", "Desc", "sha256", 4, 2,
 		int64(61000), "/vod-media/vid_1/cover.jpg", "/vod-media/vid_1/sprite.jpg",
 		"/vod-media/vid_1/master.m3u8", "/vod-media/vid_1/master.m3u8",
-		true, "wm_seed", created, created,
+		true, true, "wm_seed", created, created,
 	}}
 	asset, err := scanVodVideo(row)
 	if err != nil {
@@ -58,8 +58,8 @@ func TestScanVodVideo_MapsFieldsAndTimestamps(t *testing.T) {
 	if asset.GetDurationMs() != 61000 || asset.GetCoverUrl() != "/vod-media/vid_1/cover.jpg" {
 		t.Fatalf("unexpected media fields: %+v", asset)
 	}
-	if !asset.GetDrmEnabled() || asset.GetWatermarkSeed() != "wm_seed" {
-		t.Fatalf("unexpected drm/watermark fields: %+v", asset)
+	if !asset.GetDrmEnabled() || !asset.GetVipRequired() || asset.GetWatermarkSeed() != "wm_seed" {
+		t.Fatalf("unexpected drm/vip/watermark fields: %+v", asset)
 	}
 	if asset.GetCreatedAtUnix() != created.Unix() {
 		t.Fatalf("created_at_unix = %d, want %d", asset.GetCreatedAtUnix(), created.Unix())

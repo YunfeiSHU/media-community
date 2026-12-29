@@ -9,6 +9,9 @@ import (
 )
 
 func main() {
+	if err := validateDrmConfigFromEnv(); err != nil {
+		log.Fatalf("invalid drm-license configuration: %v", err)
+	}
 	grpcAddr := os.Getenv("DRM_GRPC_ADDR")
 	if grpcAddr == "" {
 		grpcAddr = ":9004"
