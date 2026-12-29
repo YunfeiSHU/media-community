@@ -1,0 +1,5 @@
+**
+!go.mod
+!go.sum
+!app/vod-edge/*.go
+!app/vod-edge/vod-fallback.js
