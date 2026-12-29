@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -24,19 +23,23 @@ func isDrmNonLocalEnv() bool {
 	}
 }
 
+func resolveDrmKMSMode() string {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("DRM_KMS_MODE")))
+	if mode == "" {
+		if isDrmNonLocalEnv() {
+			return "real"
+		}
+		return "local"
+	}
+	return mode
+}
+
 // validateDrmConfigFromEnv enforces production fail-fast gates so non-local
 // deployments never silently run deterministic local KMS simulation or
 // single-pod in-memory PlayToken storage.
 func validateDrmConfigFromEnv() error {
 	nonLocal := isDrmNonLocalEnv()
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("DRM_KMS_MODE")))
-	if mode == "" {
-		if nonLocal {
-			mode = "real"
-		} else {
-			mode = "local"
-		}
-	}
+	mode := resolveDrmKMSMode()
 
 	switch mode {
 	case "local":
@@ -47,13 +50,8 @@ func validateDrmConfigFromEnv() error {
 			)
 		}
 	case "real":
-		proxyURL := strings.TrimSpace(os.Getenv("DRM_KMS_PROXY_URL"))
-		if proxyURL == "" {
-			return fmt.Errorf("drm-license: DRM_KMS_PROXY_URL is required when DRM_KMS_MODE=real")
-		}
-		parsed, err := url.Parse(proxyURL)
-		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return fmt.Errorf("drm-license: invalid DRM_KMS_PROXY_URL %q (expected http/https URL)", proxyURL)
+		if err := data.ValidateCommercialKMSConfig(data.LoadCommercialKMSConfigFromEnv()); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("drm-license: invalid DRM_KMS_MODE %q (expected local or real)", mode)
@@ -64,14 +62,29 @@ func validateDrmConfigFromEnv() error {
 	return nil
 }
 
+func buildKMSClientFromEnv() (biz.KMSClient, error) {
+	if resolveDrmKMSMode() == "real" {
+		return data.NewCommercialKMSClientFromEnv()
+	}
+	return data.NewLocalKMSClient(), nil
+}
+
 func initDrmServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), error) {
+	kms, err := buildKMSClientFromEnv()
+	if err != nil {
+		return nil, func() {}, err
+	}
 	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
 	if redisAddr == "" {
-		srvs, err := initDrmServers(cfg)
-		return srvs, func() {}, err
+		if resolveDrmKMSMode() == "local" {
+			srvs, err := initDrmServers(cfg)
+			return srvs, func() {}, err
+		}
+		uc := biz.NewDrmUsecase(data.NewMemoryPlayTokenStore(), kms)
+		svc := service.NewDrmService(uc)
+		return server.NewServers(cfg, svc), func() {}, nil
 	}
 	var opts *redis.Options
-	var err error
 	if strings.Contains(redisAddr, "://") {
 		opts, err = redis.ParseURL(redisAddr)
 	} else {
@@ -92,7 +105,6 @@ func initDrmServersFromEnv(cfg server.ServerConfig) (*server.Servers, func(), er
 		_ = rdb.Close()
 		return nil, func() {}, err
 	}
-	kms := data.NewLocalKMSClient()
 	uc := biz.NewDrmUsecase(tokenStore, kms)
 	svc := service.NewDrmService(uc)
 	srvs := server.NewServers(cfg, svc)

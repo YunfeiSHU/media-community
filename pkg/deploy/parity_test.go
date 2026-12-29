@@ -161,7 +161,7 @@ func TestK8sEnvVarSemanticParity(t *testing.T) {
 			"DRM_HTTP_ADDR": true, "DRM_GRPC_ADDR": true, "REDIS_ADDR": true,
 			"DRM_KMS_MODE": true, "DRM_KMS_PROXY_URL": true, "DRM_KMS_API_KEY": true,
 			"DRM_WIDEVINE_LICENSE_URL": true, "DRM_FAIRPLAY_LICENSE_URL": true,
-			"DRM_KMS_TENANT_ID": true, "DRM_KMS_MTLS_CERT_FILE": true,
+			"DRM_KMS_KEYS_URL": true, "DRM_KMS_TENANT_ID": true, "DRM_KMS_MTLS_CERT_FILE": true,
 			"DRM_KMS_MTLS_KEY_FILE": true, "DRM_KMS_CA_FILE": true,
 		},
 		"interact": {

@@ -33,7 +33,7 @@
 | **DT-013** | 扣款成功后 Kafka / 广播失败无补偿，且重试被幂等键掩盖 | 分布式事务边界 | 账务完整性 | Fix（outbox 或补偿） | 已关闭(Closed) · [REQ-10.4](delivery/phase-10/REQ-10.4-gift-outbox-reconcile.md) → [15](15-stage-6-interact-review.md) |
 | **DT-014** | Redis 主账与 PG 镜像账双写不一致路径 | 双存储一致性 | 对账 / 审计 | Plan | 已关闭(Closed) · [REQ-10.4](delivery/phase-10/REQ-10.4-gift-outbox-reconcile.md) → [15](15-stage-6-interact-review.md) |
 | **DT-015** | 进程内状态在多副本下语义退化（聚合器 / QoE 评估器 / GSLB 健康表 / DRM Token 表） | 水平扩展假设 | 10 万并发目标下的正确性 | Plan | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) → [15](15-stage-6-interact-review.md) |
-| **DT-016** | DRM 全链路为模拟实现（内存 Token、确定性密钥、`vip` 字符串判定），无生产闸门 | 范围边界（已知） | 版权保护 | Plan（装配闸门） | 待评审 → [16](16-stage-7-drm-gslb-review.md) |
+| **DT-016** | DRM 全链路为模拟实现（内存 Token、确定性密钥、`vip` 字符串判定），无生产闸门 | 范围边界（已知） | 版权保护 | Plan（装配闸门） | 已关闭(Closed · 商用 mTLS KMS 适配器与生产闸门已落地；厂商真机待 Staging 签收) · [REQ-13.4](delivery/phase-13/REQ-13.4-commercial-drm-and-cluster-loadtest.md) → [16](16-stage-7-drm-gslb-review.md) |
 | **DT-017** | GSLB 健康状态单样本即时翻转，无滞回与恢复 TTL | 降级策略 | CDN 切流稳定性 | Plan | 已关闭(Closed) · [REQ-13.1](delivery/phase-13/REQ-13.1-multi-replica-redis-and-gslb.md) → [16](16-stage-7-drm-gslb-review.md) |
 | **DT-018** | KEDA 触发器引用的 Temporal 队列 / Kafka 主题与代码不一致 | 部署与实现偏差 | GPU 弹性扩缩 | Fix | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
 | **DT-019** | GOP 分片独立编码 + concat 流拷贝拼接，与「QP 连贯 / 边界 <20ms」NFR 的达成手段不匹配 | 实现策略 vs NFR | 长视频画质连续性 | Plan（补边界验证） | 已关闭(Closed) · [REQ-8.4](delivery/phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) (`c7cdb9b`) → [18](18-stage-9-evolution-deploy-review.md) |
