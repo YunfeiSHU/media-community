@@ -6,6 +6,12 @@
 
 ---
 
+## 点播 HTTPS 入口
+
+Windows 本地恢复点播后端可运行 `pwsh -NoProfile -File ./local-infra/scripts/start-vod-backend.ps1`。该脚本复用原有数据库卷，并检查列表、播放接口和样例清单。详见[故障复盘与处理指南](docs/vod-quic-incident.md)。
+
+已有 Portal 服务时，在仓库根目录执行 `go run ./app/vod-edge -cert cert.pem -key key.pem`，通过 [HTTPS 入口](https://127.0.0.1:8443) 打开点播页。证书须受浏览器信任并覆盖访问地址。网关同时提供 HTTP/3、HTTP/2 和 HTTP/1.1。详见[证书、部署和回退验证](docs/vod-edge.md)。
+
 ## 文档导航
 
 | 编号 | 文档 | 核心内容 |
@@ -27,6 +33,9 @@
 | **17** | [阶段 8 评审：QoE 闭环与容灾](docs/17-stage-8-qoe-review.md) | 打点 → Kafka → ClickHouse → 健康评估 → 降权 → 热度升档；DT-006 可观测性实现缺失与真实切流链路澄清 |
 | **18** | [阶段 9 评审：演进与生产部署](docs/18-stage-9-evolution-deploy-review.md) | 分布式转码、磁盘守卫、K8s 三节点池、KEDA；DT-018 触发器与代码不一致、DT-019 GOP 拼接与 NFR 差距；H2 优雅停机对照 |
 | **19** | [点播全链路核实、方案调研与阶段 8 优化规划](docs/19-vod-pipeline-hardening-and-optimization-plan.md) | 点播 6 缺陷 + 9 技术债代码核实、工业界选型与阶段 8（`REQ-8.1`～`REQ-8.4`）分片实施规划 |
+| **20** | [直播 / 点播业务全景指南](docs/20-live-streaming-domain-knowledge-and-implementation.md) · [点播指南](docs/20-vod-domain-knowledge-and-implementation-guide.md) | 直播策略 C 懒转码与点播全链路专业知识、业务常识及源码映射 |
+| **21~23** | [QoE 审计](docs/21-qoe-quality-audit.md) · [直播控台/QoE 审查](docs/22-live-studio-qoe-backend-review.md) · [实施记录](docs/23-studio-qoe-delivery.md) | 直播控台、推流版本隔离停播与增量 QoE 质检的分阶段审查与本地验收留痕 |
+| **24** | [全栈工程加固与多人连麦/PK 闭环分阶段优化规划](docs/24-platform-hardening-and-linkmic-optimization-plan.md) | 阶段 10～13（`REQ-10.1`～`REQ-13.4`）：基线止血与资损清零、多人连麦/PK 闭环、契约/前端/CI 收敛、多副本与 K8s 生产验收 |
 
 ---
 

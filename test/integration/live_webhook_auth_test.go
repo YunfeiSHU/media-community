@@ -172,9 +172,10 @@ func TestLiveWebhookAuth_EndToEndRegression(t *testing.T) {
 
 	// Forged unpublish must be rejected and leave the LIVE room untouched.
 	unpublishBody := marshalWebhookBody(t, &livev1.OnSrsUnpublishRequest{
-		Action: "on_unpublish",
-		App:    room.GetSrsApp(),
-		Stream: room.GetSrsStream(),
+		Action:   "on_unpublish",
+		ClientId: "srs-it-client-1",
+		App:      room.GetSrsApp(),
+		Stream:   room.GetSrsStream(),
 	})
 	status, respBody = postWebhookHTTP(t, httpClient, baseURL+"/v1/hooks/srs/unpublish", unpublishBody, nil)
 	if status != http.StatusUnauthorized {
@@ -182,6 +183,32 @@ func TestLiveWebhookAuth_EndToEndRegression(t *testing.T) {
 	}
 	if got := roomStatus(); got != livev1.RoomStatus_ROOM_STATUS_LIVE {
 		t.Fatalf("forged unpublish changed room status to %v", got)
+	}
+
+	// Signed unpublish without client_id or with a stale client_id must not
+	// close the active publish session (protected by publish-instance guard).
+	for _, tc := range []struct {
+		name     string
+		clientID string
+	}{
+		{name: "missing client_id", clientID: ""},
+		{name: "stale client_id", clientID: "srs-it-client-stale"},
+	} {
+		staleBody := marshalWebhookBody(t, &livev1.OnSrsUnpublishRequest{
+			Action:   "on_unpublish",
+			ClientId: tc.clientID,
+			App:      room.GetSrsApp(),
+			Stream:   room.GetSrsStream(),
+		})
+		status, respBody = postWebhookHTTP(t, httpClient, baseURL+"/v1/hooks/srs/unpublish", staleBody, map[string]string{
+			"X-Webhook-Signature": "sha256=" + signSRSWebhook(livectrl.LoopbackSRSHookSecret, staleBody),
+		})
+		if status != http.StatusOK {
+			t.Fatalf("%s unpublish status=%d body=%s, want 200", tc.name, status, string(respBody))
+		}
+		if got := roomStatus(); got != livev1.RoomStatus_ROOM_STATUS_LIVE {
+			t.Fatalf("%s unpublish unexpectedly changed room status to %v, want LIVE", tc.name, got)
+		}
 	}
 
 	// DVR via native SRS query token fallback works end-to-end.

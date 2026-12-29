@@ -15,6 +15,8 @@
 - `phase-6/`：阶段 6（本地直播实时 ABR 演进：按需拉流/推流预热双模转码、动态 `master.m3u8` 聚合、Web 双协议实时 ABR 播放）需求文档。
 - `phase-7/`：阶段 7（点播大文件 S3/MinIO Multipart 分片并发直传、跨刷新断点续传与中止清理）需求文档。
 - `phase-8/`：阶段 8（点播全链路安全加固、内容审核接线、状态机闭环、Shaka/CBCS/暗水印生产迁移与 KEDA 对齐）需求文档。
+- `phase-9/`：阶段 9（点播链路生产级对齐：`StatObject` 校验、CUDA 零拷贝管线、Shaka DASH 与 WebVTT 多雪碧图）需求文档。
+- `phase-10/`～`phase-13/`：见 [24. 全栈工程加固与多人连麦/PK 闭环分阶段优化规划](../24-platform-hardening-and-linkmic-optimization-plan.md)（共 15 个已规划切片 `REQ-10.1`～`REQ-13.4`，逐片执行时落库对应单需求文档）。
 
 ---
 
@@ -93,3 +95,33 @@
 | **REQ-8.4** | KEDA 队列/命名空间语义对齐与分布式 GOP 拼接边界验证 | ✅ 已验收 | [REQ-8.4](phase-8/REQ-8.4-vod-keda-alignment-gop-boundary-qc.md) | `pkg/media/temporalcfg`、`deploy/k8s/`、`pkg/deploy`、`app/media-vod`、`app/transcode-worker` | `c7cdb9b` (`feat(req-8.4)`) |
 | **REQ-8.5** | 单机主路径 NVENC 硬编与线程限流、Shaka 6 秒切片并发上传、孤儿回滚与前端进度修正 | ✅ 已验收 | [REQ-8.5](phase-8/REQ-8.5-vod-nvenc-segment6s-upload-pool-and-ux.md) | `app/transcode-worker`、`app/media-vod`、`web/apps/portal` | `15793ae` (`feat(req-8.5)`) |
 | **REQ-8.6** | 本地 W3C EME ClearKey 真加密真解密闭环（Shaka + `drm-license` + `PlayerStage`） | ✅ 已验收 | [REQ-8.6](phase-8/REQ-8.6-vod-clearkey-eme-drm-playback.md) | `app/transcode-worker`、`app/drm-license`、`web/apps/portal` | `feat(req-8.6)` |
+
+### 阶段 9：点播链路生产级对齐与 CUDA 零拷贝
+
+| 需求编号 | 小需求名称 | 状态 | 需求与设计文档 | 关键产物 | Git Commit |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **REQ-9.1** | 单片直传 `CompleteUpload` 前置 MinIO `StatObject` 完整性校验 | ✅ 已验收 | [REQ-9.1](phase-9/REQ-9.1-vod-single-upload-statobject.md) | `app/media-vod` | `a8797b3` |
+| **REQ-9.2** | 音视频分离编码、动态 FPS GOP 对齐与 Temporal 并行雪碧图 | ✅ 已验收 | [REQ-9.2](phase-9/REQ-9.2-vod-audio-dedup-dynamic-gop-fanout-sprites.md) | `app/transcode-worker` | `84bbccf` |
+| **REQ-9.3** | Web 端 Shaka Player（DASH `.mpd` + ClearKey EME）与 WebVTT 多雪碧图预览 | ✅ 已验收 | [REQ-9.3](phase-9/REQ-9.3-web-shaka-dash-and-webvtt-sprites.md) | `web/apps/portal` | `a4f62fc` |
+| **REQ-9.4** | 全链路 CUDA 显存零拷贝转码管线与智能音频拷贝 | ✅ 已验收 | [REQ-9.4](phase-9/REQ-9.4-vod-full-cuda-zerocopy-and-smart-audio.md) | `app/transcode-worker` | `e7f0b43` |
+| **REQ-9.5** | 修复 1080p CUDA 32px 对齐显示 `1088P` 与 Shaka DASH 续播起播点回零 | ✅ 已验收 | [REQ-9.5](phase-9/REQ-9.5-vod-1080p-height-and-shaka-resume-fix.md) | `app/transcode-worker`、`web/apps/portal` | `0241b1e` |
+
+### 阶段 10～13：全栈工程加固与多人连麦/PK 闭环规划（见 [docs/24](../24-platform-hardening-and-linkmic-optimization-plan.md)）
+
+| 阶段 | 需求编号 | 小需求名称 | 状态 | 规划锚点 | 关键目标 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **阶段 10** | **REQ-10.1** | 当前工作树回归修复、本地配置对齐与基线收口 | ✅ 已验收 | [REQ-10.1](phase-10/REQ-10.1-baseline-regression-fix.md) | 修 `TestLiveWebhookAuth_EndToEndRegression` 红灯、全库绿灯提交 |
+| **阶段 10** | **REQ-10.2** | 服务端礼物价目表权威化与计价安全收口（BUG-004） | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-102服务端礼物价目表权威化与计价安全收口修复-bug-004) | `GiftCatalog` 热配置权威计价，阻断 1 分刷高价礼物 |
+| **阶段 10** | **REQ-10.3** | 生产认证、DRM 与启动配置 Fail-Fast 闸门 | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-103生产认证drm-与启动配置-fail-fast-闸门) | `bff-web` 强鉴权、`drm-license` ClearKey/KMS 闸门与 VIP 数据化 |
+| **阶段 10** | **REQ-10.4** | 礼物账务 Redis Outbox 补偿与双钱包对账（DT-013/014） | 📋 已规划 | [docs/24 §二](../24-platform-hardening-and-linkmic-optimization-plan.md#req-104礼物账务-redis-outbox-补偿与双钱包对账闭环-dt-013--dt-014) | Lua 原子 `XADD` Outbox、PG 死信隔离与钱包对账器 |
+| **阶段 11** | **REQ-11.1** | 连麦审批流、PK 状态机与 `StartLinkMic` 控制面闭环 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-111连麦审批流pk-状态机与-startlinkmic-控制面闭环) | `000014` 迁移、审批前置、BFF 暴露 `StartLinkMic`/PK 契约 |
+| **阶段 11** | **REQ-11.2** | LiveKit Egress 无冲突混流旁路、本地编排与公网入口 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-112livekit-egress-无冲突混流旁路本地编排与公网入口打通) | `<roomId>_mix` 独立流、补 `livekit-egress` 容器与 APISIX WSS 7880 |
+| **阶段 11** | **REQ-11.3** | Web 端音视频连麦、PK 对战视图与 CDN ↔ RTC `< 1s` 切麦 | 📋 已规划 | [docs/24 §三](../24-platform-hardening-and-linkmic-optimization-plan.md#req-113web-端音视频连麦pk-对战视图与-cdn--rtc--1s-平滑切麦) | 摄像头视频轨、直播间无感切麦与实时 PK 能量条 |
+| **阶段 12** | **REQ-12.1** | CI 门禁升级与 Proto ↔ TS 契约一致性校验（DT-001） | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-121ci-门禁升级与-proto--ts-契约一致性校验闭环-dt-001) | CI 升 Go 1.26、去 `\|\| true`、纳管 Portal/`vod-edge` 与契约脚本 |
+| **阶段 12** | **REQ-12.2** | BFF 契约真源收口、Wire 统一与选型文档纠偏（DT-002/007） | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-122bff-契约真源收口wire-统一与选型文档纠偏闭环-dt-002--dt-007) | 手写路由入 `bff.proto`、`bff-web` 补 `wire`、对齐 `docs/02` |
+| **阶段 12** | **REQ-12.3** | 前端 `@media/player-sdk` 与 Portal 双轨收敛及重构 | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-123前端-mediaplayer-sdk-与-portal-双轨收敛及巨型文件重构) | 统一播放器/RTC/QoE 内核、拆分 2000+ 行巨型组件 |
+| **阶段 12** | **REQ-12.4** | 直播 DVR 真文件归档、定时抽帧审核与 BUG-001 结案 | 📋 已规划 | [docs/24 §四](../24-platform-hardening-and-linkmic-optimization-plan.md#req-124直播-dvr-真文件归档定时抽帧审核与-bug-001-实机结案) | DVR 搬运 MinIO 转点播、直播 3s 抽审掐流、`BUG-001` 实机结案 |
+| **阶段 13** | **REQ-13.1** | 多副本状态外置 Redis、GSLB 滞回与可信地域注入（DT-003/015/017） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-131多副本状态外置-redisgslb-滞回状态机与可信地域注入闭环-dt-015--dt-017--dt-003) | 4 处状态外置、GSLB 滞回、网关 Geo 头与安全重启切流闭环 |
+| **阶段 13** | **REQ-13.2** | 全服务 Prometheus + OpenTelemetry 可观测性落地（DT-006） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-132全服务-prometheus--opentelemetry-可观测性落地闭环-dt-006) | 全服务 `:9090/metrics`、`alerts.yaml` 5 条规则 `promtool` 实测触发 |
+| **阶段 13** | **REQ-13.3** | K8s Helm 清单与 Go 服务契约全量对齐与防漂移校验 | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-133k8s-helm-清单与-go-服务契约全量对齐与防漂移校验) | 修复 `bff-web`/`transcode-worker`/`srs-origin` 探针端口 Env 并加固单测 |
+| **阶段 13** | **REQ-13.4** | 商用 DRM KMS 适配与真实多节点压测 / 混沌终验（DT-016） | 📋 已规划 | [docs/24 §五](../24-platform-hardening-and-linkmic-optimization-plan.md#req-134商用-drm-kms-适配与真实多节点压测--混沌终验) | 商用 Widevine/FairPlay 真机验收与真实多节点集群压测/混沌终验 |
