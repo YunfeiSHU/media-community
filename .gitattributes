@@ -1,0 +1,12 @@
+# Generated code (keep GitHub language stats and PR diffs focused on hand-written code)
+api/**/*.pb.go linguist-generated=true
+**/wire_gen.go linguist-generated=true
+pkg/db/sqlc/*.go linguist-generated=true
+
+# Documentation and design assets
+docs/** linguist-documentation
+design/** linguist-documentation
+design-system/** linguist-documentation
+
+# Ensure POSIX shell scripts always use LF line endings for Linux/Docker runners
+*.sh text eol=lf
