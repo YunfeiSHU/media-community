@@ -1,5 +1,7 @@
 # Media Platform（视频点播 + 直播 + 互动连麦全栈平台）
 
+[![Media Platform CI](https://github.com/YunfeiSHU/media-community/actions/workflows/ci.yml/badge.svg)](https://github.com/YunfeiSHU/media-community/actions/workflows/ci.yml)
+
 本项目是一套面向 **Web（PC / 移动端 H5）** 全终端、目标 **10万+ 峰值并发** 的音视频平台，完整实现 **视频点播（VOD）、常规低延迟直播、超低延迟连麦 / PK、高并发弹幕礼物互动、版权保护（CMAF CBCS Multi-DRM + 双水印）** 与可观测容灾闭环。
 
 核心采用 **Go (`go-kratos/kratos`) + React/Vite (`@media/player-sdk` / `@media/danmaku-engine`) + 开源媒体引擎（SRS / LiveKit SFU / Centrifugo / FFmpeg / Shaka Packager / Temporal）+ 多云商用 CDN** 混合架构。

@@ -4,9 +4,9 @@ api/**/*.pb.go linguist-generated=true
 pkg/db/sqlc/*.go linguist-generated=true
 
 # Documentation and design assets
-docs/** linguist-documentation
-design/** linguist-documentation
-design-system/** linguist-documentation
+docs/** linguist-documentation=true
+design/** linguist-documentation=true
+design-system/** linguist-documentation=true
 
 # Ensure POSIX shell scripts always use LF line endings for Linux/Docker runners
 *.sh text eol=lf
