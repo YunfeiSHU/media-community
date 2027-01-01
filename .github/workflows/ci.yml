@@ -48,7 +48,6 @@ jobs:
 
   web-sdk:
     runs-on: ubuntu-latest
-    if: hashFiles('web/package.json') != ''
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -63,7 +62,6 @@ jobs:
 
   web-portal:
     runs-on: ubuntu-latest
-    if: hashFiles('web/apps/portal/package.json') != ''
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
