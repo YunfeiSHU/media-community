@@ -477,7 +477,7 @@ spec:
             - name: REDIS_ADDR
               value: "redis-state.media-platform.svc.cluster.local:6379"
             - name: CENTRIFUGO_API_URL
-              value: "http://centrifugo.media-platform.svc.cluster.local:8000/api"
+              value: "http://centrifugo.media-platform.svc.cluster.local:8000"
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -1056,7 +1056,7 @@ spec:
             - name: REDIS_ADDR
               value: "redis-state.media-platform.svc.cluster.local:6379"
             - name: CENTRIFUGO_API_URL
-              value: "http://centrifugo.media-platform.svc.cluster.local:8000/api"
+              value: "http://centrifugo.media-platform.svc.cluster.local:8000"
             - name: CENTRIFUGO_WS_URL
               value: "wss://ws.example.com/connection/websocket"
             - name: DATABASE_URL

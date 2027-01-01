@@ -1,8 +1,42 @@
-# Media Platform（视频点播 + 直播 + 互动连麦架构与工程规范）
+# Media Platform（视频点播 + 直播 + 互动连麦全栈平台）
 
-本项目旨在建设一套面向 **Web（PC / 移动端 H5）** 全终端、支撑 **10万+ 峰值并发** 的音视频平台，完整覆盖 **视频点播（VOD）、常规直播、超低延迟连麦 / PK、高并发弹幕礼物互动、严格版权保护（DRM + 双水印）**。
+本项目是一套面向 **Web（PC / 移动端 H5）** 全终端、目标 **10万+ 峰值并发** 的音视频平台，完整实现 **视频点播（VOD）、常规低延迟直播、超低延迟连麦 / PK、高并发弹幕礼物互动、版权保护（CMAF CBCS Multi-DRM + 双水印）** 与可观测容灾闭环。
 
-核心采用 **Go (`go-kratos/kratos`) + 开源媒体引擎（SRS / LiveKit / Centrifugo / FFmpeg / Shaka Packager / Temporal）+ 多云商用 CDN** 混合架构。
+核心采用 **Go (`go-kratos/kratos`) + React/Vite (`@media/player-sdk` / `@media/danmaku-engine`) + 开源媒体引擎（SRS / LiveKit SFU / Centrifugo / FFmpeg / Shaka Packager / Temporal）+ 多云商用 CDN** 混合架构。
+
+---
+
+## 实景运行效果演示（真实点播 · 真实 SRS 直播 · 连麦 PK）
+
+> 以下演示均基于本仓库真实运行环境现场录制：**PostgreSQL + Redis + MinIO + SRS 5 + LiveKit SFU + Centrifugo v5 + Temporal + 7 个 Go Kratos 微服务 + React Portal**，视频与直播画面均为真实解码播放，非静态贴图或 Mock 数据。
+
+### 1. 点播全链路实播（MinIO CMAF + Shaka Packager + DRM 解密 + 双水印 + 清晰度切换）
+
+展示首页片库拉取、进入 MinIO 已转码 1080p/720p/480p CMAF 加密片源、一次性 PlayToken 换取 DRM 许可证解密起播、动态漂移防录屏水印 + 顶栏暗水印以及无缝清晰度切换。
+
+[![点播实播演示](docs/assets/demos/demo-vod-real.webp)](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-vod-real.mp4)
+
+> 🎬 **高清原片（1280×720 H.264 MP4）**：[点击观看 / 下载 `demo-vod-real.mp4`](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-vod-real.mp4)
+
+---
+
+### 2. 真实 SRS 低延迟直播 + Canvas 实时弹幕 + 原子礼物连击
+
+展示真实 `FFmpeg` RTMP 推流至 SRS 5 触发 `on_publish` 签名鉴权开播、浏览器 `mpegts.js` 真实拉取 HTTP-FLV 720p 直播画面、Centrifugo WebSocket 实时推送 Canvas 弹幕，以及 `interact` 原子扣款触发火箭 `×3` 礼物连击动效、实时聊天与贡献榜联动。
+
+[![SRS 直播与弹幕礼物实播演示](docs/assets/demos/demo-live-srs-real.webp)](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-live-srs-real.mp4)
+
+> 🎬 **高清原片（1280×720 H.264 MP4）**：[点击观看 / 下载 `demo-live-srs-real.mp4`](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-live-srs-real.mp4)
+
+---
+
+### 3. 多人连麦审批 + 主播分屏 PK + `< 1s` RTC/CDN 自动回滚保护
+
+展示主播开启 PK 分屏连麦、独立 `egress_token` 推送无冲突 `<roomId>_mix` 双路合流至 SRS、直播间顶部 PK 实时能量条与倒计时、送礼触发连击动效与实时榜单更新，以及观众发起切麦时若 LiveKit WebRTC 握手超 `1000ms` 自动回滚至 CDN 播放且画面零黑屏的容灾兜底机制。
+
+[![连麦与 PK 分屏实战演示](docs/assets/demos/demo-linkmic-pk-real.webp)](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-linkmic-pk-real.mp4)
+
+> 🎬 **高清原片（1280×720 H.264 MP4）**：[点击观看 / 下载 `demo-linkmic-pk-real.mp4`](https://github.com/YunfeiSHU/media-community/releases/download/demo-v1.0/demo-linkmic-pk-real.mp4)
 
 ---
 
@@ -23,7 +57,7 @@ Windows 本地恢复点播后端可运行 `pwsh -NoProfile -File ./local-infra/s
 | **05** | [生产与预发环境配置清单](docs/05-provisioning-checklist.md) | 域名、SSL、DRM 商业授权、CDN & CORS、OSS、K8s 三类节点池、开源中间件与 Nacos/Secret 全量 Checklist |
 | **06** | [本地开发方案与研发路线图](docs/06-local-dev-and-roadmap.md) | 本地 Docker 底座拉起步骤、3 分钟冒烟验证，以及 4 阶段研发与 10万+ 并发压测上线路线图 |
 | **07** | [前端 UI 设计规范与效果图](docs/07-ui-design-spec.md) | PC 与移动端 H5 四张高保真效果图、W3C Design Tokens、播放器层级堆叠与 iOS Safari 适配约束 |
-| **交付** | [研发交付追踪与工程治理看板](docs/delivery/README.md) | 阶段 1～8 共 32 个小需求的全生命周期评审、设计、单测/回归与 Git 追溯看板 |
+| **交付** | [研发交付追踪与工程治理看板](docs/delivery/README.md) | 阶段 1～13 全生命周期评审、设计、单测/回归与 Git 追溯看板 |
 | **11** | [设计张力、权衡取舍与技术债台账](docs/11-design-tradeoffs-and-tech-debt.md) | DT-001~021 全局总表索引与处置决策，含字段级信任边界总表与维护约定 |
 | **12** | [代码精读路线图与阶段评审记录](docs/12-code-reading-roadmap-and-stage-review.md) | 10 阶段精读路线、已执行阶段覆盖与发现、横切主题、待决事项与修订后路线 |
 | **13** | [阶段 4 评审：点播全链路](docs/13-stage-4-vod-pipeline-review.md) | 直传 → Temporal DAG → CMAF → 播放；DT-008~010 / DT-020~021 与 BUG-002 / BUG-005~008 |
