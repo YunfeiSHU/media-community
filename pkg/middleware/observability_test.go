@@ -111,7 +111,7 @@ func TestInitObservabilityAndOpsServerScrape(t *testing.T) {
 			t.Fatalf("GET %s failed: %v", probe, err)
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
 			t.Fatalf("GET %s = %d %q, want 200 ok", probe, resp.StatusCode, string(body))
 		}
@@ -122,7 +122,7 @@ func TestInitObservabilityAndOpsServerScrape(t *testing.T) {
 		t.Fatalf("GET /metrics failed: %v", err)
 	}
 	metricsBytes, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if err != nil {
 		t.Fatalf("read /metrics body: %v", err)
 	}
@@ -204,10 +204,10 @@ func verifyAlertsYAMLParity(t *testing.T, scrapedMetrics string) {
 
 	// Every alert in alerts.yaml must reference metrics actually exported by our runtime.
 	expectedRuleMetrics := map[string][]string{
-		"CDNStallRateHigh":             {"qoe_player_stall_seconds_total", "qoe_player_play_seconds_total"},
-		"QoEErrorRateHigh":             {"qoe_player_errors_total", "qoe_player_heartbeats_total"},
-		"KratosBBRRejectRateHigh":      {"kratos_bbr_rejected_total", "kratos_bbr_requests_total"},
-		"TranscodeGPUQueueBacklogHigh": {"transcode_gpu_queue_backlog"},
+		"CDNStallRateHigh":              {"qoe_player_stall_seconds_total", "qoe_player_play_seconds_total"},
+		"QoEErrorRateHigh":              {"qoe_player_errors_total", "qoe_player_heartbeats_total"},
+		"KratosBBRRejectRateHigh":       {"kratos_bbr_rejected_total", "kratos_bbr_requests_total"},
+		"TranscodeGPUQueueBacklogHigh":  {"transcode_gpu_queue_backlog"},
 		"LiveKitEgressQueueBacklogHigh": {"livekit_egress_queue_backlog"},
 	}
 	for alertName, metrics := range expectedRuleMetrics {

@@ -26,7 +26,7 @@ func TestSendGift_ServerAuthoritativeCatalogRejectsTampering(t *testing.T) {
 		ReceiverUid:    "anchor-1",
 		GiftId:         "rocket",
 		Quantity:       1,
-		UnitPriceCents: 1,
+		UnitPriceCents: 1, //nolint:staticcheck // intentional tamper test (BUG-004)
 		IdempotencyKey: "idem-tamper-1",
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("tampered price error = %v, want INVALID_ARGUMENT", err)
@@ -45,7 +45,7 @@ func TestSendGift_ServerAuthoritativeCatalogRejectsTampering(t *testing.T) {
 		ReceiverUid:    "anchor-1",
 		GiftId:         "unknown-sku",
 		Quantity:       1,
-		UnitPriceCents: 100,
+		UnitPriceCents: 100, //nolint:staticcheck // intentional legacy field test (BUG-004)
 		IdempotencyKey: "idem-unknown-1",
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("unknown gift error = %v, want INVALID_ARGUMENT", err)
@@ -101,7 +101,7 @@ func TestSendGift_ServerAuthoritativeCatalogRejectsTampering(t *testing.T) {
 		ReceiverUid:    "anchor-1",
 		GiftId:         "rocket",
 		Quantity:       1,
-		UnitPriceCents: 18800,
+		UnitPriceCents: 18800, //nolint:staticcheck // intentional stale client-price test (BUG-004)
 		IdempotencyKey: "idem-stale-price",
 	}); !commonv1.IsErrorReasonInvalidArgument(err) {
 		t.Fatalf("stale client price error = %v, want INVALID_ARGUMENT", err)

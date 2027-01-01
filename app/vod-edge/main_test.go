@@ -77,13 +77,13 @@ func TestPlayback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tcp.Close()
+			defer func() { _ = tcp.Close() }()
 			if mode == "udp-busy" {
 				blocker, err := net.ListenPacket("udp", tcp.Addr().String())
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer blocker.Close()
+				defer func() { _ = blocker.Close() }()
 			}
 			done := make(chan error, 1)
 			publicPort := 0
@@ -91,7 +91,11 @@ func TestPlayback(t *testing.T) {
 				publicPort = 443
 			}
 			go func() { done <- serve(tcp, target, fixture.TLS.Certificates[0], mode != "disabled", publicPort, 0) }()
-			defer func() { tcp.Close(); <-done }()
+			defer func() {
+				_ = tcp.Close()
+				err := <-done
+				_ = err
+			}()
 			wantAlt := "clear"
 			if mode == "mapped" {
 				wantAlt = `h3=":443"; ma=300`
@@ -109,7 +113,7 @@ func TestPlayback(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer res.Body.Close()
+				defer func() { _ = res.Body.Close() }()
 				body, err := io.ReadAll(res.Body)
 				if err != nil || res.ProtoMajor != major || res.StatusCode != 206 ||
 					res.Header.Get("Alt-Svc") != wantAlt || res.Header.Get("Content-Range") != "bytes 2-5/10" || string(body) != "2345" {
@@ -120,7 +124,7 @@ func TestPlayback(t *testing.T) {
 			check(&http.Transport{TLSClientConfig: config.Clone(), ForceAttemptHTTP2: true}, 2)
 			if mode == "quic" {
 				rt := &http3.Transport{TLSClientConfig: config.Clone()}
-				defer rt.Close()
+				defer func() { _ = rt.Close() }()
 				check(rt, 3)
 			}
 			var onlyH1 http.Protocols

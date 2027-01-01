@@ -975,7 +975,7 @@ func (uc *BffUsecase) SendGift(ctx context.Context, req *bffwebv1.SendGiftReques
 		ReceiverUid:    req.GetReceiverUid(),
 		GiftId:         req.GetGiftId(),
 		Quantity:       req.GetQuantity(),
-		UnitPriceCents: req.GetUnitPriceCents(),
+		UnitPriceCents: req.GetUnitPriceCents(), //nolint:staticcheck // forwarded for server-side tamper detection (BUG-004)
 		IdempotencyKey: req.GetIdempotencyKey(),
 	})
 	if err != nil {

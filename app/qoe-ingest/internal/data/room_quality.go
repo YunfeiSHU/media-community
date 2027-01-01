@@ -72,7 +72,7 @@ func (c *ClickHouseQoeConsumer) ReadRoomQuality(ctx context.Context, resource st
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("quality query status %d", resp.StatusCode)
 	}

@@ -60,7 +60,7 @@ func (u *PresignedHTTPDVRUploader) UploadSingle(ctx context.Context, uploadURL, 
 	if err != nil {
 		return fmt.Errorf("live dvr upload: open %s: %w", localPath, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, f)
 	if err != nil {
@@ -73,7 +73,7 @@ func (u *PresignedHTTPDVRUploader) UploadSingle(ctx context.Context, uploadURL, 
 	if err != nil {
 		return fmt.Errorf("live dvr upload: put object: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("live dvr upload: put status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -117,7 +117,7 @@ func (u *PresignedHTTPDVRUploader) UploadMultipart(
 	if err != nil {
 		return nil, fmt.Errorf("live dvr multipart: open %s: %w", localPath, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	parts := make([]*vodv1.UploadedPart, 0, totalParts)
 	for i := 1; i <= totalParts; i++ {
@@ -222,7 +222,7 @@ func VerifyAndHashDVRFile(path string) (sizeBytes int64, sha256Hex string, err e
 	if err != nil {
 		return 0, "", fmt.Errorf("live dvr: open %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	written, err := io.Copy(h, f)
 	if err != nil {

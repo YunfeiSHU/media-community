@@ -66,7 +66,7 @@ func ValidateCommercialKMSConfig(cfg CommercialKMSConfig) error {
 	hasProxy := strings.TrimSpace(cfg.ProxyURL) != ""
 	hasWidevine := strings.TrimSpace(cfg.WidevineURL) != ""
 	hasFairPlay := strings.TrimSpace(cfg.FairPlayURL) != ""
-	if !hasProxy && !(hasWidevine && hasFairPlay) {
+	if !hasProxy && (!hasWidevine || !hasFairPlay) {
 		return fmt.Errorf("drm-license: DRM_KMS_PROXY_URL is required when DRM_KMS_MODE=real (or configure both DRM_WIDEVINE_LICENSE_URL and DRM_FAIRPLAY_LICENSE_URL)")
 	}
 	if hasProxy {

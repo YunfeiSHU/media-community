@@ -268,7 +268,7 @@ func (e *ClickHouseShadowEvaluator) queryShadowView(ctx context.Context) ([]Shad
 	if err != nil {
 		return nil, fmt.Errorf("qoe shadow: query clickhouse: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("qoe shadow: read clickhouse response: %w", err)

@@ -603,7 +603,7 @@ func TestVodTranscodeActivity_ReportSuccessCallsVodGRPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer lis.Close()
+	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
 	fake := &fakeVodService{}
 	vodv1.RegisterVodServiceServer(gsrv, fake)
@@ -701,7 +701,7 @@ func TestVodTranscodeActivity_ModerateCallsSubmitModerationAndFailsClosed(t *tes
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer lis.Close()
+	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
 	fake := &fakeVodService{}
 	vodv1.RegisterVodServiceServer(gsrv, fake)
@@ -745,7 +745,7 @@ func TestVodTranscodeActivity_ReportFailureActivities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer lis.Close()
+	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
 	fake := &fakeVodService{}
 	vodv1.RegisterVodServiceServer(gsrv, fake)

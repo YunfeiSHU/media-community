@@ -1718,12 +1718,6 @@ func appendAlignedVideoEncodeArgsWithOpts(args []string, codec string, opts enco
 	)
 }
 
-// appendAlignedVideoEncodeArgs is the backward-compatible software-encoding
-// wrapper used by existing callers and tests.
-func appendAlignedVideoEncodeArgs(args []string, codec, preset string, bitrateKbps int32) []string {
-	return appendAlignedVideoEncodeArgsWithOpts(args, codec, encodeRuntimeOpts{Preset: preset}, bitrateKbps)
-}
-
 func appendAlignedAudioEncodeArgs(args []string) []string {
 	return append(args,
 		"-c:a", "aac",
@@ -2042,11 +2036,6 @@ func encodeABRRungWithOpts(ctx context.Context, runner *ffmpegRunner, cmafDir, f
 		rung.Codec = "h264"
 	}
 	return nil
-}
-
-// encodeABRRung is the backward-compatible wrapper with software encoding.
-func encodeABRRung(ctx context.Context, runner *ffmpegRunner, cmafDir, ffmpegInput string, meta probeMetadata, rung *abrRung, preset string, watermarkSeed ...string) error {
-	return encodeABRRungWithOpts(ctx, runner, cmafDir, ffmpegInput, meta, rung, encodeRuntimeOpts{Preset: preset}, watermarkSeed...)
 }
 
 func removeEncodeOutputFile(ctx context.Context, cfg VODPipelineConfig, outPath string) {
@@ -2906,7 +2895,7 @@ func buildResultProfiles(base string, result *vodPipelineResult) []*commonv1.Med
 	rungs := result.Rungs
 	if len(rungs) == 0 {
 		// Backward-compatible single-profile fallback for callers that predate ABR.
-		bitrate := int32(2500)
+		var bitrate int32
 		if result.Height >= 1080 {
 			bitrate = 5000
 		} else if result.Height >= 720 {

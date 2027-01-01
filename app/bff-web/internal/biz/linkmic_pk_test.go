@@ -14,12 +14,12 @@ import (
 
 type linkMicPkLiveClient struct {
 	livev1.LiveServiceClient
-	room          *livev1.LiveRoom
-	activePk      *livev1.PkSession
-	startReq      *livev1.StartLinkMicRequest
-	decideReq     *livev1.DecideLinkMicApplicationRequest
-	addScoreReqs  []*livev1.AddPkScoreRequest
-	startPkReq    *livev1.StartPkBattleRequest
+	room         *livev1.LiveRoom
+	activePk     *livev1.PkSession
+	startReq     *livev1.StartLinkMicRequest
+	decideReq    *livev1.DecideLinkMicApplicationRequest
+	addScoreReqs []*livev1.AddPkScoreRequest
+	startPkReq   *livev1.StartPkBattleRequest
 }
 
 func (c *linkMicPkLiveClient) GetRoom(_ context.Context, _ *livev1.GetRoomRequest, _ ...grpc.CallOption) (*livev1.GetRoomResponse, error) {

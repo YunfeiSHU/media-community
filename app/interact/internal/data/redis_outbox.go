@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	defaultOutboxGroup      = "interact-gift-outbox"
-	defaultOutboxMinIdle    = 5 * time.Second
+	defaultOutboxGroup   = "interact-gift-outbox"
+	defaultOutboxMinIdle = 5 * time.Second
 )
 
 var _ biz.OutboxWalletEngine = (*RedisWalletEngine)(nil)
@@ -100,8 +100,8 @@ type RedisGiftOutboxStore struct {
 	consumer string
 	minIdle  time.Duration
 
-	mu          sync.Mutex
-	groupReady  bool
+	mu         sync.Mutex
+	groupReady bool
 }
 
 var _ biz.GiftOutboxStore = (*RedisGiftOutboxStore)(nil)

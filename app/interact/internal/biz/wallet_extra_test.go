@@ -193,7 +193,6 @@ func TestRoomContributionsAggregateSortAndFilter(t *testing.T) {
 		ReceiverUid:    "anchor-rank",
 		GiftId:         "heart",
 		Quantity:       1,
-		UnitPriceCents: 100,
 		IdempotencyKey: "k-poor",
 	}); !commonv1.IsErrorReasonInsufficientBalance(err) {
 		t.Fatalf("expected insufficient balance, got %v", err)
@@ -222,7 +221,6 @@ func TestSendGiftContributionStoreFailureSurfacesError(t *testing.T) {
 		ReceiverUid:    "anchor",
 		GiftId:         "heart",
 		Quantity:       1,
-		UnitPriceCents: 100,
 		IdempotencyKey: "k-fail-sink",
 	})
 	if err == nil {

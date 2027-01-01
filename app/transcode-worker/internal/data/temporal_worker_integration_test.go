@@ -79,7 +79,7 @@ func TestTemporalVodTranscodeWorkflow_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer lis.Close()
+	defer func() { _ = lis.Close() }()
 	gsrv := grpc.NewServer()
 	fakeVod := &fakeVodService{}
 	vodv1.RegisterVodServiceServer(gsrv, fakeVod)
@@ -108,7 +108,8 @@ func TestTemporalVodTranscodeWorkflow_Integration(t *testing.T) {
 		defer stopCancel()
 		_ = workerSrv.Stop(stopCtx)
 		select {
-		case <-workerDone:
+		case err := <-workerDone:
+			_ = err
 		case <-time.After(2 * time.Second):
 		}
 	}()

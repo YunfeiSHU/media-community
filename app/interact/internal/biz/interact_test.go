@@ -73,7 +73,6 @@ func TestSendGift_Concurrent100ZeroOverdraft(t *testing.T) {
 				ReceiverUid:    receiverUID,
 				GiftId:         giftID,
 				Quantity:       1,
-				UnitPriceCents: giftPrice,
 				IdempotencyKey: fmt.Sprintf("idem-concurrent-%d", idx),
 			})
 		}(i)
@@ -169,7 +168,6 @@ func TestSendGift_IdempotentReplayConcurrent100(t *testing.T) {
 				ReceiverUid:    "anchor-idem",
 				GiftId:         "heart",
 				Quantity:       1,
-				UnitPriceCents: giftPrice,
 				IdempotencyKey: idempotencyKey,
 			})
 		}(i)

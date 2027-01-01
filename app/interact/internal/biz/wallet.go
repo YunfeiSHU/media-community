@@ -206,7 +206,7 @@ func (uc *InteractUsecase) SendGift(ctx context.Context, req *interactv1.SendGif
 	if !ok || !item.Enabled || item.PriceCents <= 0 {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("unknown or disabled gift_id %q", giftID)
 	}
-	clientPrice := req.GetUnitPriceCents()
+	clientPrice := req.GetUnitPriceCents() //nolint:staticcheck // intentional legacy client-price tamper guard (BUG-004)
 	if clientPrice < 0 {
 		return nil, commonv1.ErrorErrorReasonInvalidArgument("unit_price_cents must be non-negative")
 	}

@@ -18,8 +18,6 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-const clickHouseInsertQuery = "INSERT INTO qoe_player_metrics FORMAT JSONEachRow"
-
 // QoeInsertURL builds the ClickHouse HTTP insert URL with the exact encoded query.
 func QoeInsertURL(baseURL string) string {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -268,12 +266,9 @@ func (c *ClickHouseQoeConsumer) Start(ctx context.Context) error {
 }
 
 // Stop implements Kratos transport.Server.
-func (c *ClickHouseQoeConsumer) Stop(ctx context.Context) error {
+func (c *ClickHouseQoeConsumer) Stop(_ context.Context) error {
 	if c == nil {
 		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	var closeErr error
 	c.closeOnce.Do(func() {

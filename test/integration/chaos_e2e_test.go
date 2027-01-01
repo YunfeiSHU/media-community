@@ -241,7 +241,7 @@ func sendGiftGRPC(
 		ReceiverUid:    receiverUID,
 		GiftId:         giftID,
 		Quantity:       quantity,
-		UnitPriceCents: unitPriceCents,
+		UnitPriceCents: unitPriceCents, //nolint:staticcheck // verify backward compatibility with legacy clients
 		IdempotencyKey: idempotencyKey,
 	})
 }

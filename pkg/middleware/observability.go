@@ -179,9 +179,9 @@ func SetTranscodeGPUQueueBacklog(queue string, backlog float64) {
 }
 
 var (
-	backlogMu          sync.Mutex
-	transcodeBacklogs  = make(map[string]float64)
-	egressBacklogs     = make(map[string]float64)
+	backlogMu         sync.Mutex
+	transcodeBacklogs = make(map[string]float64)
+	egressBacklogs    = make(map[string]float64)
 )
 
 // AddTranscodeGPUQueueBacklog adjusts the transcode queue gauge by delta,

@@ -109,7 +109,7 @@ func (d *HTTPFrameRiskDetector) DetectFrameRisks(ctx context.Context, input Medi
 	if err != nil {
 		return nil, fmt.Errorf("moderation cloud: http post: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("moderation cloud: read response: %w", err)

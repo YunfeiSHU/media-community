@@ -116,10 +116,10 @@ func serve(tcp net.Listener, target *url.URL, cert tls.Certificate, enableH3 boo
 		if err != nil {
 			return err
 		}
-		defer backup.Close()
+		defer func() { _ = backup.Close() }()
 		server := &http.Server{TLSConfig: config.Clone(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
 			Handler: instrumentEdgeHandler(mediaOnly(target, publicPort))}
-		defer server.Close()
+		defer func() { _ = server.Close() }()
 		go func() {
 			if err := server.ServeTLS(backup, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Printf("TCP fallback stopped: %v", err)
@@ -129,8 +129,8 @@ func serve(tcp net.Listener, target *url.URL, cert tls.Certificate, enableH3 boo
 			if r.URL.Path == "/vod-fallback.js" {
 				w.Header().Set("Content-Type", "application/javascript")
 				w.Header().Set("Cache-Control", "no-cache")
-				fmt.Fprintf(w, "const tcpPort = %d;\n", fallback)
-				w.Write(worker)
+				_, _ = fmt.Fprintf(w, "const tcpPort = %d;\n", fallback)
+				_, _ = w.Write(worker)
 				return
 			}
 			w.Header().Add("Server-Timing", "vodFallback")
@@ -143,9 +143,9 @@ func serve(tcp net.Listener, target *url.URL, cert tls.Certificate, enableH3 boo
 		if err != nil {
 			log.Printf("QUIC unavailable, continuing with TCP only: %v", err)
 		} else {
-			defer udp.Close()
+			defer func() { _ = udp.Close() }()
 			h3 := &http3.Server{TLSConfig: config.Clone(), Handler: handler}
-			defer h3.Close()
+			defer func() { _ = h3.Close() }()
 			active.Store(true)
 			go func() {
 				err := h3.Serve(udp)
@@ -189,7 +189,7 @@ func mediaOnly(target *url.URL, mainPort int) http.Handler {
 		}
 		if err != nil || r.Header.Get("Origin") != origin || strings.Contains(r.URL.Path, "\\") ||
 			strings.Contains(r.URL.Path, "..") || strings.Contains(strings.ToLower(r.URL.EscapedPath()), "%2f") {
-			http.Error(w, "forbidden", 403)
+			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {
